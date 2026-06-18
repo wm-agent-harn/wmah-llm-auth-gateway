@@ -1,0 +1,24 @@
+from __future__ import annotations
+
+from fastapi import Request
+
+from llm_auth_gateway.config import Settings
+from llm_auth_gateway.provider import OpenAICompatibleProvider
+from llm_auth_gateway.usage import RedisUsageStore
+from llm_auth_gateway.vault import RedisVault
+
+
+def get_settings(request: Request) -> Settings:
+    return request.app.state.settings
+
+
+def get_vault(request: Request) -> RedisVault:
+    return request.app.state.vault
+
+
+def get_usage_store(request: Request) -> RedisUsageStore:
+    return request.app.state.usage_store
+
+
+def get_provider(request: Request) -> OpenAICompatibleProvider:
+    return request.app.state.provider

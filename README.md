@@ -1,0 +1,84 @@
+# LLM Auth Gateway MVP
+
+팀 내부용 LLM Auth Gateway(LAG)는 Provider 원본 secret을 gateway 런타임에만 두고,
+개발자/애플리케이션에는 owner/team 범위의 gateway-issued secret만 발급합니다. MVP는
+OpenAI 호환 `POST /v1/chat/completions` 비스트리밍 프록시, 약 30일 TTL을 갖는 Redis 기반
+gateway key lifecycle 기록, 그리고 `/admin/usage` 단일 운영 조회면을 검증합니다.
+
+## 실행 환경 변수
+
+| 변수 | 목적 |
+|---|---|
+| `LAG_PROVIDER_BASE_URL` | OpenAI 호환 Provider base URL |
+| `LAG_PROVIDER_API_KEY` | Provider 원본 secret. 클라이언트 예시에 넣지 않습니다. |
+| `LAG_REDIS_URL` | 내부 Redis URL |
+| `LAG_SECRET_PEPPER` | gateway secret verifier용 HMAC pepper |
+| `LAG_ADMIN_TOKEN` | bootstrap admin bearer token |
+| `LAG_UPSTREAM_TIMEOUT_SECONDS` | upstream 요청 timeout 초 |
+
+설정은 환경 변수에서만 로드합니다. `.env`, `*.key`, `id_rsa`, `credentials.json` 파일은
+사용하지 않습니다.
+
+자세한 secret 경계, 로컬 E2E 주입 절차, 운영 secret store 기준은
+[`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md)에
+문서화되어 있습니다.
+
+## API 요약
+
+| API | 인증 | 설명 |
+|---|---|---|
+| `POST /admin/secrets` | `Authorization: Bearer <admin-token>` | `owner`, `team` 필수와 `project`, `label` 선택 필드로 gateway secret을 발급합니다. raw secret은 이 응답에서 한 번만 반환됩니다. |
+| `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. |
+| `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
+| `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
+| `GET /admin/usage` | admin bearer | proxy usage와 admin lifecycle audit를 함께 읽는 단일 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. |
+| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. |
+
+- `POST /admin/secrets` payload는 `owner`, `team` 필수와 `project`, `label` 선택 필드만 사용합니다.
+- 기본 no-overlap 범위는 `(owner, team, project)`입니다. 동일 scope의 활성 key가 이미 있으면 revoke, expiry, explicit reissue 전까지 중복 발급하지 않습니다.
+- Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`가 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다.
+- Admin lifecycle audit의 `actor`는 이번 wave에서 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 후속 보안 과제입니다.
+- `/admin/usage` admin lifecycle event는 issue / revoke / supersede 행위를 같은 피드에서 노출하고, reissue는 old key의 supersede event와 new key의 issue event를 한 correlation으로 남깁니다.
+## 보안 경계
+
+- Provider 원본 secret은 gateway가 Provider로 outbound 요청을 만들 때만 사용합니다.
+- Gateway secret은 `kid`와 고엔트로피 secret으로 구성되고, Redis에는
+  `HMAC-SHA256(LAG_SECRET_PEPPER, raw_secret)` verifier만 저장합니다.
+- Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일이며,
+  issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
+- Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS,
+  backup/dump 접근통제가 필요합니다.
+- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming, 자동 retry,
+  multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
+- 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는
+  완료 보고와 별개로 유지합니다.
+
+## 테스트 매트릭스
+
+| Gate | 명령 |
+|---|---|
+| Static/import | `uv run python -m compileall src tests` |
+| Unit | `uv run pytest tests/unit -q` |
+| Redis integration | `uv run pytest tests/integration -q` |
+| Security | `uv run pytest tests/security -q` |
+| Provider E2E | `uv run pytest tests/e2e -q` |
+
+Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
+없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다.
+
+실제 OpenAI 호환 Provider credential이 없으면 Provider E2E(AC-7)는 **BLOCKED**입니다.
+BLOCKED는 PASSED가 아니며, 이 README는 streaming, multi-provider, UI/dashboard,
+in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니다.
+
+## Admin audit 한계
+
+- 이번 wave의 `/admin/usage` admin lifecycle event actor는 공유 bootstrap admin principal만 기록합니다.
+- 따라서 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
+- 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 후속 보안 작업입니다.
+
+## 운영 및 협업 문서
+
+| 문서 | 설명 |
+|---|---|
+| [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis vault-like registry, AC-7 E2E 실행 지침 |
+| [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) | 이 저장소의 공통 이슈/브랜치/PR 규칙 |

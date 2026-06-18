@@ -1,0 +1,50 @@
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Iterable
+from typing import override
+
+
+AUTHORIZATION_VALUE_PATTERN = re.compile(
+    r"(?i)(authorization\s*[:=]\s*bearer\s+)([A-Za-z0-9._~+/=-]+)"
+)
+GATEWAY_SECRET_PATTERN = re.compile(r"lag_sk_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+")
+
+
+def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
+    redacted = value
+    for secret in secrets:
+        if secret:
+            redacted = redacted.replace(secret, "[REDACTED]")
+    redacted = GATEWAY_SECRET_PATTERN.sub("lag_sk_[REDACTED]", redacted)
+    redacted = AUTHORIZATION_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)
+    return redacted
+
+
+class RedactionFilter(logging.Filter):
+    def __init__(self, secrets: Iterable[str] = ()) -> None:
+        super().__init__()
+        self._secrets: tuple[str, ...] = tuple(secret for secret in secrets if secret)
+
+    @override
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            record.msg = redact_text(record.msg, secrets=self._secrets)
+        if record.args:
+            record.args = tuple(
+                redact_text(arg, secrets=self._secrets) if isinstance(arg, str) else arg
+                for arg in record.args
+            )
+        return True
+
+
+def configure_logging(*, secrets: Iterable[str] = ()) -> None:
+    for name in ("llm_auth_gateway", "llm_auth_gateway.audit"):
+        logger = logging.getLogger(name)
+        logger.filters = [
+            existing_filter
+            for existing_filter in logger.filters
+            if not isinstance(existing_filter, RedactionFilter)
+        ]
+        logger.addFilter(RedactionFilter(secrets=secrets))

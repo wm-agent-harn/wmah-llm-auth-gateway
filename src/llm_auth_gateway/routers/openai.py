@@ -1,0 +1,195 @@
+from __future__ import annotations
+
+from typing import Annotated, Any
+
+from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi.responses import JSONResponse
+
+from llm_auth_gateway.auth import (
+    GatewayAuthFailure,
+    authenticate_gateway_secret,
+    extract_unverified_kid,
+)
+from llm_auth_gateway.config import Settings
+from llm_auth_gateway.dependencies import get_provider, get_settings, get_usage_store, get_vault
+from llm_auth_gateway.provider import (
+    CHAT_COMPLETIONS_ROUTE,
+    OpenAICompatibleProvider,
+    ProviderFailure,
+    is_streaming_requested,
+)
+from llm_auth_gateway.usage import RedisUsageStore, UsageEvent, UsageEventType, new_correlation_id
+from llm_auth_gateway.vault import RedisVault
+
+
+router = APIRouter(tags=["openai-compatible"])
+PROXY_USAGE_ACTION = "chat_completions"
+
+
+def _model_from_body(body: dict[str, Any]) -> str | None:
+    model = body.get("model")
+    return model if isinstance(model, str) else None
+
+
+def _identity_kwargs(source: object | None) -> dict[str, str | None]:
+    if source is None:
+        return {}
+    return {
+        key: value
+        for key, value in {
+            "subject_id": getattr(source, "subject_id", None),
+            "subject_type": getattr(source, "subject_type", None),
+            "owner": getattr(source, "owner", None),
+            "team": getattr(source, "team", None),
+            "project": getattr(source, "project", None),
+        }.items()
+        if value is not None
+    }
+
+
+def _error_response(status_code: int, error_type: str, correlation_id: str) -> HTTPException:
+    return HTTPException(
+        status_code=status_code,
+        detail={
+            "error": {
+                "type": error_type,
+                "message": "request rejected by LLM Auth Gateway",
+                "correlation_id": correlation_id,
+            }
+        },
+    )
+
+
+async def _append_proxy_usage(
+    *,
+    usage_store: RedisUsageStore,
+    event_type: UsageEventType,
+    correlation_id: str,
+    route: str,
+    model: str | None,
+    source: object | None = None,
+    kid: str | None = None,
+    result: str | None = None,
+    http_status: int | None = None,
+    error_category: str | None = None,
+    provider_status_code: int | None = None,
+    provider_usage: dict[str, object] | None = None,
+) -> None:
+    await usage_store.append(
+        UsageEvent(
+            correlation_id=correlation_id,
+            route=route,
+            event_type=event_type,
+            action=PROXY_USAGE_ACTION,
+            kid=getattr(source, "kid", kid) or kid,
+            model=model,
+            result=result,
+            http_status=http_status,
+            error_category=error_category,
+            provider_status_code=provider_status_code,
+            provider_usage=provider_usage,
+            **_identity_kwargs(source),
+        )
+    )
+
+
+@router.post(CHAT_COMPLETIONS_ROUTE)
+async def chat_completions(
+    request: Request,
+    body: Annotated[dict[str, Any], Body()],
+    settings: Annotated[Settings, Depends(get_settings)],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
+    provider: Annotated[OpenAICompatibleProvider, Depends(get_provider)],
+) -> JSONResponse:
+    correlation_id = new_correlation_id()
+    route = CHAT_COMPLETIONS_ROUTE
+    model = _model_from_body(body)
+    unverified_kid = extract_unverified_kid(request.headers)
+
+    try:
+        subject = await authenticate_gateway_secret(
+            headers=request.headers,
+            vault=vault,
+            settings=settings,
+        )
+    except GatewayAuthFailure as exc:
+        await _append_proxy_usage(
+            usage_store=usage_store,
+            event_type=UsageEventType.ATTEMPT,
+            correlation_id=correlation_id,
+            route=route,
+            model=model,
+            source=exc,
+            kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
+        )
+        await _append_proxy_usage(
+            usage_store=usage_store,
+            event_type=UsageEventType.OUTCOME,
+            correlation_id=correlation_id,
+            route=route,
+            model=model,
+            source=exc,
+            kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
+            result="auth_failure",
+            http_status=exc.status_code,
+            error_category=exc.category,
+        )
+        raise _error_response(exc.status_code, "unauthorized", correlation_id) from exc
+
+    await _append_proxy_usage(
+        usage_store=usage_store,
+        event_type=UsageEventType.ATTEMPT,
+        correlation_id=correlation_id,
+        route=route,
+        model=model,
+        source=subject,
+    )
+
+    if is_streaming_requested(body):
+        await _append_proxy_usage(
+            usage_store=usage_store,
+            event_type=UsageEventType.OUTCOME,
+            correlation_id=correlation_id,
+            route=route,
+            model=model,
+            source=subject,
+            result="unsupported_stream",
+            http_status=status.HTTP_400_BAD_REQUEST,
+            error_category="streaming_unsupported",
+        )
+        raise _error_response(status.HTTP_400_BAD_REQUEST, "streaming_unsupported", correlation_id)
+
+    try:
+        provider_result = await provider.chat_completions(
+            body=body,
+            correlation_id=correlation_id,
+        )
+    except ProviderFailure as exc:
+        await _append_proxy_usage(
+            usage_store=usage_store,
+            event_type=UsageEventType.OUTCOME,
+            correlation_id=correlation_id,
+            route=route,
+            model=model,
+            source=subject,
+            result=exc.category,
+            http_status=exc.status_code,
+            error_category=exc.category,
+        )
+        raise _error_response(exc.status_code, exc.category, correlation_id) from exc
+
+    result = "success" if provider_result.status_code < 400 else "provider_error"
+    await _append_proxy_usage(
+        usage_store=usage_store,
+        event_type=UsageEventType.OUTCOME,
+        correlation_id=correlation_id,
+        route=route,
+        model=model,
+        source=subject,
+        result=result,
+        http_status=provider_result.status_code,
+        provider_status_code=provider_result.status_code,
+        provider_usage=provider_result.usage,
+    )
+    return JSONResponse(status_code=provider_result.status_code, content=provider_result.body)

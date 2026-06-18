@@ -1,0 +1,96 @@
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, Field
+
+
+SecretStatus = Literal["active", "revoked", "expired", "superseded"]
+AdminLifecycleAction = Literal["issue", "revoke", "supersede"]
+UsageEventKind = Literal["proxy_usage", "admin_lifecycle"]
+
+
+class SecretCreateRequest(BaseModel):
+    owner: str = Field(min_length=1)
+    team: str = Field(min_length=1)
+    project: str | None = Field(default=None, max_length=200)
+    label: str | None = Field(default=None, max_length=200)
+
+
+class SecretMetadataResponse(BaseModel):
+    kid: str
+    owner: str
+    team: str
+    project: str | None
+    label: str | None
+    status: SecretStatus
+    created_at: str
+    expires_at: str
+    revoked_at: str | None
+    superseded_at: str | None = None
+    superseded_by_kid: str | None = None
+    supersedes_kid: str | None = None
+
+
+class SecretIssueResponse(SecretMetadataResponse):
+    secret: str
+
+
+class SecretListResponse(BaseModel):
+    secrets: list[SecretMetadataResponse]
+
+
+class AuditActor(BaseModel):
+    kind: Literal["bootstrap_admin_bearer"] = "bootstrap_admin_bearer"
+    id: Literal["bootstrap_admin"] = "bootstrap_admin"
+
+
+class UsageEventBase(BaseModel):
+    id: str
+    event_kind: UsageEventKind
+    occurred_at: str
+    created_at: str
+    correlation_id: str
+    route: str
+    kid: str | None = None
+    owner: str | None = None
+    team: str | None = None
+    project: str | None = None
+
+
+class ProxyUsageEvent(UsageEventBase):
+    event_kind: Literal["proxy_usage"] = "proxy_usage"
+    phase: Literal["attempt", "outcome"]
+    event_type: Literal["attempt", "outcome"]
+    action: str | None = None
+    actor: None = None
+    model: str | None = None
+    result: str | None = None
+    http_status: int | None = None
+    error_category: str | None = None
+    provider_status_code: int | None = None
+    provider_usage: dict[str, object] | None = None
+
+
+class AdminLifecycleEvent(UsageEventBase):
+    event_kind: Literal["admin_lifecycle"] = "admin_lifecycle"
+    phase: None = None
+    event_type: None = None
+    actor: AuditActor
+    action: AdminLifecycleAction
+    status_after: SecretStatus
+    label: str | None = None
+    revoked_at: str | None = None
+    superseded_at: str | None = None
+    superseded_by_kid: str | None = None
+    replaces_kid: str | None = None
+
+
+UsageEventResponse = Annotated[
+    ProxyUsageEvent | AdminLifecycleEvent,
+    Field(discriminator="event_kind"),
+]
+
+
+class UsageListResponse(BaseModel):
+    events: list[UsageEventResponse]

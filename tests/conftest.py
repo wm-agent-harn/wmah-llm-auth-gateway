@@ -1,0 +1,312 @@
+from __future__ import annotations
+
+import json
+import os
+import socket
+import threading
+import time
+import warnings
+from dataclasses import dataclass, field
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from redis import Redis
+
+from llm_auth_gateway.app import create_app
+from llm_auth_gateway.config import Settings
+
+
+SENTINEL_PROVIDER_KEY = "provider-secret-sentinel-value"
+SENTINEL_ADMIN_TOKEN = "admin-token-sentinel-value"
+SENTINEL_PEPPER = "pepper-sentinel-value-for-hmac"
+
+
+@dataclass
+class CapturedRequest:
+    path: str
+    headers: dict[str, str]
+    body: dict[str, Any]
+    raw_body: str
+
+
+@dataclass
+class CaptureState:
+    status_code: int = 200
+    response_body: dict[str, Any] = field(
+        default_factory=lambda: {
+            "id": "chatcmpl-local-capture",
+            "object": "chat.completion",
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": "ok"},
+                    "finish_reason": "stop",
+                }
+            ],
+            "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+        }
+    )
+    delay_seconds: float = 0
+    requests: list[CapturedRequest] = field(default_factory=list)
+
+    @property
+    def request_count(self) -> int:
+        return len(self.requests)
+
+    @property
+    def last_request(self) -> CapturedRequest:
+        return self.requests[-1]
+
+
+class CaptureUpstream:
+    def __init__(self) -> None:
+        self.state = CaptureState()
+        self._server = ThreadingHTTPServer(("127.0.0.1", _free_port()), self._handler())
+        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        self._thread.start()
+        host, port = self._server.server_address
+        self.base_url = f"http://{host}:{port}"
+
+    def _handler(self) -> type[BaseHTTPRequestHandler]:
+        state = self.state
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self) -> None:
+                length = int(self.headers.get("content-length", "0"))
+                raw_body_bytes = self.rfile.read(length)
+                raw_body = raw_body_bytes.decode("utf-8")
+                try:
+                    parsed_body = json.loads(raw_body)
+                except json.JSONDecodeError:
+                    parsed_body = {}
+
+                state.requests.append(
+                    CapturedRequest(
+                        path=self.path,
+                        headers={key.lower(): value for key, value in self.headers.items()},
+                        body=parsed_body,
+                        raw_body=raw_body,
+                    )
+                )
+
+                if state.delay_seconds:
+                    time.sleep(state.delay_seconds)
+
+                payload = json.dumps(state.response_body).encode("utf-8")
+                self.send_response(state.status_code)
+                self.send_header("content-type", "application/json")
+                self.send_header("content-length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *_args: object) -> None:
+                return
+
+        return Handler
+
+    def close(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+        self._thread.join(timeout=2)
+
+
+def _free_port() -> int:
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+@pytest.fixture(scope="session")
+def redis_url() -> str:
+    external_url = os.environ.get("LAG_TEST_REDIS_URL") or os.environ.get("LAG_REDIS_URL")
+    if external_url:
+        yield external_url
+        return
+
+    container = None
+    try:
+        from testcontainers.core.container import DockerContainer
+
+        container = DockerContainer("redis:7-alpine").with_exposed_ports(6379)
+        container.start()
+        url = f"redis://{container.get_container_host_ip()}:{container.get_exposed_port(6379)}/0"
+        _wait_for_redis(url)
+        yield url
+    except Exception as exc:
+        pytest.skip(f"AC-6 BLOCKED: real Redis is unavailable: {exc}")
+    finally:
+        if container is not None:
+            try:
+                container.stop()
+            except Exception as exc:
+                warnings.warn(
+                    f"Redis test container cleanup failed: {exc}",
+                    RuntimeWarning,
+                    stacklevel=2,
+                )
+
+
+def _wait_for_redis(url: str) -> None:
+    deadline = time.time() + 30
+    last_error: Exception | None = None
+    while time.time() < deadline:
+        client = Redis.from_url(url, decode_responses=True)
+        try:
+            client.ping()
+            return
+        except Exception as exc:
+            last_error = exc
+            time.sleep(0.2)
+        finally:
+            client.close()
+    raise RuntimeError(f"Redis did not become ready: {last_error}")
+
+
+@pytest.fixture
+def redis_key_prefix(redis_url: str) -> str:
+    prefix = f"lagtest_{uuid4().hex}"
+    yield prefix
+    _delete_prefixed_keys(redis_url, prefix)
+
+
+def _delete_prefixed_keys(redis_url: str, prefix: str) -> None:
+    client = Redis.from_url(redis_url, decode_responses=True)
+    try:
+        keys = list(client.scan_iter(f"{prefix}:*"))
+        if keys:
+            client.delete(*keys)
+    finally:
+        client.close()
+
+
+@pytest.fixture
+def capture_upstream() -> CaptureUpstream:
+    upstream = CaptureUpstream()
+    try:
+        yield upstream
+    finally:
+        upstream.close()
+
+
+def make_settings(
+    *,
+    redis_url: str,
+    redis_key_prefix: str,
+    provider_base_url: str,
+    provider_api_key: str = SENTINEL_PROVIDER_KEY,
+    upstream_timeout_seconds: float = 2.0,
+) -> Settings:
+    return Settings(
+        provider_base_url=provider_base_url,
+        provider_api_key=provider_api_key,
+        redis_url=redis_url,
+        secret_pepper=SENTINEL_PEPPER,
+        admin_token=SENTINEL_ADMIN_TOKEN,
+        upstream_timeout_seconds=upstream_timeout_seconds,
+        redis_key_prefix=redis_key_prefix,
+    )
+
+
+@pytest.fixture
+def make_client(redis_url: str, redis_key_prefix: str):
+    clients: list[TestClient] = []
+
+    def factory(
+        *,
+        provider_base_url: str,
+        provider_api_key: str = SENTINEL_PROVIDER_KEY,
+        upstream_timeout_seconds: float = 2.0,
+    ) -> tuple[TestClient, Settings]:
+        _delete_prefixed_keys(redis_url, redis_key_prefix)
+        settings = make_settings(
+            redis_url=redis_url,
+            redis_key_prefix=redis_key_prefix,
+            provider_base_url=provider_base_url,
+            provider_api_key=provider_api_key,
+            upstream_timeout_seconds=upstream_timeout_seconds,
+        )
+        client = TestClient(create_app(settings))
+        client.__enter__()
+        clients.append(client)
+        return client, settings
+
+    yield factory
+
+    for client in reversed(clients):
+        client.__exit__(None, None, None)
+    _delete_prefixed_keys(redis_url, redis_key_prefix)
+
+
+@pytest.fixture
+def app_client(make_client, capture_upstream):
+    client, settings = make_client(provider_base_url=capture_upstream.base_url)
+    return client, capture_upstream, settings
+
+
+def admin_headers(token: str = SENTINEL_ADMIN_TOKEN) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def gateway_headers(secret: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {secret}"}
+
+
+def chat_payload(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "model": "local-model",
+        "messages": [{"role": "user", "content": "hello"}],
+    }
+    payload.update(overrides)
+    return payload
+
+
+def issue_gateway_secret(
+    client: TestClient,
+    *,
+    owner: str = "alice",
+    team: str = "team-a",
+    project: str | None = None,
+    label: str | None = "test",
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {"owner": owner, "team": team, "label": label}
+    if project is not None:
+        payload["project"] = project
+
+    response = client.post(
+        "/admin/secrets",
+        headers=admin_headers(),
+        json=payload,
+    )
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+def usage_events(
+    client: TestClient,
+    *,
+    limit: int = 100,
+    event_kind: str | None = None,
+    action: str | None = None,
+    kid: str | None = None,
+    owner: str | None = None,
+    team: str | None = None,
+    project: str | None = None,
+) -> list[dict[str, Any]]:
+    params: dict[str, Any] = {"limit": limit}
+    for key, value in {
+        "event_kind": event_kind,
+        "action": action,
+        "kid": kid,
+        "owner": owner,
+        "team": team,
+        "project": project,
+    }.items():
+        if value is not None:
+            params[key] = value
+
+    response = client.get("/admin/usage", headers=admin_headers(), params=params)
+    assert response.status_code == 200, response.text
+    return response.json()["events"]
