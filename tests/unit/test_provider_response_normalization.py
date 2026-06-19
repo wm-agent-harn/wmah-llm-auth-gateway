@@ -1,0 +1,41 @@
+from __future__ import annotations
+
+import asyncio
+
+import httpx
+
+from llm_auth_gateway.config import Settings
+from llm_auth_gateway.provider import OpenAICompatibleProvider
+
+
+def test_provider_non_dict_json_becomes_structured_error() -> None:
+    async def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=[{"unexpected": True}])
+
+    async def main() -> None:
+        client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider = OpenAICompatibleProvider(
+            Settings(
+                provider_base_url="https://provider.example.com/v1",
+                provider_api_key="provider-key-123456",
+                redis_url="redis://localhost:6379/0",
+                secret_pepper="pepper-sentinel-value-for-hmac",
+                admin_token="admin-token-sentinel-value",
+                upstream_timeout_seconds=2.0,
+                redis_key_prefix="lagtest",
+            ),
+            client=client,
+        )
+        try:
+            result = await provider.chat_completions(
+                body={"model": "gpt-test", "messages": []},
+                correlation_id="corr-123",
+            )
+        finally:
+            await provider.aclose()
+
+        assert result.status_code == 200
+        assert result.body == {"error": {"type": "invalid_provider_json"}}
+        assert result.usage is None
+
+    asyncio.run(main())

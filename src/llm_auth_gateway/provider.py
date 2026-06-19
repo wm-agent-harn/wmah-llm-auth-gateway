@@ -99,6 +99,9 @@ class OpenAICompatibleProvider:
         except ValueError:
             response_body = {"error": {"type": "invalid_provider_json"}}
 
+        if not isinstance(response_body, dict):
+            response_body = {"error": {"type": "invalid_provider_json"}}
+
         usage = response_body.get("usage")
         if not isinstance(usage, dict):
             usage = None
