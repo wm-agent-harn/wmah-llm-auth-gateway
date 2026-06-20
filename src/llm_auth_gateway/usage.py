@@ -196,11 +196,8 @@ class RedisUsageStore:
             event = _normalize_event(entry_id, fields)
             if event_kind is not None and event["event_kind"] != event_kind:
                 continue
-            if action is not None:
-                if event["event_kind"] != UsageEventKind.ADMIN_LIFECYCLE.value:
-                    continue
-                if event.get("action") != action:
-                    continue
+            if action is not None and event.get("action") != action:
+                continue
             if kid is not None and event.get("kid") != kid:
                 continue
             if target_owner is not None and event.get("owner") != target_owner:

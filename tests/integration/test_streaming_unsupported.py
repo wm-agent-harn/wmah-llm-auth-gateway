@@ -14,6 +14,15 @@ def test_stream_true_returns_400_and_does_not_call_upstream(app_client) -> None:
     )
 
     assert response.status_code == 400, response.text
+    payload = response.json()
+    assert "detail" not in payload
+    assert payload["error"] == {
+        "type": "streaming_unsupported",
+        "message": "request rejected by LLM Auth Gateway",
+        "correlation_id": payload["error"]["correlation_id"],
+    }
+    assert isinstance(payload["error"]["correlation_id"], str)
+    assert payload["error"]["correlation_id"]
     assert upstream.state.request_count == 0
     outcomes = [event for event in usage_events(client) if event["event_type"] == "outcome"]
     assert outcomes[-1]["result"] == "unsupported_stream"

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import admin_headers, chat_payload, gateway_headers
+from tests.conftest import admin_headers, chat_payload, gateway_headers, usage_events
 
 
 def _issue_secret(
@@ -93,3 +93,22 @@ def test_usage_feed_mix_has_typed_discriminators_scope_snapshots_and_proxy_phase
     assert failure_outcome["result"] == "auth_failure"
     assert failure_outcome["http_status"] == 401
     assert failure_outcome["error_category"] == "revoked_secret"
+
+    chat_events = usage_events(client, action="chat_completions")
+    assert [(event["event_kind"], event["phase"]) for event in chat_events] == [
+        ("proxy_usage", "attempt"),
+        ("proxy_usage", "outcome"),
+        ("proxy_usage", "attempt"),
+        ("proxy_usage", "outcome"),
+    ]
+
+    issue_events = usage_events(client, action="issue")
+    assert [(event["event_kind"], event["action"]) for event in issue_events] == [
+        ("admin_lifecycle", "issue"),
+    ]
+
+    mismatch_events = usage_events(client, event_kind="admin_lifecycle", action="chat_completions")
+    assert mismatch_events == []
+
+    unknown_action_events = usage_events(client, action="unknown-action")
+    assert unknown_action_events == []

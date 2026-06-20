@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Body, Depends, Request, status
 from fastapi.responses import JSONResponse
 
 from llm_auth_gateway.auth import (
@@ -47,10 +47,10 @@ def _identity_kwargs(source: object | None) -> dict[str, str | None]:
     }
 
 
-def _error_response(status_code: int, error_type: str, correlation_id: str) -> HTTPException:
-    return HTTPException(
+def _error_response(status_code: int, error_type: str, correlation_id: str) -> JSONResponse:
+    return JSONResponse(
         status_code=status_code,
-        detail={
+        content={
             "error": {
                 "type": error_type,
                 "message": "request rejected by LLM Auth Gateway",
@@ -135,7 +135,7 @@ async def chat_completions(
             http_status=exc.status_code,
             error_category=exc.category,
         )
-        raise _error_response(exc.status_code, "unauthorized", correlation_id) from exc
+        return _error_response(exc.status_code, "unauthorized", correlation_id)
 
     await _append_proxy_usage(
         usage_store=usage_store,
@@ -158,7 +158,7 @@ async def chat_completions(
             http_status=status.HTTP_400_BAD_REQUEST,
             error_category="streaming_unsupported",
         )
-        raise _error_response(status.HTTP_400_BAD_REQUEST, "streaming_unsupported", correlation_id)
+        return _error_response(status.HTTP_400_BAD_REQUEST, "streaming_unsupported", correlation_id)
 
     try:
         provider_result = await provider.chat_completions(
@@ -177,7 +177,7 @@ async def chat_completions(
             http_status=exc.status_code,
             error_category=exc.category,
         )
-        raise _error_response(exc.status_code, exc.category, correlation_id) from exc
+        return _error_response(exc.status_code, exc.category, correlation_id)
 
     result = "success" if provider_result.status_code < 400 else "provider_error"
     await _append_proxy_usage(

@@ -23,6 +23,17 @@ def test_missing_invalid_and_revoked_secrets_reject_before_provider(app_client) 
     )
 
     assert [missing.status_code, invalid.status_code, revoked.status_code] == [401, 401, 401]
+    for response in (missing, invalid, revoked):
+        payload = response.json()
+        assert "detail" not in payload
+        assert payload["error"] == {
+            "type": "unauthorized",
+            "message": "request rejected by LLM Auth Gateway",
+            "correlation_id": payload["error"]["correlation_id"],
+        }
+        assert isinstance(payload["error"]["correlation_id"], str)
+        assert payload["error"]["correlation_id"]
+
     assert upstream.state.request_count == 0
     assert [event["result"] for event in usage_events(client) if event["event_type"] == "outcome"] == [
         "auth_failure",
