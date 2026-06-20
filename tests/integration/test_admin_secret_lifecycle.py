@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tests.conftest import admin_headers
+from tests.conftest import admin_headers, issue_gateway_secret
 
 
 def test_admin_can_issue_list_and_revoke_secret_with_scope_metadata_without_leaking_verifier(
@@ -79,3 +79,85 @@ def test_admin_can_issue_list_and_revoke_secret_with_scope_metadata_without_leak
     relisted_record = {record["kid"]: record for record in relisted.json()["secrets"]}[kid]
     assert relisted_record["status"] == "revoked"
     assert relisted_record["revoked_at"] == revoked_record["revoked_at"]
+
+
+def _fail_admin_lifecycle_append(client, monkeypatch) -> None:
+    async def failing_append(_event) -> str:
+        raise RuntimeError("usage stream unavailable")
+
+    monkeypatch.setattr(client.app.state.usage_store, "append", failing_append)
+
+
+def test_issue_secret_returns_success_when_admin_lifecycle_append_fails(
+    app_client,
+    monkeypatch,
+) -> None:
+    client, _upstream, _settings = app_client
+    _fail_admin_lifecycle_append(client, monkeypatch)
+
+    issue_response = client.post(
+        "/admin/secrets",
+        headers=admin_headers(),
+        json={
+            "owner": "alice",
+            "team": "ml-platform",
+            "project": "project-alpha",
+            "label": "laptop",
+        },
+    )
+
+    assert issue_response.status_code == 201, issue_response.text
+    issued = issue_response.json()
+    listed = client.get("/admin/secrets", headers=admin_headers())
+    assert listed.status_code == 200, listed.text
+    assert {record["kid"] for record in listed.json()["secrets"]} == {issued["kid"]}
+
+
+def test_revoke_secret_returns_success_when_admin_lifecycle_append_fails(
+    app_client,
+    monkeypatch,
+) -> None:
+    client, _upstream, _settings = app_client
+    issued = issue_gateway_secret(
+        client,
+        owner="alice",
+        team="ml-platform",
+        project="project-alpha",
+        label="laptop",
+    )
+    _fail_admin_lifecycle_append(client, monkeypatch)
+
+    revoked = client.post(f"/admin/secrets/{issued['kid']}/revoke", headers=admin_headers())
+
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["status"] == "revoked"
+    relisted = client.get("/admin/secrets", headers=admin_headers())
+    assert relisted.status_code == 200, relisted.text
+    relisted_record = {record["kid"]: record for record in relisted.json()["secrets"]}[issued["kid"]]
+    assert relisted_record["status"] == "revoked"
+
+
+def test_reissue_secret_returns_success_when_admin_lifecycle_append_fails(
+    app_client,
+    monkeypatch,
+) -> None:
+    client, _upstream, _settings = app_client
+    issued = issue_gateway_secret(
+        client,
+        owner="alice",
+        team="ml-platform",
+        project=None,
+        label="laptop",
+    )
+    _fail_admin_lifecycle_append(client, monkeypatch)
+
+    reissue = client.post(f"/admin/secrets/{issued['kid']}/reissue", headers=admin_headers())
+
+    assert reissue.status_code == 200, reissue.text
+    replacement = reissue.json()
+    assert replacement["supersedes_kid"] == issued["kid"]
+    relisted = client.get("/admin/secrets", headers=admin_headers())
+    assert relisted.status_code == 200, relisted.text
+    records_by_kid = {record["kid"]: record for record in relisted.json()["secrets"]}
+    assert records_by_kid[issued["kid"]]["status"] == "superseded"
+    assert records_by_kid[replacement["kid"]]["status"] == "active"
