@@ -46,12 +46,6 @@ def test_duplicate_scope_conflicts_but_reissue_supersedes_without_overlap(app_cl
     reissue = client.post(
         f"/admin/secrets/{original['kid']}/reissue",
         headers=admin_headers(),
-        json={
-            "owner": "alice",
-            "team": "ml-platform",
-            "project": "",
-            "label": "desktop",
-        },
     )
     assert reissue.status_code == 200, reissue.text
     replacement = reissue.json()

@@ -3,7 +3,6 @@ from __future__ import annotations
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse
 
 from llm_auth_gateway.auth import AdminAuthFailure, verify_admin_bearer
 from llm_auth_gateway.config import Settings
