@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import override
 
 
@@ -32,7 +32,7 @@ class RedactionFilter(logging.Filter):
         def _redact_arg(arg: object) -> object:
             if isinstance(arg, str):
                 return redact_text(arg, secrets=self._secrets)
-            if isinstance(arg, dict):
+            if isinstance(arg, Mapping):
                 return {key: _redact_arg(value) for key, value in arg.items()}
             if isinstance(arg, tuple):
                 return tuple(_redact_arg(value) for value in arg)
@@ -43,7 +43,7 @@ class RedactionFilter(logging.Filter):
         if isinstance(record.msg, str):
             record.msg = redact_text(record.msg, secrets=self._secrets)
         if record.args:
-            if isinstance(record.args, dict):
+            if isinstance(record.args, Mapping):
                 record.args = {key: _redact_arg(value) for key, value in record.args.items()}
             elif isinstance(record.args, tuple):
                 record.args = tuple(_redact_arg(value) for value in record.args)
