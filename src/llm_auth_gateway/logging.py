@@ -9,6 +9,7 @@ from typing import override
 AUTHORIZATION_VALUE_PATTERN = re.compile(
     r"(?i)(authorization\s*[:=]\s*bearer\s+)([A-Za-z0-9._~+/=-]+)"
 )
+BARE_BEARER_VALUE_PATTERN = re.compile(r"(?i)^(bearer\s+)([A-Za-z0-9._~+/=-]+)$")
 GATEWAY_SECRET_PATTERN = re.compile(r"lag_sk_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+")
 
 
@@ -19,6 +20,7 @@ def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
             redacted = redacted.replace(secret, "[REDACTED]")
     redacted = GATEWAY_SECRET_PATTERN.sub("lag_sk_[REDACTED]", redacted)
     redacted = AUTHORIZATION_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)
+    redacted = BARE_BEARER_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)
     return redacted
 
 
