@@ -35,3 +35,32 @@ def test_configure_logging_keeps_one_redaction_filter() -> None:
             if isinstance(existing_filter, RedactionFilter)
         ]
         assert len(redaction_filters) == 1
+
+
+def test_redaction_filter_preserves_mapping_args_and_redacts_nested_values() -> None:
+    record = logging.LogRecord(
+        name="llm_auth_gateway",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="payload=%(payload)s",
+        args=(
+            {
+                "payload": {
+                    "nested": "provider-secret-value",
+                    "items": ["admin-secret-value"],
+                }
+            },
+        ),
+        exc_info=None,
+    )
+
+    allowed = RedactionFilter(secrets=["provider-secret-value", "admin-secret-value"]).filter(record)
+
+    assert allowed is True
+    assert isinstance(record.args, dict)
+    assert record.args["payload"]["nested"] == "[REDACTED]"
+    assert record.args["payload"]["items"] == ["[REDACTED]"]
+    formatted = logging.Formatter("%(message)s").format(record)
+    assert "provider-secret-value" not in formatted
+    assert "admin-secret-value" not in formatted

@@ -28,29 +28,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 resolved_settings.secret_pepper,
             ]
         )
-        redis_client = redis.from_url(
-            resolved_settings.redis_url,
-            decode_responses=True,
-        )
-        ping_result = redis_client.ping()
-        if isawaitable(ping_result):
-            _ = await ping_result
-        else:
-            _ = ping_result
-        http_client = httpx.AsyncClient(headers={})
-        app.state.settings = resolved_settings
-        app.state.redis = redis_client
-        app.state.vault = RedisVault(redis_client, resolved_settings.redis_key_prefix)
-        app.state.usage_store = RedisUsageStore(
-            redis_client,
-            resolved_settings.redis_key_prefix,
-        )
-        app.state.provider = OpenAICompatibleProvider(resolved_settings, http_client)
+        redis_client = None
+        http_client = None
         try:
+            redis_client = redis.from_url(
+                resolved_settings.redis_url,
+                decode_responses=True,
+            )
+            ping_result = redis_client.ping()
+            if isawaitable(ping_result):
+                _ = await ping_result
+            else:
+                _ = ping_result
+            http_client = httpx.AsyncClient(headers={})
+            app.state.settings = resolved_settings
+            app.state.redis = redis_client
+            app.state.vault = RedisVault(redis_client, resolved_settings.redis_key_prefix)
+            app.state.usage_store = RedisUsageStore(
+                redis_client,
+                resolved_settings.redis_key_prefix,
+            )
+            app.state.provider = OpenAICompatibleProvider(resolved_settings, http_client)
             yield
         finally:
-            await http_client.aclose()
-            await redis_client.aclose()
+            if http_client is not None:
+                await http_client.aclose()
+            if redis_client is not None:
+                await redis_client.aclose()
 
     app = FastAPI(title="LLM Auth Gateway", version="0.1.0", lifespan=lifespan)
     app.include_router(admin.router)

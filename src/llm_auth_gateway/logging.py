@@ -29,13 +29,28 @@ class RedactionFilter(logging.Filter):
 
     @override
     def filter(self, record: logging.LogRecord) -> bool:
+        def _redact_arg(arg: object) -> object:
+            if isinstance(arg, str):
+                return redact_text(arg, secrets=self._secrets)
+            if isinstance(arg, dict):
+                return {key: _redact_arg(value) for key, value in arg.items()}
+            if isinstance(arg, tuple):
+                return tuple(_redact_arg(value) for value in arg)
+            if isinstance(arg, list):
+                return [_redact_arg(value) for value in arg]
+            return arg
+
         if isinstance(record.msg, str):
             record.msg = redact_text(record.msg, secrets=self._secrets)
         if record.args:
-            record.args = tuple(
-                redact_text(arg, secrets=self._secrets) if isinstance(arg, str) else arg
-                for arg in record.args
-            )
+            if isinstance(record.args, dict):
+                record.args = {key: _redact_arg(value) for key, value in record.args.items()}
+            elif isinstance(record.args, tuple):
+                record.args = tuple(_redact_arg(value) for value in record.args)
+            elif isinstance(record.args, list):
+                record.args = [_redact_arg(value) for value in record.args]
+            else:
+                record.args = _redact_arg(record.args)
         return True
 
 

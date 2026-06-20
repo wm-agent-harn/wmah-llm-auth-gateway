@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import json
 import os
-import socket
 import threading
 import time
 import warnings
@@ -64,7 +63,7 @@ class CaptureState:
 class CaptureUpstream:
     def __init__(self) -> None:
         self.state = CaptureState()
-        self._server = ThreadingHTTPServer(("127.0.0.1", _free_port()), self._handler())
+        self._server = ThreadingHTTPServer(("127.0.0.1", 0), self._handler())
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
         self._thread.start()
         host, port = self._server.server_address
@@ -113,10 +112,6 @@ class CaptureUpstream:
         self._thread.join(timeout=2)
 
 
-def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return int(sock.getsockname()[1])
 
 
 @pytest.fixture(scope="session")
