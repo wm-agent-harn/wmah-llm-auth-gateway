@@ -81,4 +81,5 @@ in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니
 | 문서 | 설명 |
 |---|---|
 | [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis vault-like registry, AC-7 E2E 실행 지침 |
+| [`../../docs/operations/native-deployment.md`](../../docs/operations/native-deployment.md) | PostgreSQL, release runner, batch host, gateway host, Redis를 함께 보는 repo-wide native 배포 기준 |
 | [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) | 이 저장소의 공통 이슈/브랜치/PR 규칙 |
