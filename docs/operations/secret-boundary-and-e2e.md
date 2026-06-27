@@ -2,7 +2,7 @@
 
 ## 결론
 
-Provider 원본 secret은 Redis에 저장하지 않습니다. Provider 원본 secret은 배포 런타임 환경 변수나 운영 secret store에서 gateway 프로세스에만 주입합니다. Redis는 gateway가 발급한 사용자/앱별 gateway-issued secret의 verifier, revoke 상태, usage event를 저장하는 내부 vault-like registry입니다.
+Provider 원본 secret은 Redis에 저장하지 않습니다. Provider 원본 secret은 배포 런타임 환경 변수나 운영 secret store에서 gateway 프로세스에만 주입합니다. Gateway-issued secret registry와 별도로, 같은 Redis deployment를 쓰더라도 shared runtime-vault는 `runtime_vault` namespace와 별도 ACL user를 사용합니다. 다만 Phase 1 runtime-vault owner는 `infra/runtime-vault/`이며, LAG는 그 API/UI/auth surface를 호스팅하지 않는 external bootstrap consumer입니다.
 
 ## Secret 종류와 저장 위치
 
@@ -10,22 +10,26 @@ Provider 원본 secret은 Redis에 저장하지 않습니다. Provider 원본 se
 |---|---|---|---|
 | Provider 원본 secret | OpenAI API key, OpenAI-compatible Provider key | env/deployment config 또는 운영 secret store에서 gateway runtime으로 주입 | gateway만 알아야 하며 Redis, README, client config, 로그에 저장하지 않음 |
 | Gateway-issued secret | `lag_sk_...` | raw secret은 발급 응답에서 1회 반환. Redis에는 HMAC verifier와 metadata만 저장 | 사용자/앱별 발급, 폐기, 사용량 추적용 |
+| Runtime-vault encrypted secret | `prod/wm-lag/DATABASE_URL` 같은 runtime secret | shared runtime-vault Redis namespace | `wm-secret` / `wm-secret-run` external bootstrap용 ciphertext와 metadata 저장 |
+| Runtime-vault master key | 32-byte master key | inherited FD 또는 platform-managed ephemeral credential file | shared runtime-vault decrypt root-of-trust, Redis/LAG 내부에 저장하지 않음 |
 | HMAC pepper | `LAG_SECRET_PEPPER` | env/deployment config 또는 운영 secret store | Redis dump만으로 raw gateway secret 검증을 어렵게 함 |
 | Admin bootstrap token | `LAG_ADMIN_TOKEN` | env/deployment config 또는 운영 secret store | MVP admin API 보호용 |
 | Usage event | subject, kid, route, model, result, status, usage | Redis stream | 사용량 attribution과 감사용. raw secret은 포함하지 않음 |
 
 ## Redis의 역할
 
-Redis는 이 MVP에서 내부 Key Vault처럼 쓰는 vault-like registry입니다. 단, Redis는 KMS가 아니며 Provider 원본 secret 저장소도 아닙니다.
+Redis는 이 MVP에서 두 개의 분리된 plane을 같은 deployment 위에 둘 수 있습니다. 하나는 LAG의 gateway-issued secret verifier/metadata/usage registry이고, 다른 하나는 shared runtime-vault의 encrypted runtime secret namespace입니다. 둘 다 provider 원본 secret 저장소는 아닙니다.
 
 | 역할 | Redis 사용 여부 | 설명 |
 |---|---:|---|
 | Gateway-issued secret metadata 저장 | 예 | `kid`, subject, label, status, created/revoked metadata |
 | Gateway-issued secret verifier 저장 | 예 | `HMAC-SHA256(LAG_SECRET_PEPPER, raw_secret)`만 저장 |
 | Gateway-issued secret revoke 상태 저장 | 예 | per-`kid` 폐기 |
+| Runtime-vault ciphertext / activation / audit 저장 | 예 | shared `infra/runtime-vault/` component가 `runtime_vault` namespace와 별도 ACL user로 관리 |
 | Usage event 저장 | 예 | immutable attempt/outcome event |
 | Provider 원본 API key 저장 | 아니오 | env/deployment config 전용 |
 | HMAC pepper 저장 | 아니오 | env/deployment config 전용 |
+
 
 ## `.env`를 금지한 이유
 
@@ -65,6 +69,14 @@ LAG gateway process
         v
 Provider outbound request
 ```
+
+## Shared runtime-vault Phase 1 boundary
+
+- runtime-vault owner는 `infra/runtime-vault/` shared component입니다.
+- `wm-secret`과 `wm-secret-run`은 그 component가 제공하며, `infra/llm-auth-gateway`가 제공하지 않습니다.
+- LAG는 `/runtime-vault/*` route family, runtime-vault UI, runtime-vault auth surface, startup bootstrap을 호스팅하지 않습니다.
+- gateway runtime이 runtime-vault-managed secret을 쓰더라도 주입은 `wm-secret-run -- <gateway command>` 형태의 external bootstrap으로만 일어납니다.
+
 
 ## AC-7 Provider E2E 실행
 
@@ -118,5 +130,5 @@ E2E verified.
 | `export`가 일반적인가? | 로컬 1회 실행/테스트에는 흔함 |
 | `export`가 운영 secret 관리 방식인가? | 단독으로는 부족함 |
 | 실무 운영 권장 방식은? | Secret Manager, Vault, CI secret store에서 런타임 주입 |
-| Redis를 Key Vault처럼 쓰기로 했나? | 예. 단 gateway-issued secret verifier/metadata/usage event용 |
+| Redis를 Key Vault처럼 쓰기로 했나? | Gateway-issued secret registry와 shared runtime-vault namespace를 같은 deployment에 둘 수는 있다. 단 runtime-vault owner는 `infra/runtime-vault/`이고 LAG는 external bootstrap consumer다. |
 | Provider 원본 API key를 Redis에 넣나? | 아니오. env/deployment config 전용 |

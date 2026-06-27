@@ -3,7 +3,9 @@
 팀 내부용 LLM Auth Gateway(LAG)는 Provider 원본 secret을 gateway 런타임에만 두고,
 개발자/애플리케이션에는 owner/team 범위의 gateway-issued secret만 발급합니다. MVP는
 OpenAI 호환 `POST /v1/chat/completions` 비스트리밍 프록시, 약 30일 TTL을 갖는 Redis 기반
-gateway key lifecycle 기록, 그리고 `/admin/usage` 단일 운영 조회면을 검증합니다.
+gateway key lifecycle 기록, 그리고 `/admin/usage` 단일 운영 조회면을 검증합니다. Runtime-vault는
+별도 shared component(`../runtime-vault/README.md`)가 external bootstrap only로 담당하며,
+LAG 프로세스는 계속 env-only consumer로 유지합니다.
 
 ## 실행 환경 변수
 
@@ -22,6 +24,14 @@ gateway key lifecycle 기록, 그리고 `/admin/usage` 단일 운영 조회면�
 자세한 secret 경계, 로컬 E2E 주입 절차, 운영 secret store 기준은
 [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md)에
 문서화되어 있습니다.
+
+## Shared runtime-vault boundary
+
+- Phase 1 runtime-vault owner는 `infra/runtime-vault/` shared component입니다.
+- `wm-secret` / `wm-secret-run`은 그 shared component가 제공하며, LAG가 제공하지 않습니다.
+- LAG는 `/runtime-vault/*` route family, runtime-vault UI, runtime-vault auth surface, startup bootstrap을 호스팅하지 않습니다.
+- gateway deployment가 runtime-vault-managed secret을 쓰더라도, secret 주입은 `wm-secret-run -- <gateway command>` 형태의 external bootstrap으로만 일어납니다.
+
 
 ## API 요약
 
@@ -42,16 +52,12 @@ gateway key lifecycle 기록, 그리고 `/admin/usage` 단일 운영 조회면�
 ## 보안 경계
 
 - Provider 원본 secret은 gateway가 Provider로 outbound 요청을 만들 때만 사용합니다.
-- Gateway secret은 `kid`와 고엔트로피 secret으로 구성되고, Redis에는
-  `HMAC-SHA256(LAG_SECRET_PEPPER, raw_secret)` verifier만 저장합니다.
-- Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일이며,
-  issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
-- Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS,
-  backup/dump 접근통제가 필요합니다.
-- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming, 자동 retry,
-  multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
-- 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는
-  완료 보고와 별개로 유지합니다.
+- Gateway secret은 `kid`와 고엔트로피 secret으로 구성되고, Redis에는 `HMAC-SHA256(LAG_SECRET_PEPPER, raw_secret)` verifier만 저장합니다.
+- Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
+- Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
+- Shared runtime-vault Phase 1은 `infra/runtime-vault/`가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
+- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming, 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
+- 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는 완료 보고와 별개로 유지합니다.
 
 ## 테스트 매트릭스
 
@@ -80,6 +86,7 @@ in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니
 
 | 문서 | 설명 |
 |---|---|
-| [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis vault-like registry, AC-7 E2E 실행 지침 |
-| [`../../docs/operations/native-deployment.md`](../../docs/operations/native-deployment.md) | PostgreSQL, release runner, batch host, gateway host, Redis를 함께 보는 repo-wide native 배포 기준 |
+| [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis registry, external runtime-vault bootstrap 경계 |
+| [`../runtime-vault/README.md`](../runtime-vault/README.md) | repo-shared runtime-vault owner와 `wm-secret` / `wm-secret-run` bootstrap 경계 |
+| [`../../docs/operations/native-deployment.md`](../../docs/operations/native-deployment.md) | PostgreSQL, release runner, batch host, gateway host, Redis, shared runtime-vault bootstrap을 함께 보는 repo-wide native 배포 기준 |
 | [`../../CONTRIBUTING.md`](../../CONTRIBUTING.md) | 이 저장소의 공통 이슈/브랜치/PR 규칙 |
