@@ -20,3 +20,5 @@ def test_lag_docs_keep_runtime_vault_external_boundary() -> None:
     assert "external bootstrap consumer" in secret_boundary
     assert "wm-secret-run -- <gateway command>" in secret_boundary
     assert "`runtime_vault` namespace" in secret_boundary
+    assert "WM_RUNTIME_VAULT_RUNNER_PROVENANCE" in secret_boundary
+    assert "ACL WHOAMI" in secret_boundary
