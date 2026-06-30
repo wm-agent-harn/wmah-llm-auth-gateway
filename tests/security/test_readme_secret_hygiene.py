@@ -16,5 +16,5 @@ def test_readme_uses_placeholders_and_keeps_runtime_vault_external() -> None:
     assert "<gateway-issued-secret>" in readme
     assert "<admin-token>" in readme
     assert "external bootstrap" in readme
-    assert "../runtime-vault/README.md" in readme
+    assert "https://github.com/wm-agent-harn/wmah-key-vault" in readme
     assert "LAG는 `/runtime-vault/*` route family" in readme
