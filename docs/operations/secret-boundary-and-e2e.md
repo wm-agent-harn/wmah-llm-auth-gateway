@@ -76,6 +76,8 @@ Provider outbound request
 - `wm-secret`과 `wm-secret-run`은 그 component가 제공하며, `wmah-llm-auth-gateway`가 제공하지 않습니다.
 - LAG는 `/runtime-vault/*` route family, runtime-vault UI, runtime-vault auth surface, startup bootstrap을 호스팅하지 않습니다.
 - gateway runtime이 runtime-vault-managed secret을 쓰더라도 주입은 `wm-secret-run -- <gateway command>` 형태의 external bootstrap으로만 일어납니다.
+- `wm-secret-run` provenance는 manifest/path가 아니라 host-owned `WM_RUNTIME_VAULT_RUNNER_PROVENANCE`로 고정하며 값은 `gateway_bootstrap` 또는 `batch_bootstrap`만 허용합니다.
+- `wm-secret-run`은 manifest load와 secret resolution 전에 `ACL WHOAMI`로 Redis principal을 검증하고, provenance/principal mismatch면 fail-closed 합니다.
 
 
 ## AC-7 Provider E2E 실행
