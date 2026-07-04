@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Body, Depends, Request, status
+from fastapi import APIRouter, Depends, Request, status
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from llm_auth_gateway.auth import (
@@ -29,6 +31,50 @@ PROXY_USAGE_ACTION = "chat_completions"
 def _model_from_body(body: dict[str, Any]) -> str | None:
     model = body.get("model")
     return model if isinstance(model, str) else None
+
+
+async def _best_effort_model(request: Request) -> str | None:
+    # Audit-only enrichment after the auth decision is made; parse failures
+    # must never influence the auth-failure response.
+    try:
+        parsed = json.loads(await request.body())
+    except ValueError:
+        return None
+    return _model_from_body(parsed) if isinstance(parsed, dict) else None
+
+
+async def _parse_json_body(request: Request) -> dict[str, Any]:
+    raw = await request.body()
+    if not raw:
+        raise RequestValidationError(
+            [{"type": "missing", "loc": ("body",), "msg": "Field required", "input": None}]
+        )
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise RequestValidationError(
+            [
+                {
+                    "type": "json_invalid",
+                    "loc": ("body", exc.pos),
+                    "msg": "JSON decode error",
+                    "input": {},
+                    "ctx": {"error": exc.msg},
+                }
+            ]
+        ) from exc
+    if not isinstance(parsed, dict):
+        raise RequestValidationError(
+            [
+                {
+                    "type": "dict_type",
+                    "loc": ("body",),
+                    "msg": "Input should be a valid dictionary",
+                    "input": parsed,
+                }
+            ]
+        )
+    return parsed
 
 
 def _identity_kwargs(source: object | None) -> dict[str, str | None]:
@@ -96,7 +142,6 @@ async def _append_proxy_usage(
 @router.post(CHAT_COMPLETIONS_ROUTE)
 async def chat_completions(
     request: Request,
-    body: Annotated[dict[str, Any], Body()],
     settings: Annotated[Settings, Depends(get_settings)],
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
@@ -104,7 +149,6 @@ async def chat_completions(
 ) -> JSONResponse:
     correlation_id = new_correlation_id()
     route = CHAT_COMPLETIONS_ROUTE
-    model = _model_from_body(body)
     unverified_kid = extract_unverified_kid(request.headers)
 
     try:
@@ -114,12 +158,13 @@ async def chat_completions(
             settings=settings,
         )
     except GatewayAuthFailure as exc:
+        audit_model = await _best_effort_model(request)
         await _append_proxy_usage(
             usage_store=usage_store,
             event_type=UsageEventType.ATTEMPT,
             correlation_id=correlation_id,
             route=route,
-            model=model,
+            model=audit_model,
             source=exc,
             kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
         )
@@ -128,7 +173,7 @@ async def chat_completions(
             event_type=UsageEventType.OUTCOME,
             correlation_id=correlation_id,
             route=route,
-            model=model,
+            model=audit_model,
             source=exc,
             kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
             result="auth_failure",
@@ -136,6 +181,11 @@ async def chat_completions(
             error_category=exc.category,
         )
         return _error_response(exc.status_code, "unauthorized", correlation_id)
+
+    # The body is read only after gateway auth succeeds so unauthenticated
+    # requests can never reach framework body validation (issue #2).
+    body = await _parse_json_body(request)
+    model = _model_from_body(body)
 
     await _append_proxy_usage(
         usage_store=usage_store,
