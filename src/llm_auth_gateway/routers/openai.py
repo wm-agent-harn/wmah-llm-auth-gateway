@@ -17,6 +17,7 @@ from llm_auth_gateway.config import Settings
 from llm_auth_gateway.dependencies import get_provider, get_settings, get_usage_store, get_vault
 from llm_auth_gateway.provider import (
     CHAT_COMPLETIONS_ROUTE,
+    RESPONSES_ROUTE,
     OpenAICompatibleProvider,
     ProviderFailure,
     is_streaming_requested,
@@ -27,6 +28,7 @@ from llm_auth_gateway.vault import RedisVault
 
 router = APIRouter(tags=["openai-compatible"])
 CHAT_COMPLETIONS_ACTION = "chat_completions"
+RESPONSES_ACTION = "responses"
 
 
 def _model_from_body(body: dict[str, Any]) -> str | None:
@@ -299,6 +301,25 @@ async def chat_completions(
         request,
         route=CHAT_COMPLETIONS_ROUTE,
         action=CHAT_COMPLETIONS_ACTION,
+        settings=settings,
+        vault=vault,
+        usage_store=usage_store,
+        provider=provider,
+    )
+
+
+@router.post(RESPONSES_ROUTE)
+async def responses(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
+    provider: Annotated[OpenAICompatibleProvider, Depends(get_provider)],
+) -> JSONResponse:
+    return await _proxy_endpoint(
+        request,
+        route=RESPONSES_ROUTE,
+        action=RESPONSES_ACTION,
         settings=settings,
         vault=vault,
         usage_store=usage_store,
