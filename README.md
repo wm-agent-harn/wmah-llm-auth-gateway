@@ -2,7 +2,7 @@
 
 팀 내부용 LLM Auth Gateway(LAG)는 Provider 원본 secret을 gateway 런타임에만 두고,
 개발자/애플리케이션에는 owner/team 범위의 gateway-issued secret만 발급합니다. MVP는
-OpenAI 호환 `POST /v1/chat/completions` 비스트리밍 프록시, 약 30일 TTL을 갖는 Redis 기반
+OpenAI 호환 `POST /v1/chat/completions` / `POST /v1/responses` 비스트리밍 프록시, 약 30일 TTL을 갖는 Redis 기반
 gateway key lifecycle 기록, 그리고 `/admin/usage` 단일 운영 조회면을 검증합니다. Runtime-vault는
 별도 shared component인 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 external bootstrap only로 담당하며,
 LAG 프로세스는 계속 env-only consumer로 유지합니다.
@@ -20,6 +20,12 @@ LAG 프로세스는 계속 env-only consumer로 유지합니다.
 
 설정은 환경 변수에서만 로드합니다. `.env`, `*.key`, `id_rsa`, `credentials.json` 파일은
 사용하지 않습니다.
+
+`LAG_PROVIDER_BASE_URL`은 OpenAI 호환 v1 surface의 base를 가리키면 됩니다. 예를 들어
+Azure OpenAI의 v1 surface를 upstream으로 쓰려면 placeholder 리소스명 기준으로
+`LAG_PROVIDER_BASE_URL=https://{resource}.openai.azure.com/openai` 형태로 설정합니다.
+같은 base가 `/v1/chat/completions`와 `/v1/responses`를 모두 서빙하며, deployment 선택은
+요청 body의 `model` 필드(값 = Azure deployment 이름)로 이루어집니다.
 
 자세한 secret 경계, 로컬 E2E 주입 절차, 운영 secret store 기준은
 [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md)에
@@ -43,6 +49,7 @@ LAG 프로세스는 계속 env-only consumer로 유지합니다.
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
 | `GET /admin/usage` | admin bearer | proxy usage와 admin lifecycle audit를 함께 읽는 단일 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. |
 | `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. |
+| `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
 
 - `POST /admin/secrets` payload는 `owner`, `team` 필수와 `project`, `label` 선택 필드만 사용합니다.
 - 기본 no-overlap 범위는 `(owner, team, project)`입니다. 동일 scope의 활성 key가 이미 있으면 revoke, expiry, explicit reissue 전까지 중복 발급하지 않습니다.
@@ -56,7 +63,8 @@ LAG 프로세스는 계속 env-only consumer로 유지합니다.
 - Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
-- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming, 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
+- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
+- `/v1/responses` 요청 body는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
 - 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는 완료 보고와 별개로 유지합니다.
 
 ## 테스트 매트릭스
