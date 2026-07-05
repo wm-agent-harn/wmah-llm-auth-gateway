@@ -10,6 +10,7 @@ from llm_auth_gateway.logging import redact_text
 
 
 CHAT_COMPLETIONS_ROUTE = "/v1/chat/completions"
+RESPONSES_ROUTE = "/v1/responses"
 
 
 @dataclass(frozen=True)
@@ -48,11 +49,15 @@ def is_streaming_requested(body: dict[str, Any]) -> bool:
     return body.get("stream") is True
 
 
-def chat_completions_url(provider_base_url: str) -> str:
+def provider_url(provider_base_url: str, route: str) -> str:
     base = provider_base_url.rstrip("/")
     if base.endswith("/v1"):
-        return f"{base}/chat/completions"
-    return f"{base}{CHAT_COMPLETIONS_ROUTE}"
+        return f"{base}{route.removeprefix('/v1')}"
+    return f"{base}{route}"
+
+
+def chat_completions_url(provider_base_url: str) -> str:
+    return provider_url(provider_base_url, CHAT_COMPLETIONS_ROUTE)
 
 
 def build_provider_headers(*, provider_api_key: str, correlation_id: str) -> dict[str, str]:
@@ -79,9 +84,22 @@ class OpenAICompatibleProvider:
         body: dict[str, Any],
         correlation_id: str,
     ) -> ProviderResult:
+        return await self.proxy_json(
+            route=CHAT_COMPLETIONS_ROUTE,
+            body=body,
+            correlation_id=correlation_id,
+        )
+
+    async def proxy_json(
+        self,
+        *,
+        route: str,
+        body: dict[str, Any],
+        correlation_id: str,
+    ) -> ProviderResult:
         try:
             response = await self._client.post(
-                chat_completions_url(self._settings.provider_base_url),
+                provider_url(self._settings.provider_base_url, route),
                 json=body,
                 headers=build_provider_headers(
                     provider_api_key=self._settings.provider_api_key,

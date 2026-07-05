@@ -26,7 +26,7 @@ from llm_auth_gateway.vault import RedisVault
 
 
 router = APIRouter(tags=["openai-compatible"])
-PROXY_USAGE_ACTION = "chat_completions"
+CHAT_COMPLETIONS_ACTION = "chat_completions"
 
 
 def _model_from_body(body: dict[str, Any]) -> str | None:
@@ -145,6 +145,7 @@ async def _append_proxy_usage(
     event_type: UsageEventType,
     correlation_id: str,
     route: str,
+    action: str,
     model: str | None,
     source: object | None = None,
     kid: str | None = None,
@@ -159,7 +160,7 @@ async def _append_proxy_usage(
             correlation_id=correlation_id,
             route=route,
             event_type=event_type,
-            action=PROXY_USAGE_ACTION,
+            action=action,
             kid=getattr(source, "kid", kid) or kid,
             model=model,
             result=result,
@@ -172,16 +173,17 @@ async def _append_proxy_usage(
     )
 
 
-@router.post(CHAT_COMPLETIONS_ROUTE)
-async def chat_completions(
+async def _proxy_endpoint(
     request: Request,
-    settings: Annotated[Settings, Depends(get_settings)],
-    vault: Annotated[RedisVault, Depends(get_vault)],
-    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
-    provider: Annotated[OpenAICompatibleProvider, Depends(get_provider)],
+    *,
+    route: str,
+    action: str,
+    settings: Settings,
+    vault: RedisVault,
+    usage_store: RedisUsageStore,
+    provider: OpenAICompatibleProvider,
 ) -> JSONResponse:
     correlation_id = new_correlation_id()
-    route = CHAT_COMPLETIONS_ROUTE
     unverified_kid = extract_unverified_kid(request.headers)
 
     try:
@@ -197,6 +199,7 @@ async def chat_completions(
             event_type=UsageEventType.ATTEMPT,
             correlation_id=correlation_id,
             route=route,
+            action=action,
             model=audit_model,
             source=exc,
             kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
@@ -206,6 +209,7 @@ async def chat_completions(
             event_type=UsageEventType.OUTCOME,
             correlation_id=correlation_id,
             route=route,
+            action=action,
             model=audit_model,
             source=exc,
             kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
@@ -225,6 +229,7 @@ async def chat_completions(
         event_type=UsageEventType.ATTEMPT,
         correlation_id=correlation_id,
         route=route,
+        action=action,
         model=model,
         source=subject,
     )
@@ -235,6 +240,7 @@ async def chat_completions(
             event_type=UsageEventType.OUTCOME,
             correlation_id=correlation_id,
             route=route,
+            action=action,
             model=model,
             source=subject,
             result="unsupported_stream",
@@ -244,7 +250,8 @@ async def chat_completions(
         return _error_response(status.HTTP_400_BAD_REQUEST, "streaming_unsupported", correlation_id)
 
     try:
-        provider_result = await provider.chat_completions(
+        provider_result = await provider.proxy_json(
+            route=route,
             body=body,
             correlation_id=correlation_id,
         )
@@ -254,6 +261,7 @@ async def chat_completions(
             event_type=UsageEventType.OUTCOME,
             correlation_id=correlation_id,
             route=route,
+            action=action,
             model=model,
             source=subject,
             result=exc.category,
@@ -268,6 +276,7 @@ async def chat_completions(
         event_type=UsageEventType.OUTCOME,
         correlation_id=correlation_id,
         route=route,
+        action=action,
         model=model,
         source=subject,
         result=result,
@@ -276,3 +285,22 @@ async def chat_completions(
         provider_usage=provider_result.usage,
     )
     return JSONResponse(status_code=provider_result.status_code, content=provider_result.body)
+
+
+@router.post(CHAT_COMPLETIONS_ROUTE)
+async def chat_completions(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
+    provider: Annotated[OpenAICompatibleProvider, Depends(get_provider)],
+) -> JSONResponse:
+    return await _proxy_endpoint(
+        request,
+        route=CHAT_COMPLETIONS_ROUTE,
+        action=CHAT_COMPLETIONS_ACTION,
+        settings=settings,
+        vault=vault,
+        usage_store=usage_store,
+        provider=provider,
+    )
