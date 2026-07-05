@@ -1,9 +1,10 @@
 from __future__ import annotations
 
+import email.message
 import json
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -38,9 +39,22 @@ async def _best_effort_model(request: Request) -> str | None:
     # must never influence the auth-failure response.
     try:
         parsed = json.loads(await request.body())
-    except ValueError:
+    except Exception:
         return None
     return _model_from_body(parsed) if isinstance(parsed, dict) else None
+
+
+def _is_json_media_type(content_type: str | None) -> bool:
+    # Mirrors the FastAPI Body() content-type gate: JSON is parsed only for a
+    # missing content-type, application/json, or application/*+json.
+    if not content_type:
+        return True
+    message = email.message.Message()
+    message["content-type"] = content_type
+    if message.get_content_maintype() != "application":
+        return False
+    subtype = message.get_content_subtype()
+    return subtype == "json" or subtype.endswith("+json")
 
 
 async def _parse_json_body(request: Request) -> dict[str, Any]:
@@ -49,8 +63,27 @@ async def _parse_json_body(request: Request) -> dict[str, Any]:
         raise RequestValidationError(
             [{"type": "missing", "loc": ("body",), "msg": "Field required", "input": None}]
         )
+    if not _is_json_media_type(request.headers.get("content-type")):
+        # The Body() path never JSON-parsed these; raw bytes failed dict
+        # validation with a 422.
+        raise RequestValidationError(
+            [
+                {
+                    "type": "dict_type",
+                    "loc": ("body",),
+                    "msg": "Input should be a valid dictionary",
+                    "input": raw.decode("utf-8", errors="replace"),
+                }
+            ]
+        )
     try:
         parsed = json.loads(raw)
+    except UnicodeDecodeError as exc:
+        # The Body() path mapped non-UTF-8 bodies to this 400, not a 422.
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="There was an error parsing the body",
+        ) from exc
     except json.JSONDecodeError as exc:
         raise RequestValidationError(
             [
