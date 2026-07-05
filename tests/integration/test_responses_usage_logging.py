@@ -118,4 +118,3 @@ def test_admin_usage_action_filter_excludes_other_actions(app_client) -> None:
     filtered = usage_events(client, owner="filter-owner", team="filter-team", action="responses")
     assert filtered
     assert all(event["action"] == "responses" for event in filtered)
-    assert not any(event["action"] != "responses" for event in filtered)

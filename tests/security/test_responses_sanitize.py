@@ -65,13 +65,9 @@ def test_sanitize_provider_json_redacts_secrets_across_responses_shaped_payload(
     assert SENTINEL_PEPPER not in dumped
 
     output = sanitized["output"]
-    reasoning_text = output[0]["summary"][0]["text"]
-    assert "[REDACTED]" in reasoning_text
-    assert reasoning_text == "thinking about [REDACTED]"
+    assert output[0]["summary"][0]["text"] == "thinking about [REDACTED]"
 
-    message_text = output[1]["content"][0]["text"]
-    assert "[REDACTED]" in message_text
-    assert message_text == "leaked [REDACTED]"
+    assert output[1]["content"][0]["text"] == "leaked [REDACTED]"
     assert output[1]["content"][0]["annotations"] == []
 
     arguments = output[2]["arguments"]
