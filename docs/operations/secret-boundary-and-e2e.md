@@ -2,7 +2,7 @@
 
 ## 결론
 
-Provider 원본 secret은 Redis에 저장하지 않습니다. Provider 원본 secret은 배포 런타임 환경 변수나 운영 secret store에서 gateway 프로세스에만 주입합니다. Gateway-issued secret registry와 별도로, 같은 Redis deployment를 쓰더라도 shared runtime-vault는 `runtime_vault` namespace와 별도 ACL user를 사용합니다. 다만 Phase 1 runtime-vault owner는 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)이며, LAG는 그 API/UI/auth surface를 호스팅하지 않는 external bootstrap consumer입니다.
+Provider 원본 secret의 **raw 값**은 Redis, 로그, 응답, LAG gateway-issued secret registry 어디에도 저장하지 않습니다. **현재(Phase 1)** provider 원본 secret은 배포 런타임 환경 변수나 운영 secret store에서 gateway 프로세스에만 주입합니다(이 배치가 영구 불변은 아니며 단계별 변화는 아래 "Secret 배치의 단계별 궤적" 절 참조). Gateway-issued secret registry와 별도로, 같은 Redis deployment를 쓰더라도 shared runtime-vault는 `runtime_vault` namespace와 별도 ACL user를 사용합니다. 다만 Phase 1 runtime-vault owner는 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)이며, LAG는 그 API/UI/auth surface를 호스팅하지 않는 external bootstrap consumer입니다.
 
 ## Secret 종류와 저장 위치
 
@@ -30,6 +30,18 @@ Redis는 이 MVP에서 두 개의 분리된 plane을 같은 deployment 위에 �
 | Provider 원본 API key 저장 | 아니오 | env/deployment config 전용 |
 | HMAC pepper 저장 | 아니오 | env/deployment config 전용 |
 
+
+## Secret 배치의 단계별 궤적 (Phase 1 → Phase 2a)
+
+위 "Secret 종류와 저장 위치" · "Redis의 역할" 표는 **현재(Phase 1)** 기준입니다. 크라운주얼 3종(`LAG_PROVIDER_API_KEY`, `LAG_SECRET_PEPPER`, `LAG_ADMIN_TOKEN`)을 runtime-vault 밖에 두고 platform(예: systemd)으로만 주입하는 것은 영구 불변량이 아니라 단계적 배치의 첫 단계입니다. 이 배치는 `wmah-key-vault` 쪽 `manifest.py`의 `RUNTIME_VAULT_FORBIDDEN_ENV_VARS`가 강제합니다.
+
+`wmah-key-vault`의 설계 결정([wmah-key-vault#1](https://github.com/wm-agent-harn/wmah-key-vault/issues/1) · [#3](https://github.com/wm-agent-harn/wmah-key-vault/issues/3), 2026-07-06):
+
+- 크라운주얼은 **별도 계층이 아니다.** same-host platform 주입은 얇은 격리에 불과하고(master key + Redis read를 얻을 만큼 호스트를 장악한 공격자는 `/run/credentials/`도 읽음), 현실 위협(앱 프로세스 탈취, 스코프 제한 운영자)은 경로-스코프 RBAC이 담당한다. 진짜 별개-도메인 격리(외부 KMS/HSM)는 현재 과함.
+- **master key만 영구 vault-외 예외**다 — 자기를 자기로 암호화할 수 없는 부트스트랩 예외이며, "크라운주얼 계층"이 아니다.
+- key-vault **Phase 2a(경로-스코프 read 인가)**가 서면 크라운주얼은 **RBAC-스코프 vault 테넌트로 편입**되고, `manifest.py`의 `LAG_*` 주입 배제는 해제된다(보편 `PATH`/`LD_*`/`PYTHONPATH`/inherited-FD 실행환경 보호는 유지).
+
+**LAG 관점에서 이때 바뀌는 것은 한 가지다:** provider key·pepper·admin token의 **raw 값은 여전히** Redis·로그·응답·LAG registry에 저장되지 않지만, 그 **AEAD 암호문**이 shared runtime-vault Redis namespace에 존재하게 되고 복호는 vault-외 master key로만 가능해진다. LAG는 전 단계에서 **env-only consumer**로 유지된다 — 주입 출처가 platform(Phase 1)에서 `wm-secret-run`(Phase 2a)으로 바뀔 뿐, 게이트웨이는 항상 secret을 환경 변수로 받는다. 결정 원본은 `wmah-key-vault`가 소유하며, 이 문서는 그 궤적을 참조·정합만 한다.
 
 ## `.env`를 금지한 이유
 
