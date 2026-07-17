@@ -47,7 +47,7 @@ Azure OpenAI의 v1 surface를 upstream으로 쓰려면 placeholder 리소스명 
 | `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
-| `GET /admin/usage` | admin bearer | proxy usage와 admin lifecycle audit를 함께 읽는 단일 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. |
+| `GET /admin/usage` | admin bearer | proxy usage와 admin lifecycle audit를 함께 읽는 단일 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`/Grafana가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
 
@@ -89,11 +89,13 @@ in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니
 - 이번 wave의 `/admin/usage` admin lifecycle event actor는 공유 bootstrap admin principal만 기록합니다.
 - 따라서 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
 - 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 후속 보안 작업입니다.
+- usage stream은 `wmah-data`의 sink가 커밋 후 7일 마진 `XTRIM`으로 캡합니다([stream 계약](docs/operations/usage-stream-contract.md)). `/admin/usage`는 stream 전체 스캔 구현이므로(#4) 조회 창도 최근 retention 창(기본 7일)으로 물리적으로 줄어들며, 그 이전 이력은 PG `lag_audit.usage_events`/Grafana에서 조회합니다.
 
 ## 운영 및 협업 문서
 
 | 문서 | 설명 |
 |---|---|
 | [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis registry, external runtime-vault bootstrap 경계 |
+| [`docs/operations/usage-stream-contract.md`](docs/operations/usage-stream-contract.md) | usage 이벤트 Redis Stream 포맷 계약 — 필드 25종 전수, alias·직렬화 규칙, 호환성 등급, retention/trim 소유권(wmah-data sink) |
 | [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault) | shared runtime-vault owner와 `wm-secret` / `wm-secret-run` bootstrap 경계 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 이 저장소의 공통 이슈/브랜치/PR 규칙 |
