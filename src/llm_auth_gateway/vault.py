@@ -315,6 +315,30 @@ class RedisVault:
         records.sort(key=lambda record: (record.created_at, record.kid))
         return records
 
+    async def list_secret_records_for_subject(
+        self, *, team: str, owner: str
+    ) -> list[SecretRecord]:
+        """One subject's records, read from the per-subject index.
+
+        Lives here rather than as a filter in the caller for two reasons. The index is
+        already maintained transactionally alongside every write, so reading it is O(this
+        subject's keys) instead of O(every key ever issued — nothing is ever removed from
+        the global set). And the ownership predicate belongs in the file that owns the key
+        layout: a filter in a router is one deleted line away from listing everyone's keys.
+
+        The owner/team re-check is redundant against a correctly maintained index and is
+        kept deliberately, so the isolation property does not depend on the index being
+        pristine.
+        """
+        kids = sorted(await self._redis.smembers(self.subject_secrets_key(team, owner)))
+        records: list[SecretRecord] = []
+        for kid in kids:
+            record = await self.get_secret_record(kid)
+            if record is not None and record.owner == owner and record.team == team:
+                records.append(record)
+        records.sort(key=lambda record: (record.created_at, record.kid))
+        return records
+
     def _resolve_scope(
         self,
         *,

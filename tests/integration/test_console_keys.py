@@ -1,0 +1,156 @@
+from __future__ import annotations
+
+from tests.conftest import admin_headers
+from tests.integration.test_console_session import create_account, login
+
+
+def sign_in(client, username: str = "alice", team: str = "wm-team") -> None:
+    password = create_account(client, username=username, team=team)
+    assert login(client, username, password).status_code == 200
+
+
+def issue(client, **payload):
+    body = {"project": None, "label": None}
+    body.update(payload)
+    return client.post("/console/keys", json=body)
+
+
+def test_issue_returns_the_secret_once_and_never_again(app_client) -> None:
+    # AC-18.
+    client, _upstream, _settings = app_client
+    sign_in(client)
+
+    created = issue(client, project="wmah-agent", label="local")
+    assert created.status_code == 201, created.text
+    secret = created.json()["secret"]
+    assert secret.startswith("lag_sk_")
+
+    listed = client.get("/console/keys")
+    assert listed.status_code == 200, listed.text
+    assert secret not in listed.text
+    assert "secret" not in listed.json()["keys"][0]
+
+
+def test_owner_and_team_are_taken_from_the_session_not_the_request(app_client) -> None:
+    # AC-17. The schema has neither an owner nor a team field, so a forged one cannot even
+    # parse. Both are checked: a client-controlled team would place the key in another team's
+    # no-overlap scope, which is the same forgery as a client-controlled owner.
+    client, _upstream, _settings = app_client
+    sign_in(client)
+
+    for forged_field, forged_value in (("owner", "someone-else"), ("team", "other-team")):
+        forged = client.post(
+            "/console/keys",
+            json={"project": "p", "label": "l", forged_field: forged_value},
+        )
+        assert forged.status_code == 422, f"{forged_field}: {forged.text}"
+
+    assert issue(client, project="p").status_code == 201
+    admin_view = client.get("/admin/secrets", headers=admin_headers())
+    records = admin_view.json()["secrets"]
+    assert {record["owner"] for record in records} == {"alice"}
+    assert {record["team"] for record in records} == {"wm-team"}
+
+
+def test_a_user_sees_only_their_own_keys(app_client) -> None:
+    # AC-16, the property the whole console rests on.
+    client, _upstream, _settings = app_client
+
+    sign_in(client, "alice", "wm-team")
+    assert issue(client, project="alice-project").status_code == 201
+    alice_keys = client.get("/console/keys").json()["keys"]
+    assert len(alice_keys) == 1
+    client.post("/console/logout")
+
+    sign_in(client, "bob", "wm-team")
+    assert issue(client, project="bob-project").status_code == 201
+    bob_keys = client.get("/console/keys").json()["keys"]
+
+    assert [key["project"] for key in bob_keys] == ["bob-project"]
+    assert alice_keys[0]["kid"] not in {key["kid"] for key in bob_keys}
+
+
+def test_revoking_another_users_key_is_indistinguishable_from_a_missing_key(
+    app_client,
+) -> None:
+    # AC-19. Answering 403 for a real kid and 404 for a fake one would make the endpoint a
+    # kid-existence oracle.
+    client, _upstream, _settings = app_client
+
+    sign_in(client, "alice", "wm-team")
+    alice_kid = issue(client, project="alice-project").json()["kid"]
+    client.post("/console/logout")
+
+    sign_in(client, "bob", "wm-team")
+    foreign = client.post(f"/console/keys/{alice_kid}/revoke")
+    missing = client.post("/console/keys/doesnotexist000/revoke")
+
+    assert foreign.status_code == 404, foreign.text
+    assert foreign.status_code == missing.status_code
+    assert foreign.json() == missing.json()
+
+
+def test_revoke_marks_the_key_revoked_and_it_stays_listed(app_client) -> None:
+    client, _upstream, _settings = app_client
+    sign_in(client)
+    kid = issue(client, project="p").json()["kid"]
+
+    revoked = client.post(f"/console/keys/{kid}/revoke")
+
+    assert revoked.status_code == 200, revoked.text
+    assert revoked.json()["status"] == "revoked"
+    listed = client.get("/console/keys").json()["keys"]
+    assert [(key["kid"], key["status"]) for key in listed] == [(kid, "revoked")]
+
+
+def test_duplicate_active_scope_surfaces_a_usable_conflict(app_client) -> None:
+    # AC-20.
+    client, _upstream, _settings = app_client
+    sign_in(client)
+    assert issue(client, project="same-project").status_code == 201
+
+    duplicate = issue(client, project="same-project")
+
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["detail"]["error"] == "active_secret_exists"
+
+    # ...and revoking frees the scope, which is what the message tells the user to do.
+    kid = client.get("/console/keys").json()["keys"][0]["kid"]
+    assert client.post(f"/console/keys/{kid}/revoke").status_code == 200
+    assert issue(client, project="same-project").status_code == 201
+
+
+def test_console_key_events_are_attributed_to_a_real_person(app_client) -> None:
+    # AC-24 and AC-25: the console path closes the actor-attribution gap that /admin/*
+    # still has, and both actor kinds coexist in one feed.
+    client, _upstream, _settings = app_client
+
+    admin_issued = client.post(
+        "/admin/secrets",
+        headers=admin_headers(),
+        json={"owner": "admin-owner", "team": "admin-team", "label": "via-admin"},
+    )
+    assert admin_issued.status_code == 201, admin_issued.text
+
+    sign_in(client)
+    kid = issue(client, project="p").json()["kid"]
+    assert client.post(f"/console/keys/{kid}/revoke").status_code == 200
+
+    events = client.get(
+        "/admin/usage", headers=admin_headers(), params={"event_kind": "admin_lifecycle"}
+    ).json()["events"]
+
+    console_events = [e for e in events if e["actor"]["kind"] == "console_user"]
+    admin_events = [e for e in events if e["actor"]["kind"] == "bootstrap_admin_bearer"]
+
+    assert {e["action"] for e in console_events} == {"issue", "revoke"}
+    assert {e["actor"]["id"] for e in console_events} == {"alice"}
+    assert admin_events and admin_events[0]["actor"]["id"] == "bootstrap_admin"
+
+
+def test_key_routes_require_a_session(app_client) -> None:
+    client, _upstream, _settings = app_client
+
+    assert client.get("/console/keys").status_code == 401
+    assert issue(client, project="p").status_code == 401
+    assert client.post("/console/keys/anything/revoke").status_code == 401

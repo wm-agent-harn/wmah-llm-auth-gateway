@@ -150,3 +150,32 @@ class ConsolePasswordChangeRequest(BaseModel):
 class ConsoleSessionResponse(BaseModel):
     username: str
     team: str
+
+
+class ConsoleKeyCreateRequest(BaseModel):
+    # No owner and no team field exists here on purpose: both are taken from the session, so
+    # a forged value is a 422 parse error rather than something a handler must remember to
+    # overwrite.
+    model_config = ConfigDict(extra="forbid")
+
+    project: str | None = Field(default=None, max_length=200)
+    label: str | None = Field(default=None, max_length=200)
+
+
+class ConsoleKeyResponse(BaseModel):
+    kid: str
+    project: str | None
+    label: str | None
+    status: SecretStatus
+    created_at: str
+    expires_at: str
+
+
+class ConsoleKeyIssuedResponse(ConsoleKeyResponse):
+    """The only model carrying the raw secret. Returned once, never re-readable."""
+
+    secret: str
+
+
+class ConsoleKeyListResponse(BaseModel):
+    keys: list[ConsoleKeyResponse]
