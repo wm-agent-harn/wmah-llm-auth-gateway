@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     admin_token: str = Field(min_length=16)
     upstream_timeout_seconds: float = Field(gt=0)
     redis_key_prefix: str = Field(default="lag", min_length=1)
+    # How many scrypt hashes may run concurrently. Bounds the CPU/memory an unauthenticated
+    # caller can consume on the console login and account routes — see HashSlots.
+    console_hash_slots: int = Field(default=4, ge=1)
 
     model_config = SettingsConfigDict(
         env_prefix="LAG_",

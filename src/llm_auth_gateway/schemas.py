@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 SecretStatus = Literal["active", "revoked", "expired", "superseded"]
@@ -97,3 +97,37 @@ UsageEventResponse = Annotated[
 
 class UsageListResponse(BaseModel):
     events: list[UsageEventResponse]
+
+
+# --- Developer console ------------------------------------------------------------------
+# Console request models forbid unknown fields on purpose: a value the server controls cannot
+# be smuggled in as an extra field, so it is a 422 parse error rather than a check somewhere
+# in a handler that a future edit could drop. Which values those are is per-model and stated
+# on the model itself — team is client input here, because an admin picks the team when
+# creating the account.
+
+CONSOLE_USERNAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{1,31}$"
+
+
+class ConsoleUserCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(pattern=CONSOLE_USERNAME_PATTERN)
+    team: str = Field(min_length=1, max_length=200)
+
+
+class ConsoleUserResponse(BaseModel):
+    username: str
+    team: str
+    created_at: str
+    password_changed_at: str
+
+
+class ConsoleUserCreatedResponse(ConsoleUserResponse):
+    """The only model carrying the temporary password. Returned once, never re-read."""
+
+    temporary_password: str
+
+
+class ConsoleUserListResponse(BaseModel):
+    users: list[ConsoleUserResponse]
