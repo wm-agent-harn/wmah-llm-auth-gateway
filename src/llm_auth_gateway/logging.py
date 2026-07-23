@@ -17,10 +17,32 @@ GATEWAY_SECRET_PATTERN = re.compile(r"lag_sk_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+")
 CONSOLE_SESSION_PATTERN = re.compile(r"lag_cs_[A-Za-z0-9_-]+")
 TEMP_PASSWORD_PATTERN = re.compile(r"lag_tp_[A-Za-z0-9_-]+")
 COOKIE_HEADER_PATTERN = re.compile(r"(?i)((?:set-)?cookie\s*[:=]\s*)([^\r\n]+)")
+# A quoted password may legitimately contain the delimiters that end an unquoted token
+# (comma, space, brace), so the value branches are matched quote-first: consuming only up to
+# the first delimiter would leave the tail of the secret in the log.
 PASSWORD_FIELD_PATTERN = re.compile(
-    r"(?i)([\"']?(?:password|current_password|new_password|temporary_password|temp_password)"
-    r"[\"']?\s*[:=]\s*)([\"']?)([^\"',}\s]+)"
+    r"(?i)(?P<prefix>[\"']?(?:password|current_password|new_password|temporary_password"
+    r"|temp_password)[\"']?\s*[:=]\s*)"
+    r"(?:"
+    r"(?P<double>\"(?:[^\"\\]|\\.)*\")"
+    r"|(?P<single>'(?:[^'\\]|\\.)*')"
+    r"|(?P<unterminated>[\"'])[^\r\n]*"
+    r"|(?P<bare>[^\"',}\s]+)"
+    r")"
 )
+
+
+def _redact_password_field(match: re.Match[str]) -> str:
+    prefix = match.group("prefix")
+    if match.group("double") is not None:
+        return f'{prefix}"[REDACTED]"'
+    if match.group("single") is not None:
+        return f"{prefix}'[REDACTED]'"
+    if match.group("unterminated") is not None:
+        # No closing quote on this line: nothing after the opening quote can be trusted to be
+        # outside the value, so the rest of the line goes.
+        return f"{prefix}{match.group('unterminated')}[REDACTED]"
+    return f"{prefix}[REDACTED]"
 
 
 def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
@@ -34,7 +56,7 @@ def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
     redacted = CONSOLE_SESSION_PATTERN.sub("lag_cs_[REDACTED]", redacted)
     redacted = TEMP_PASSWORD_PATTERN.sub("lag_tp_[REDACTED]", redacted)
     redacted = COOKIE_HEADER_PATTERN.sub(r"\1[REDACTED]", redacted)
-    redacted = PASSWORD_FIELD_PATTERN.sub(r"\1\2[REDACTED]", redacted)
+    redacted = PASSWORD_FIELD_PATTERN.sub(_redact_password_field, redacted)
     redacted = AUTHORIZATION_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)
     redacted = BARE_BEARER_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)
     return redacted

@@ -63,6 +63,47 @@ def test_password_fields_are_redacted_across_common_serializations() -> None:
         assert "[REDACTED]" in redacted, raw
 
 
+def test_quoted_password_values_keep_no_tail_after_a_delimiter() -> None:
+    # A quoted password may contain the very delimiters that terminate an unquoted token, so
+    # matching the value up to the first comma/space leaves the rest of the secret in the log:
+    # {"password": "first,second"} used to render as {"password": "[REDACTED],second"}.
+    # Each `leaked_tail` is exactly the fragment the delimiter-terminated matcher left behind.
+    for raw, leaked_tail in (
+        ('{"password": "first,second"}', "second"),
+        ('{"password": "abc def"}', "def"),
+        ("{'current_password': 'alpha,beta gamma'}", "beta gamma"),
+        ('temporary_password="pass word, with punctuation"', "word, with punctuation"),
+        ('{"new_password": "a\\"b,c"}', "b,c"),
+    ):
+        redacted = redact_text(raw, secrets=[])
+
+        assert leaked_tail not in redacted, raw
+        assert "[REDACTED]" in redacted, raw
+
+
+def test_password_redaction_preserves_the_surrounding_serialization() -> None:
+    # Redacting the value must not eat the quotes or the closing brace, otherwise a JSON log
+    # line stops parsing and the operator loses the whole record, not just the secret.
+    assert redact_text('{"password": "first,second"}', secrets=[]) == '{"password": "[REDACTED]"}'
+    assert (
+        redact_text("{'current_password': 'alpha,beta'}", secrets=[])
+        == "{'current_password': '[REDACTED]'}"
+    )
+    assert (
+        redact_text("new_password=hunter2 next=ok", secrets=[])
+        == "new_password=[REDACTED] next=ok"
+    )
+
+
+def test_unterminated_quoted_password_is_redacted_to_end_of_line() -> None:
+    # A truncated log line has no closing quote, so nothing after the opening quote can be
+    # proven to be outside the value. Dropping the rest of the line is the safe reading.
+    redacted = redact_text('{"password": "hunter2 and whatever followed', secrets=[])
+
+    assert "hunter2" not in redacted
+    assert "[REDACTED]" in redacted
+
+
 def test_existing_gateway_secret_and_bearer_redaction_still_applies() -> None:
     # The four new rules must not shadow the pre-existing ones.
     raw = (
