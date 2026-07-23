@@ -100,9 +100,11 @@ class UsageListResponse(BaseModel):
 
 
 # --- Developer console ------------------------------------------------------------------
-# Console request models forbid unknown fields on purpose. Server-controlled values (owner,
-# team) are absent from the schema, so sending one is a 422 parse error rather than a check
-# somewhere in a handler that a future edit could drop.
+# Console request models forbid unknown fields on purpose: a value the server controls cannot
+# be smuggled in as an extra field, so it is a 422 parse error rather than a check somewhere
+# in a handler that a future edit could drop. Which values those are is per-model and stated
+# on the model itself — team is client input here, because an admin picks the team when
+# creating the account.
 
 CONSOLE_USERNAME_PATTERN = r"^[a-z0-9][a-z0-9._-]{1,31}$"
 
