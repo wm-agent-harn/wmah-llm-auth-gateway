@@ -60,6 +60,8 @@ Azure OpenAI의 v1 surface를 upstream으로 쓰려면 placeholder 리소스명 
 
 - Provider 원본 secret은 gateway가 Provider로 outbound 요청을 만들 때만 사용합니다.
 - Gateway secret은 `kid`와 고엔트로피 secret으로 구성되고, Redis에는 `HMAC-SHA256(LAG_SECRET_PEPPER, raw_secret)` verifier만 저장합니다.
+- **로그 리댁션 계약**: 시작 시점에 값이 존재하는 secret(`LAG_PROVIDER_API_KEY` / `LAG_SECRET_PEPPER` / `LAG_ADMIN_TOKEN`)은 `configure_logging(secrets=[...])` 목록으로 가려집니다. 요청마다 새로 생성되는 값(콘솔 session id, 임시 비밀번호)은 그 목록에 넣을 수 없으므로 구조적 prefix(`lag_cs_`, `lag_tp_`)를 달고 `logging.py`의 패턴 규칙으로 가려집니다 — `lag_sk_`와 같은 방식입니다. **이 값들이 `secrets=[...]`에 없는 것은 의도된 설계입니다.**
+- `RedactionFilter`는 `record.msg`와 `record.args`만 치환합니다. `extra={...}`로 넘긴 값은 `LogRecord` 속성이 되어 **가려지지 않으므로**, session id·비밀번호·raw secret을 `extra=`에 넣으면 안 됩니다.
 - Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
@@ -86,9 +88,10 @@ in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니
 
 ## Admin audit 한계
 
-- 이번 wave의 `/admin/usage` admin lifecycle event actor는 공유 bootstrap admin principal만 기록합니다.
-- 따라서 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
-- 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 후속 보안 작업입니다.
+- **`/admin/*` 경로**의 admin lifecycle event actor는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 따라서 그 경로의 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
+- **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user`이며 두 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
+- 따라서 `/admin/usage`는 두 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.
+- `/admin/*` 경로의 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 여전히 후속 보안 작업입니다.
 - usage stream은 `wmah-data`의 sink가 커밋 후 7일 마진 `XTRIM`으로 캡합니다([stream 계약](docs/operations/usage-stream-contract.md)). `/admin/usage`는 stream 전체 스캔 구현이므로(#4) 조회 창도 최근 retention 창(기본 7일)으로 물리적으로 줄어들며, 그 이전 이력은 PG `lag_audit.usage_events`/Grafana에서 조회합니다.
 
 ## 운영 및 협업 문서
