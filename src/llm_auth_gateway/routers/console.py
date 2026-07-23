@@ -49,7 +49,7 @@ def _invalid_credentials() -> HTTPException:
 
 def _require_json(request: Request) -> None:
     content_type = request.headers.get("content-type", "")
-    if not content_type.split(";")[0].strip().lower() == "application/json":
+    if content_type.split(";")[0].strip().lower() != "application/json":
         raise _error_response(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, {"error": "json_required"}
         )
