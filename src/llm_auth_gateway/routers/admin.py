@@ -1,10 +1,10 @@
 from __future__ import annotations
 
-import logging
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
+from llm_auth_gateway.audit import append_lifecycle_event
 from llm_auth_gateway.auth import AdminAuthFailure, verify_admin_bearer
 from llm_auth_gateway.config import Settings
 from llm_auth_gateway.dependencies import get_settings, get_usage_store, get_vault
@@ -16,7 +16,7 @@ from llm_auth_gateway.schemas import (
     UsageListResponse,
 )
 from llm_auth_gateway.secrets import generate_gateway_secret
-from llm_auth_gateway.usage import RedisUsageStore, UsageEvent, UsageEventKind, new_correlation_id
+from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
 from llm_auth_gateway.vault import (
     DEFAULT_SECRET_TTL_SECONDS,
     DuplicateActiveSecretError,
@@ -29,7 +29,6 @@ from llm_auth_gateway.vault import (
 
 
 BOOTSTRAP_ADMIN_ACTOR = {"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"}
-logger = logging.getLogger("llm_auth_gateway.audit")
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
@@ -75,48 +74,6 @@ def require_admin(
     return BOOTSTRAP_ADMIN_ACTOR
 
 
-async def _append_admin_lifecycle_event(
-    usage_store: RedisUsageStore,
-    *,
-    actor: dict[str, str],
-    action: Literal["issue", "revoke", "supersede"],
-    route: str,
-    correlation_id: str,
-    record: SecretRecord,
-    replaces_kid: str | None = None,
-) -> None:
-    event = UsageEvent(
-        event_kind=UsageEventKind.ADMIN_LIFECYCLE,
-        correlation_id=correlation_id,
-        route=route,
-        kid=record.kid,
-        owner=record.owner,
-        team=record.team,
-        project=record.project,
-        actor=actor,
-        action=action,
-        status_after=record.effective_status().value,
-        label=record.label,
-        revoked_at=record.revoked_at,
-        superseded_at=record.superseded_at,
-        superseded_by_kid=record.superseded_by_kid,
-        replaces_kid=replaces_kid,
-    )
-    try:
-        await usage_store.append(event)
-    except Exception:
-        logger.exception(
-            "lag_admin_lifecycle_event_append_failed",
-            extra={
-                "lag_event_kind": event.event_kind.value,
-                "lag_action": event.action,
-                "lag_correlation_id": event.correlation_id,
-                "lag_route": event.route,
-                "lag_kid": event.kid,
-            },
-        )
-
-
 @router.post(
     "/secrets",
     response_model=SecretIssueResponse,
@@ -143,7 +100,7 @@ async def issue_secret(
     except DuplicateActiveSecretError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, "active_secret_exists") from exc
 
-    await _append_admin_lifecycle_event(
+    await append_lifecycle_event(
         usage_store,
         actor=admin_actor,
         action="issue",
@@ -179,7 +136,7 @@ async def revoke_secret(
     record = await vault.revoke_secret(kid)
     if record is None:
         raise _error_response(status.HTTP_404_NOT_FOUND, "secret_not_found")
-    await _append_admin_lifecycle_event(
+    await append_lifecycle_event(
         usage_store,
         actor=admin_actor,
         action="revoke",
@@ -217,7 +174,7 @@ async def reissue_secret(
         raise _error_response(status.HTTP_409_CONFLICT, "active_secret_exists") from exc
 
     correlation_id = new_correlation_id()
-    await _append_admin_lifecycle_event(
+    await append_lifecycle_event(
         usage_store,
         actor=admin_actor,
         action="supersede",
@@ -225,7 +182,7 @@ async def reissue_secret(
         correlation_id=correlation_id,
         record=result.old_record,
     )
-    await _append_admin_lifecycle_event(
+    await append_lifecycle_event(
         usage_store,
         actor=admin_actor,
         action="issue",

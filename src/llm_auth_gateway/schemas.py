@@ -41,8 +41,11 @@ class SecretListResponse(BaseModel):
 
 
 class AuditActor(BaseModel):
-    kind: Literal["bootstrap_admin_bearer"] = "bootstrap_admin_bearer"
-    id: Literal["bootstrap_admin"] = "bootstrap_admin"
+    # Both defaults stay as they were so every existing construction site and the
+    # bootstrap-actor assertions in the test suite keep passing unchanged. `id` widens to
+    # str because the console path records a real username rather than a fixed principal.
+    kind: Literal["bootstrap_admin_bearer", "console_user"] = "bootstrap_admin_bearer"
+    id: str = "bootstrap_admin"
 
 
 class UsageEventBase(BaseModel):

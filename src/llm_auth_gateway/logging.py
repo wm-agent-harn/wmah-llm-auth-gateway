@@ -11,6 +11,16 @@ AUTHORIZATION_VALUE_PATTERN = re.compile(
 )
 BARE_BEARER_VALUE_PATTERN = re.compile(r"(?i)^(bearer\s+)([A-Za-z0-9._~+/=-]+)$")
 GATEWAY_SECRET_PATTERN = re.compile(r"lag_sk_[A-Za-z0-9_-]+_[A-Za-z0-9_-]+")
+# Console session ids and temporary passwords are minted per request, so they cannot be
+# passed to configure_logging(secrets=[...]) the way the three static secrets are. They
+# carry a structural prefix instead, exactly as lag_sk_ does, and are matched by shape.
+CONSOLE_SESSION_PATTERN = re.compile(r"lag_cs_[A-Za-z0-9_-]+")
+TEMP_PASSWORD_PATTERN = re.compile(r"lag_tp_[A-Za-z0-9_-]+")
+COOKIE_HEADER_PATTERN = re.compile(r"(?i)((?:set-)?cookie\s*[:=]\s*)([^\r\n]+)")
+PASSWORD_FIELD_PATTERN = re.compile(
+    r"(?i)([\"']?(?:password|current_password|new_password|temporary_password|temp_password)"
+    r"[\"']?\s*[:=]\s*)([\"']?)([^\"',}\s]+)"
+)
 
 
 def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
@@ -19,6 +29,12 @@ def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
         if secret:
             redacted = redacted.replace(secret, "[REDACTED]")
     redacted = GATEWAY_SECRET_PATTERN.sub("lag_sk_[REDACTED]", redacted)
+    # Prefix patterns run before COOKIE_HEADER_PATTERN so a redacted cookie line still reads
+    # sensibly instead of collapsing the whole header value first.
+    redacted = CONSOLE_SESSION_PATTERN.sub("lag_cs_[REDACTED]", redacted)
+    redacted = TEMP_PASSWORD_PATTERN.sub("lag_tp_[REDACTED]", redacted)
+    redacted = COOKIE_HEADER_PATTERN.sub(r"\1[REDACTED]", redacted)
+    redacted = PASSWORD_FIELD_PATTERN.sub(r"\1\2[REDACTED]", redacted)
     redacted = AUTHORIZATION_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)
     redacted = BARE_BEARER_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)
     return redacted
