@@ -8,8 +8,16 @@ from llm_auth_gateway.page import CONSOLE_PAGE_HTML
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
-# Anything that would make the browser fetch from another origin.
-EXTERNAL_URL_PATTERN = re.compile(r"""(?:src|href)\s*=\s*["'](?:https?:)?//""", re.IGNORECASE)
+# Anything that would make the browser fetch from — or post to — another origin. `action` is
+# here for a form the page does not have yet: this pattern exists to catch the edit that adds
+# one, not only the code as it stands.
+EXTERNAL_URL_PATTERN = re.compile(
+    r"""(?:src|href|action)\s*=\s*["'](?:https?:)?//""", re.IGNORECASE
+)
+# Bound to the fetch option, not the bare string: "same-origin" appearing anywhere in the
+# page would otherwise satisfy the assertion. The page assigns it (`options.credentials =`),
+# so `=` has to be accepted alongside the object-literal `:`.
+CREDENTIALS_PATTERN = re.compile(r"""credentials\s*[:=]\s*["']same-origin["']""")
 
 DOM_INJECTION_SINKS = (
     "innerHTML",
@@ -69,7 +77,7 @@ def test_page_never_persists_the_secret_in_browser_storage() -> None:
 
 
 def test_page_sends_credentials_same_origin_only() -> None:
-    assert '"same-origin"' in page_code()
+    assert CREDENTIALS_PATTERN.search(page_code()) is not None
 
 
 def test_readme_separates_the_admin_ui_from_the_developer_console() -> None:

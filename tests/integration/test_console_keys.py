@@ -31,21 +31,25 @@ def test_issue_returns_the_secret_once_and_never_again(app_client) -> None:
     assert "secret" not in listed.json()["keys"][0]
 
 
-def test_owner_is_taken_from_the_session_not_the_request(app_client) -> None:
-    # AC-17. The schema has no owner field, so a forged one cannot even parse.
+def test_owner_and_team_are_taken_from_the_session_not_the_request(app_client) -> None:
+    # AC-17. The schema has neither an owner nor a team field, so a forged one cannot even
+    # parse. Both are checked: a client-controlled team would place the key in another team's
+    # no-overlap scope, which is the same forgery as a client-controlled owner.
     client, _upstream, _settings = app_client
     sign_in(client)
 
-    forged = client.post(
-        "/console/keys",
-        json={"project": "p", "label": "l", "owner": "someone-else"},
-    )
-    assert forged.status_code == 422, forged.text
+    for forged_field, forged_value in (("owner", "someone-else"), ("team", "other-team")):
+        forged = client.post(
+            "/console/keys",
+            json={"project": "p", "label": "l", forged_field: forged_value},
+        )
+        assert forged.status_code == 422, f"{forged_field}: {forged.text}"
 
     assert issue(client, project="p").status_code == 201
     admin_view = client.get("/admin/secrets", headers=admin_headers())
-    owners = {record["owner"] for record in admin_view.json()["secrets"]}
-    assert owners == {"alice"}
+    records = admin_view.json()["secrets"]
+    assert {record["owner"] for record in records} == {"alice"}
+    assert {record["team"] for record in records} == {"wm-team"}
 
 
 def test_a_user_sees_only_their_own_keys(app_client) -> None:
