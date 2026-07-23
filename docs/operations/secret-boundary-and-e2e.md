@@ -2,13 +2,13 @@
 
 ## 결론
 
-Provider 원본 secret은 Redis에 저장하지 않습니다. Provider 원본 secret은 배포 런타임 환경 변수나 운영 secret store에서 gateway 프로세스에만 주입합니다. Gateway-issued secret registry와 별도로, 같은 Redis deployment를 쓰더라도 shared runtime-vault는 `runtime_vault` namespace와 별도 ACL user를 사용합니다. 다만 Phase 1 runtime-vault owner는 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)이며, LAG는 그 API/UI/auth surface를 호스팅하지 않는 external bootstrap consumer입니다.
+Provider 원본 secret의 **raw 값**은 Redis, 로그, 응답, gateway-issued secret registry 어디에도 저장하지 않습니다. gateway 프로세스로의 주입은 배포 런타임 환경 변수나 운영 secret store에서 이뤄지며, 주입 출처는 platform 직접 주입 또는 `wm-secret-run` bootstrap입니다(wmah-key-vault#31로 crown jewel이 여느 vault secret처럼 관리되면서 후자 경로가 열림 — LAG는 항상 secret을 env로 수령하는 env-only consumer로 유지). 그 결과 provider 원본 secret의 **AEAD 암호문**은 shared runtime-vault의 `runtime_vault` namespace에 존재할 수 있으나(raw 값은 여전히 미저장, 복호는 vault-외 master key 필요), gateway-issued secret registry와는 별도이고 같은 Redis deployment를 쓰더라도 shared runtime-vault는 별도 ACL user를 사용합니다. runtime-vault owner는 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)이며, LAG는 그 API/UI/auth surface를 호스팅하지 않는 external bootstrap consumer입니다.
 
 ## Secret 종류와 저장 위치
 
 | Secret 종류 | 예 | 저장 위치 | 이유 |
 |---|---|---|---|
-| Provider 원본 secret | OpenAI API key, OpenAI-compatible Provider key | env/deployment config 또는 운영 secret store에서 gateway runtime으로 주입 | gateway만 알아야 하며 Redis, README, client config, 로그에 저장하지 않음 |
+| Provider 원본 secret | OpenAI API key, OpenAI-compatible Provider key | env/deployment config·운영 secret store, 또는 `wm-secret-run` bootstrap(kv#31)으로 gateway runtime에 주입 | raw 값은 Redis·README·client config·로그·registry 미저장; kv#31 이후 AEAD 암호문은 `runtime_vault` namespace에 존재 가능(복호는 vault-외 master key) |
 | Gateway-issued secret | `lag_sk_...` | raw secret은 발급 응답에서 1회 반환. Redis에는 HMAC verifier와 metadata만 저장 | 사용자/앱별 발급, 폐기, 사용량 추적용 |
 | Runtime-vault encrypted secret | `prod/wm-lag/DATABASE_URL` 같은 runtime secret | shared runtime-vault Redis namespace | `wm-secret` / `wm-secret-run` external bootstrap용 ciphertext와 metadata 저장 |
 | Runtime-vault master key | 32-byte master key | inherited FD 또는 platform-managed ephemeral credential file | shared runtime-vault decrypt root-of-trust, Redis/LAG 내부에 저장하지 않음 |
@@ -18,7 +18,7 @@ Provider 원본 secret은 Redis에 저장하지 않습니다. Provider 원본 se
 
 ## Redis의 역할
 
-Redis는 이 MVP에서 두 개의 분리된 plane을 같은 deployment 위에 둘 수 있습니다. 하나는 LAG의 gateway-issued secret verifier/metadata/usage registry이고, 다른 하나는 shared runtime-vault의 encrypted runtime secret namespace입니다. 둘 다 provider 원본 secret 저장소는 아닙니다.
+Redis는 이 MVP에서 두 개의 분리된 plane을 같은 deployment 위에 둘 수 있습니다. 하나는 LAG의 gateway-issued secret verifier/metadata/usage registry이고, 다른 하나는 shared runtime-vault의 encrypted runtime secret namespace입니다. gateway-issued secret verifier/metadata/usage registry는 provider 원본 secret을 저장하지 않고, runtime-vault namespace는 kv#31 이후 provider 원본 secret의 **AEAD 암호문**을 담을 수 있으나 raw 값은 아닙니다(복호는 vault-외 master key).
 
 | 역할 | Redis 사용 여부 | 설명 |
 |---|---:|---|
@@ -27,8 +27,8 @@ Redis는 이 MVP에서 두 개의 분리된 plane을 같은 deployment 위에 �
 | Gateway-issued secret revoke 상태 저장 | 예 | per-`kid` 폐기 |
 | Runtime-vault ciphertext / activation / audit 저장 | 예 | shared `wmah-key-vault` component가 `runtime_vault` namespace와 별도 ACL user로 관리 |
 | Usage event 저장 | 예 | immutable attempt/outcome event |
-| Provider 원본 API key 저장 | 아니오 | env/deployment config 전용 |
-| HMAC pepper 저장 | 아니오 | env/deployment config 전용 |
+| Provider 원본 API key raw 값 저장 | 아니오 | 주입 출처 env/deployment 또는 `wm-secret-run`; kv#31 이후 AEAD 암호문은 `runtime_vault` namespace 가능 |
+| HMAC pepper(`LAG_SECRET_PEPPER`) raw 값 저장 | 아니오 | crown jewel — Provider key와 동일: raw 미저장, kv#31 이후 AEAD 암호문은 `runtime_vault` namespace 가능 |
 
 
 ## `.env`를 금지한 이유
@@ -133,4 +133,4 @@ E2E verified.
 | `export`가 운영 secret 관리 방식인가? | 단독으로는 부족함 |
 | 실무 운영 권장 방식은? | Secret Manager, Vault, CI secret store에서 런타임 주입 |
 | Redis를 Key Vault처럼 쓰기로 했나? | Gateway-issued secret registry와 shared runtime-vault namespace를 같은 deployment에 둘 수는 있다. 단 runtime-vault owner는 `wmah-key-vault`이고 LAG는 external bootstrap consumer다. |
-| Provider 원본 API key를 Redis에 넣나? | 아니오. env/deployment config 전용 |
+| Provider 원본 API key raw 값을 Redis에 넣나? | 아니오(raw 값). kv#31 이후 그 AEAD 암호문은 `runtime_vault` namespace에 존재 가능; 주입은 env 또는 `wm-secret-run` |
