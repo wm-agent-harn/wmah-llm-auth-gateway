@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi import Request
 
 from llm_auth_gateway.config import Settings
+from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
 from llm_auth_gateway.provider import OpenAICompatibleProvider
 from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import RedisVault
@@ -10,6 +11,14 @@ from llm_auth_gateway.vault import RedisVault
 
 def get_settings(request: Request) -> Settings:
     return request.app.state.settings
+
+
+def get_console_accounts(request: Request) -> RedisConsoleAccountStore:
+    return request.app.state.console_accounts
+
+
+def get_hash_slots(request: Request) -> HashSlots:
+    return request.app.state.hash_slots
 
 
 def get_vault(request: Request) -> RedisVault:
