@@ -78,6 +78,7 @@ MVP에서 아래 세 가지는 **알고 받아들인 잔여 위험**입니다. �
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
 - MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
+- 위 목록의 `admin web UI/dashboard`는 **관리자용** 화면을 가리키며 여전히 비범위입니다 — `/admin/*`는 계속 `curl` + `LAG_ADMIN_TOKEN` 전용입니다. **개발자 셀프서비스 콘솔**(`/console`)은 별개이며 범위 안입니다: 개발자가 자기 계정으로 로그인해 **자기 키만** 발급·폐기하는 화면이고, 관리자 기능은 노출하지 않습니다.
 - `/v1/responses` 요청 body는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
 - 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는 완료 보고와 별개로 유지합니다.
 

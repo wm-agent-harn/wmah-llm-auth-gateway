@@ -1,10 +1,15 @@
 from __future__ import annotations
 
-from typing import Annotated, Any
+from json import JSONDecodeError
+from typing import Annotated, Any, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import HTMLResponse
+from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
 
+from llm_auth_gateway.audit import append_lifecycle_event
+from llm_auth_gateway.config import Settings
 from llm_auth_gateway.console_accounts import (
     ConsoleAccount,
     HashSlots,
@@ -24,15 +29,35 @@ from llm_auth_gateway.dependencies import (
     get_console_sessions,
     get_hash_slots,
     get_login_lockout,
+    get_settings,
+    get_usage_store,
+    get_vault,
 )
+from llm_auth_gateway.page import CONSOLE_PAGE_HTML
 from llm_auth_gateway.schemas import (
+    ConsoleKeyCreateRequest,
+    ConsoleKeyIssuedResponse,
+    ConsoleKeyListResponse,
+    ConsoleKeyResponse,
     ConsoleLoginRequest,
     ConsolePasswordChangeRequest,
     ConsoleSessionResponse,
 )
+from llm_auth_gateway.secrets import generate_gateway_secret
+from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
+from llm_auth_gateway.vault import (
+    DEFAULT_SECRET_TTL_SECONDS,
+    DuplicateActiveSecretError,
+    RedisVault,
+    SecretRecord,
+)
 
 
 router = APIRouter(prefix="/console", tags=["console"])
+
+CONSOLE_ACTOR_KIND = "console_user"
+
+ModelT = TypeVar("ModelT", bound=BaseModel)
 
 # Every failed login answers with exactly this, whether the account is missing, the password
 # is wrong, or the caller is locked out. Any variation turns the response into an oracle.
@@ -53,6 +78,28 @@ def _require_json(request: Request) -> None:
         raise _error_response(
             status.HTTP_415_UNSUPPORTED_MEDIA_TYPE, {"error": "json_required"}
         )
+
+
+async def _parse_body(request: Request, model: type[ModelT]) -> ModelT:
+    """Content-type gate, then parse.
+
+    The body is validated here rather than declared as a route parameter because the 415
+    gate has to run first — FastAPI would parse before any dependency could reject the
+    content type. That means ValidationError has to be mapped by hand: left unhandled it
+    surfaces as a 500, so a forged field would look like a server fault instead of the 422
+    that extra="forbid" is there to produce.
+    """
+    _require_json(request)
+    try:
+        return model.model_validate(await request.json())
+    except ValidationError as exc:
+        raise _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, {"error": "invalid_request"}
+        ) from exc
+    except JSONDecodeError as exc:
+        raise _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, {"error": "invalid_request"}
+        ) from exc
 
 
 async def _hash_under_slot(slots: HashSlots, password: str) -> tuple[str, str]:
@@ -137,8 +184,7 @@ async def login(
     a locked attempt registers nothing and takes no slot. 5. slot. 6. verify. 7. release.
     8. success clears the primary counter and mints a session; failure registers one.
     """
-    _require_json(request)
-    payload = ConsoleLoginRequest.model_validate(await request.json())
+    payload = await _parse_body(request, ConsoleLoginRequest)
 
     ip_hash = hash_client_ip(request.client.host if request.client else None)
 
@@ -177,6 +223,129 @@ async def logout(
     response.delete_cookie(SESSION_COOKIE_NAME, path="/console")
 
 
+@router.get("", response_class=HTMLResponse, include_in_schema=False)
+async def console_page() -> HTMLResponse:
+    return HTMLResponse(CONSOLE_PAGE_HTML)
+
+
+@router.get("/session", response_model=ConsoleSessionResponse)
+async def current_session(
+    context: Annotated[
+        tuple[ConsoleSession, ConsoleAccount], Depends(require_console_session)
+    ],
+) -> dict[str, Any]:
+    _session, account = context
+    return {"username": account.username, "team": account.team}
+
+
+def _key_payload(record: SecretRecord) -> dict[str, Any]:
+    """The console projection of a key. No owner, no team, no verifier — a caller only ever
+    sees their own keys, so echoing the scope back adds nothing and widens the surface."""
+    return {
+        "kid": record.kid,
+        "project": record.project,
+        "label": record.label,
+        "status": record.effective_status().value,
+        "created_at": record.created_at,
+        "expires_at": record.expires_at,
+    }
+
+
+@router.get("/keys", response_model=ConsoleKeyListResponse)
+async def list_my_keys(
+    context: Annotated[
+        tuple[ConsoleSession, ConsoleAccount], Depends(require_console_session)
+    ],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+) -> dict[str, Any]:
+    _session, account = context
+    records = await vault.list_secret_records_for_subject(
+        team=account.team, owner=account.username
+    )
+    return {"keys": [_key_payload(record) for record in records]}
+
+
+@router.post(
+    "/keys",
+    response_model=ConsoleKeyIssuedResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def issue_my_key(
+    request: Request,
+    context: Annotated[
+        tuple[ConsoleSession, ConsoleAccount], Depends(require_console_session)
+    ],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, Any]:
+    payload = await _parse_body(request, ConsoleKeyCreateRequest)
+    _session, account = context
+
+    parts = generate_gateway_secret()
+    try:
+        record = await vault.create_secret_record(
+            parts=parts,
+            pepper=settings.secret_pepper,
+            # owner and team come from the session, never from the request. The schema has
+            # no field for either, so a forged value is a 422 before reaching this line.
+            owner=account.username,
+            team=account.team,
+            project=payload.project,
+            label=payload.label,
+            ttl_seconds=DEFAULT_SECRET_TTL_SECONDS,
+        )
+    except DuplicateActiveSecretError as exc:
+        raise _error_response(
+            status.HTTP_409_CONFLICT, {"error": "active_secret_exists"}
+        ) from exc
+
+    await append_lifecycle_event(
+        usage_store,
+        actor={"kind": CONSOLE_ACTOR_KIND, "id": account.username},
+        action="issue",
+        route="/console/keys",
+        correlation_id=new_correlation_id(),
+        record=record,
+    )
+
+    issued = _key_payload(record)
+    issued["secret"] = parts.raw_secret
+    return issued
+
+
+@router.post("/keys/{kid}/revoke", response_model=ConsoleKeyResponse)
+async def revoke_my_key(
+    kid: str,
+    context: Annotated[
+        tuple[ConsoleSession, ConsoleAccount], Depends(require_console_session)
+    ],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
+) -> dict[str, Any]:
+    _session, account = context
+
+    existing = await vault.get_secret_record(kid)
+    # A kid owned by someone else answers exactly like a kid that does not exist, so the
+    # endpoint cannot be used to probe which kids are real.
+    if existing is None or existing.owner != account.username or existing.team != account.team:
+        raise _error_response(status.HTTP_404_NOT_FOUND, {"error": "secret_not_found"})
+
+    record = await vault.revoke_secret(kid)
+    if record is None:
+        raise _error_response(status.HTTP_404_NOT_FOUND, {"error": "secret_not_found"})
+
+    await append_lifecycle_event(
+        usage_store,
+        actor={"kind": CONSOLE_ACTOR_KIND, "id": account.username},
+        action="revoke",
+        route=f"/console/keys/{kid}/revoke",
+        correlation_id=new_correlation_id(),
+        record=record,
+    )
+    return _key_payload(record)
+
+
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
 async def change_password(
     request: Request,
@@ -188,8 +357,7 @@ async def change_password(
     sessions: Annotated[RedisConsoleSessionStore, Depends(get_console_sessions)],
     slots: Annotated[HashSlots, Depends(get_hash_slots)],
 ) -> None:
-    _require_json(request)
-    payload = ConsolePasswordChangeRequest.model_validate(await request.json())
+    payload = await _parse_body(request, ConsolePasswordChangeRequest)
     _session, account = context
 
     if not await _check_under_slot(slots, account, payload.current_password):
