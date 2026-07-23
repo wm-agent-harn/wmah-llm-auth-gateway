@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     # How many scrypt hashes may run concurrently. Bounds the CPU/memory an unauthenticated
     # caller can consume on the console login and account routes — see HashSlots.
     console_hash_slots: int = Field(default=4, ge=1)
+    console_session_ttl_seconds: int = Field(default=8 * 60 * 60, gt=0)
+    # Fixed window anchored to the first failure, so a caller who keeps failing cannot
+    # extend their own lockout. See console_sessions.RedisLoginLockout.
+    console_lockout_threshold: int = Field(default=5, ge=1)
+    console_lockout_global_threshold: int = Field(default=50, ge=1)
+    console_lockout_window_seconds: int = Field(default=15 * 60, gt=0)
 
     model_config = SettingsConfigDict(
         env_prefix="LAG_",

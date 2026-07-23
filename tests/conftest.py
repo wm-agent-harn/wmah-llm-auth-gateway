@@ -193,7 +193,11 @@ def make_settings(
     provider_base_url: str,
     provider_api_key: str = SENTINEL_PROVIDER_KEY,
     upstream_timeout_seconds: float = 2.0,
+    **console_overrides: Any,
 ) -> Settings:
+    # console_overrides lets a test shorten the session TTL or the lockout window instead of
+    # sleeping for the production defaults, and raise the lockout threshold above a sample
+    # count so the locked fast path cannot corrupt a timing measurement.
     return Settings(
         provider_base_url=provider_base_url,
         provider_api_key=provider_api_key,
@@ -202,6 +206,7 @@ def make_settings(
         admin_token=SENTINEL_ADMIN_TOKEN,
         upstream_timeout_seconds=upstream_timeout_seconds,
         redis_key_prefix=redis_key_prefix,
+        **console_overrides,
     )
 
 
@@ -214,6 +219,7 @@ def make_client(redis_url: str, redis_key_prefix: str):
         provider_base_url: str,
         provider_api_key: str = SENTINEL_PROVIDER_KEY,
         upstream_timeout_seconds: float = 2.0,
+        **console_overrides: Any,
     ) -> tuple[TestClient, Settings]:
         _delete_prefixed_keys(redis_url, redis_key_prefix)
         settings = make_settings(
@@ -222,8 +228,11 @@ def make_client(redis_url: str, redis_key_prefix: str):
             provider_base_url=provider_base_url,
             provider_api_key=provider_api_key,
             upstream_timeout_seconds=upstream_timeout_seconds,
+            **console_overrides,
         )
-        client = TestClient(create_app(settings))
+        # https base URL, not http: the session cookie is set with secure=True and there is
+        # deliberately no downgrade flag to turn that off for tests.
+        client = TestClient(create_app(settings), base_url="https://testserver")
         client.__enter__()
         clients.append(client)
         return client, settings

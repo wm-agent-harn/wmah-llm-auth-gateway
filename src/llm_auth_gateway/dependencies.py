@@ -4,6 +4,7 @@ from fastapi import Request
 
 from llm_auth_gateway.config import Settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
+from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
 from llm_auth_gateway.provider import OpenAICompatibleProvider
 from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import RedisVault
@@ -19,6 +20,14 @@ def get_console_accounts(request: Request) -> RedisConsoleAccountStore:
 
 def get_hash_slots(request: Request) -> HashSlots:
     return request.app.state.hash_slots
+
+
+def get_console_sessions(request: Request) -> RedisConsoleSessionStore:
+    return request.app.state.console_sessions
+
+
+def get_login_lockout(request: Request) -> RedisLoginLockout:
+    return request.app.state.login_lockout
 
 
 def get_vault(request: Request) -> RedisVault:
