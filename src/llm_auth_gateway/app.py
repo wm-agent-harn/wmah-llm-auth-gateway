@@ -17,7 +17,7 @@ from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStor
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
 from llm_auth_gateway.logging import configure_logging
 from llm_auth_gateway.provider import OpenAICompatibleProvider
-from llm_auth_gateway.redis_master import MasterAwareRedis
+from llm_auth_gateway.redis_master import MasterAwareRedis, default_redis_client_factory
 from llm_auth_gateway.routers import admin, admin_console, console, openai
 from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import RedisVault
@@ -60,7 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             redis_client = MasterAwareRedis(
                 resolved_settings.redis_candidate_list,
-                factory=lambda url: redis.from_url(url, decode_responses=True),
+                factory=default_redis_client_factory,
             )
             await redis_client.start()
             ping_result = redis_client.ping()

@@ -86,9 +86,10 @@ async def _safe_aclose(client: Any) -> None:
         result = aclose()
         if asyncio.iscoroutine(result):
             await result
-    except Exception:
-        # Closing a discarded probe/old client must never mask the selection outcome.
-        pass
+    except Exception as exc:
+        # Closing a discarded probe/old client must never mask the selection outcome;
+        # log at debug so recurring close failures stay visible without affecting it.
+        _LOGGER.debug("redis_master_client_close_failed", exc_info=exc)
 
 
 async def select_master_client(

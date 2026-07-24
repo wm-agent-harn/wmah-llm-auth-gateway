@@ -31,7 +31,7 @@ def test_lifespan_closes_initialized_clients_when_startup_fails(monkeypatch: pyt
     redis_client = _FakeRedisClient()
     http_client = _FakeHttpClient()
 
-    monkeypatch.setattr(app_module.redis, "from_url", lambda *_args, **_kwargs: redis_client)
+    monkeypatch.setattr(app_module, "default_redis_client_factory", lambda *_args, **_kwargs: redis_client)
     monkeypatch.setattr(app_module.httpx, "AsyncClient", lambda **_kwargs: http_client)
     monkeypatch.setattr(app_module, "RedisVault", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")))
 

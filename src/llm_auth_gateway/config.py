@@ -56,13 +56,6 @@ class Settings(BaseSettings):
             raise ValueError("provider_base_url must be an absolute http(s) URL")
         return value.rstrip("/")
 
-    @field_validator("redis_url")
-    @classmethod
-    def validate_redis_url(cls, value: str) -> str:
-        if value:
-            _validate_redis_url(value)
-        return value
-
     @model_validator(mode="after")
     def validate_redis_target(self) -> "Settings":
         candidates = self.redis_candidate_list
