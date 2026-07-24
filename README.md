@@ -13,7 +13,8 @@ LAG 프로세스는 계속 env-only consumer로 유지합니다.
 |---|---|
 | `LAG_PROVIDER_BASE_URL` | OpenAI 호환 Provider base URL |
 | `LAG_PROVIDER_API_KEY` | Provider 원본 secret. 클라이언트 예시에 넣지 않습니다. |
-| `LAG_REDIS_URL` | 내부 Redis URL |
+| `LAG_REDIS_URL` | 내부 Redis URL(단일 노드/개발용; `LAG_REDIS_CANDIDATES` 미주입 시 fallback) |
+| `LAG_REDIS_CANDIDATES` | HA용 Redis 후보 URL 목록(공백 구분). 앱이 ROLE로 master를 판별해 접속하고 failover 시 재판별합니다. 설정 시 `LAG_REDIS_URL`보다 우선 |
 | `LAG_SECRET_PEPPER` | gateway secret verifier용 HMAC pepper |
 | `LAG_ADMIN_TOKEN` | bootstrap admin bearer token |
 | `LAG_UPSTREAM_TIMEOUT_SECONDS` | upstream 요청 timeout 초 |
