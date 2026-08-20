@@ -119,6 +119,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   function text(node, value) { node.textContent = value === null || value === undefined ? "" : String(value); }
 
+  // The status code alone is ambiguous on this API; the code in the body is what says which
+  // refusal happened. An unparseable body resolves to null so the caller falls back to a
+  // generic message rather than asserting a reason it does not have.
+  function errorCode(response) {
+    return response.json().then(function (body) {
+      return body && body.detail ? body.detail.error : null;
+    }, function () { return null; });
+  }
+
   function showApp(session) {
     text($("who"), session.username + " (" + session.team + ")");
     $("login-panel").classList.add("hidden");
@@ -249,25 +258,38 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         returnToSignIn("Password changed. Every session was signed out, including this one — sign in again with the new password.");
         return;
       }
-      if (response.status === 422) {
-        text($("password-error"), "New password must be between __PASSWORD_MIN_LENGTH__ and __PASSWORD_MAX_LENGTH__ characters.");
-        return;
-      }
       if (response.status === 503) {
         text($("password-error"), "The console is busy. Try again in a moment.");
         return;
       }
+      if (response.status === 422) {
+        // Two refusals share this status and only the code separates them: a length-policy
+        // violation and a password on the bundled common list. Reporting the first for both
+        // would tell someone to lengthen a password that was refused for being well known.
+        return errorCode(response).then(function (code) {
+          if (code === "password_too_common") {
+            text($("password-error"), "That password is too widely known to use. Pick a less common one.");
+            return;
+          }
+          if (code === "invalid_request") {
+            text($("password-error"), "New password must be between __PASSWORD_MIN_LENGTH__ and __PASSWORD_MAX_LENGTH__ characters.");
+            return;
+          }
+          text($("password-error"), "Could not change the password.");
+        });
+      }
       if (response.status === 401) {
-        // 401 is two different situations: a wrong current password, or a session that no
-        // longer resolves. Only the error code tells them apart, and they need opposite UI.
-        return response.json().then(function (body) {
-          var code = body && body.detail ? body.detail.error : null;
+        // Also two situations behind one status — a wrong current password, or a session
+        // that no longer resolves — and they need opposite UI.
+        return errorCode(response).then(function (code) {
           if (code === "invalid_credentials") {
             text($("password-error"), "Current password is not correct.");
             return;
           }
-          returnToSignIn("Your session is no longer valid. Sign in again.");
-        }, function () {
+          if (code === "unauthenticated") {
+            returnToSignIn("Your session is no longer valid. Sign in again.");
+            return;
+          }
           text($("password-error"), "Could not change the password.");
         });
       }

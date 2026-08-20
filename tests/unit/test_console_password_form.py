@@ -102,7 +102,39 @@ def test_a_successful_change_sends_the_user_back_to_sign_in() -> None:
 def test_the_two_meanings_of_401_are_told_apart() -> None:
     # A wrong current password keeps the user on the form; a dead session must not.
     assert '"invalid_credentials"' in CONSOLE_PAGE_HTML
+    assert '"unauthenticated"' in CONSOLE_PAGE_HTML
     assert "Current password is not correct." in CONSOLE_PAGE_HTML
+
+
+def test_the_two_meanings_of_422_are_told_apart() -> None:
+    """The length policy and the common-password list share status 422 (#39).
+
+    Branching on the status alone would tell someone to lengthen a password that was
+    refused for being well known — advice that cannot work, since the refusal had nothing
+    to do with its length.
+    """
+    assert '"password_too_common"' in CONSOLE_PAGE_HTML
+    assert '"invalid_request"' in CONSOLE_PAGE_HTML
+
+    length_message = (
+        f"New password must be between {CONSOLE_PASSWORD_MIN_LENGTH} and "
+        f"{CONSOLE_PASSWORD_MAX_LENGTH} characters."
+    )
+    common_message = "That password is too widely known to use. Pick a less common one."
+    assert length_message in CONSOLE_PAGE_HTML
+    assert common_message in CONSOLE_PAGE_HTML
+    assert length_message != common_message
+
+
+def test_an_unreadable_error_body_claims_no_reason() -> None:
+    # errorCode resolves to null rather than throwing, so a proxy error page produces the
+    # generic message instead of an unhandled rejection or a reason the page cannot know.
+    parts = CONSOLE_PAGE_HTML.split("function errorCode(response) {", 1)
+    assert len(parts) == 2, "the shared error-code reader is gone"
+    reader = parts[1].split("\n  }", 1)[0]
+
+    assert "function () { return null; }" in reader
+    assert "Could not change the password." in CONSOLE_PAGE_HTML
 
 
 def test_the_page_never_writes_a_password_to_the_console_log() -> None:
