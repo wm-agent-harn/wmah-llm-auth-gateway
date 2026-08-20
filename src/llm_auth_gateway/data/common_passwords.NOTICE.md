@@ -34,12 +34,33 @@ ways the checker consults the list (see `llm_auth_gateway/passwords.py`):
 
 | Arm | Entries | Consulted by |
 |---|---|---|
-| `len >= 12` — every policy-matching entry in the top 100,000 | 1,197 | direct match against the candidate |
+| `len >= 12` — every policy-matching entry in the top 100,000 | 1,190 | direct match against the candidate |
 | `rank <= 3000` — the "top 3000" ASVS 5.0 §6.2.4 names, mostly shorter than the 12-character minimum | 2,970 | match against *reduced* forms of the candidate |
-| total after de-duplication | **4,167** | |
+| total after de-duplication | **4,160** | |
 
 The counts above are pinned by `tests/unit/test_common_password_list.py`, so an edit that
 silently truncates or re-scopes the file fails the suite.
+
+### Exclusions
+
+Two classes are dropped from the selection above. Both are records the password control gains
+nothing from — no candidate this checker will ever see is compared against them usefully —
+while bundling them would copy apparent personal data into this repository:
+
+| Class | Rule (applied to the whole line, after normalisation) | Removed |
+|---|---|---|
+| e-mail address | `^[^@\s]+@[^@\s]+\.[A-Za-z]{2,}$` | 5 |
+| host or IP paired with a credential | `^(?:\d{1,3}(?:\.\d{1,3}){3}\|[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+):\S+$` | 2 |
+
+Both rules are line-shape rules, so re-running them on a fresh download reproduces the same
+selection without a judgement call.
+
+**Bare site names are deliberately kept.** `000webhost.com` and its like match neither rule
+and stay in the list: they are password *material* people actually choose, not identifiers of
+anyone, so removing them would shrink the control's coverage while protecting no one. This is
+a narrower exclusion than "URLs and host-labelled values" would give, and the narrowing is the
+point — the test is whether a line identifies a person or exposes a credential, not whether it
+contains a dot.
 
 Reproduce with:
 

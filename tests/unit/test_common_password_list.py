@@ -10,8 +10,8 @@ from llm_auth_gateway.passwords import COMMON_PASSWORD_RESOURCE, COMMON_PASSWORD
 # 99,840-line source that is either in its top 3000 or at least 12 characters long, NFKC-cased
 # and de-duplicated. These are exact, not floors: a truncated file and a file that quietly
 # grew a second provenance both have to fail, and "at least N" would catch neither.
-EXPECTED_TOTAL = 4167
-EXPECTED_POLICY_MATCHING = 1197
+EXPECTED_TOTAL = 4160
+EXPECTED_POLICY_MATCHING = 1190
 EXPECTED_SHORT_BASES = 2970
 
 # The console's minimum, restated here rather than imported: this file is asserting a property

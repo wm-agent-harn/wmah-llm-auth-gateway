@@ -12,7 +12,7 @@ What actually threatens a 12-character minimum is common material that has been 
 reach it: `password1234`, `qwerty123456`, `p@ssw0rd1234`, `passwordpassword`. So the list is
 consulted three ways, all offline, all against one bundled file:
 
-1. directly, against the NFKC-casefolded candidate — this is what the bundled list's 1,197
+1. directly, against the NFKC-casefolded candidate — this is what the bundled list's 1,190
    policy-matching entries are for;
 2. against reduced forms of the candidate, produced by stripping the decoration that padding
    adds (trailing digits, surrounding punctuation, leet substitutions) — this is what puts
