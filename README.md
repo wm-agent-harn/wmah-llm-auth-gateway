@@ -57,6 +57,43 @@ Azure OpenAI의 v1 surface를 upstream으로 쓰려면 placeholder 리소스명 
 - Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`가 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다.
 - Admin lifecycle audit의 `actor`는 이번 wave에서 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 후속 보안 과제입니다.
 - `/admin/usage` admin lifecycle event는 issue / revoke / supersede 행위를 같은 피드에서 노출하고, reissue는 old key의 supersede event와 new key의 issue event를 한 correlation으로 남깁니다.
+## Redis failover 시 클라이언트 동작
+
+이 배포는 Sentinel이 없는 standalone Redis 쌍이므로, 게이트웨이가 스스로 master를 찾습니다
+(`redis_master.py`). master가 우리 아래에서 강등되면(failover) **그 순간의 요청 하나는 실패합니다.**
+읽기는 복제본에서 그대로 응답되므로 보통 쓰기 요청에서 먼저 드러납니다.
+
+**이것은 결함이 아니라 선택입니다.** 실패한 요청은 응답 직전에 master를 재판별(`reselect()`)하므로
+다음 요청은 승격된 노드로 갑니다. 게이트웨이가 대신 재시도하지 않는 이유는 두 가지입니다.
+
+- 진행 중이던 `WATCH`/`MULTI`/`EXEC`를 통째로 버려야 부분 쓰기가 남지 않습니다.
+- RFC 9110 §9.2.2 — *"A client SHOULD NOT automatically retry a request with a non-idempotent
+  method"*. 재시도 여부는 요청의 멱등성을 아는 호출자가 판단합니다. 자동 retry는 여전히 비범위입니다.
+
+대신 응답이 **일시적 상태임을 명시**합니다(RFC 9110 §15.6은 본문이 temporary/permanent를 구분하도록
+요구합니다 — 영구 Redis 장애도 같은 503이라 상태코드만으로는 구분되지 않습니다).
+
+| 필드 | 값 | 근거 |
+|---|---|---|
+| HTTP status | `503` | |
+| `Retry-After` 헤더 | 정수 delay-seconds | RFC 9110 §15.6.4(MAY), 형식은 §10.2.3 |
+| `condition` | `"temporary"` | RFC 9110 §15.6. `google.rpc.Code.UNAVAILABLE`과 같은 의미 |
+| `retry_after_seconds` | `Retry-After`와 동일한 정수 | 헤더를 읽지 않는 클라이언트용 |
+| `message` | 사람이 읽는 설명 | |
+| 에러 코드 | `redis_unavailable` (변경 없음) | 기존 대시보드/런북 매칭 유지 |
+
+**봉투는 라우트 계열을 따릅니다.** 전역 핸들러가 하나의 모양으로 답하면, 평소 `error.type`만
+파싱하던 OpenAI 호환 클라이언트가 failover 당일에만 그 자리에서 문자열을 받게 됩니다.
+
+| 라우트 계열 | failover 503 본문 |
+|---|---|
+| `/v1/*` | `{"error": {"type": "redis_unavailable", "message": ..., "correlation_id": ..., "condition": "temporary", "retry_after_seconds": N}}` |
+| `/admin/*`, `/console/*` | `{"detail": {"error": "redis_unavailable", "message": ..., "condition": "temporary", "retry_after_seconds": N}}` |
+
+**클라이언트 대응**: `503` + `condition: "temporary"`를 받으면 `Retry-After`만큼 기다린 뒤 한 번
+재시도하십시오. 그 시점에는 master 재판별이 끝나 있습니다. 재시도해도 같은 응답이 계속 오면
+일시적 failover가 아니라 Redis 쌍 전체가 도달 불가능한 상태이므로 운영 확인이 필요합니다.
+
 ## 보안 경계
 
 - Provider 원본 secret은 gateway가 Provider로 outbound 요청을 만들 때만 사용합니다.

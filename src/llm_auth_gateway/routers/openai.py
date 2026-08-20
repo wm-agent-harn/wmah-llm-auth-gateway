@@ -186,6 +186,10 @@ async def _proxy_endpoint(
     provider: OpenAICompatibleProvider,
 ) -> JSONResponse:
     correlation_id = new_correlation_id()
+    # Published on the request so the app-level Redis failover handler can render its 503 in
+    # this route family's envelope under the same correlation id as the usage events that
+    # did land before Redis went read-only (llm_auth_gateway/failover.py).
+    request.state.correlation_id = correlation_id
     unverified_kid = extract_unverified_kid(request.headers)
 
     try:
