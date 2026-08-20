@@ -60,7 +60,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 <!-- Page-level live region. It sits outside both panels and is never hidden, so a message
      written while the signed-in view is being torn down is still in the accessibility tree
      when it arrives. -->
-<p class="note" id="page-status" role="status"></p>
+<p class="note" id="page-status" role="status" tabindex="-1"></p>
 
 <fieldset id="login-panel">
   <legend>Sign in</legend>
@@ -92,7 +92,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   <fieldset>
     <legend>My keys</legend>
-    <div class="table-scroll">
+    <div class="table-scroll" tabindex="0" role="region" aria-label="Your gateway keys, scrollable">
       <table>
         <caption class="visually-hidden">Your gateway keys</caption>
         <thead><tr><th scope="col">kid</th><th scope="col">project</th><th scope="col">label</th><th scope="col">status</th><th scope="col">expires</th><th scope="col">actions</th></tr></thead>
@@ -181,7 +181,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       if (!body) { return; }
       var rows = $("key-rows");
       while (rows.firstChild) { rows.removeChild(rows.firstChild); }
-      $("keys-empty").classList.toggle("hidden", body.keys.length > 0);
+      var empty = body.keys.length === 0;
+      // A live region announces a text change, not a visibility change, so the message is
+      // written when the empty state is entered rather than merely unhidden.
+      text($("keys-empty"), empty ? "No keys yet." : "");
+      $("keys-empty").classList.toggle("hidden", !empty);
       body.keys.forEach(function (key) {
         var tr = document.createElement("tr");
         ["kid", "project", "label", "status", "expires_at"].forEach(function (field) {
@@ -225,6 +229,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         if (!response.ok) { text($("page-status"), "Could not revoke key " + kid + "."); return; }
         text($("page-status"), "Key " + kid + " revoked.");
         loadKeys();
+        // The button that had focus is about to be removed by the re-render above.
+        $("page-status").focus();
       }, function () { text($("page-status"), "Could not revoke key " + kid + "."); });
   }
 
@@ -247,6 +253,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   $("issue-button").addEventListener("click", function () {
     text($("issue-error"), "");
+    text($("page-status"), "");
     $("secret-box").classList.add("hidden");
     api("/console/keys", {
       method: "POST",
@@ -258,8 +265,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           return;
         }
         if (!response.ok) { text($("issue-error"), "Could not issue a key."); return; }
-        text($("secret-value"), body.secret);
+        // Order matters: the box has to be rendered before the text lands in it. Writing
+        // into a display:none live region and revealing it afterwards is a style change on
+        // an ancestor, not a text change inside a rendered region, and is not announced.
         $("secret-box").classList.remove("hidden");
+        text($("secret-value"), body.secret);
         loadKeys();
       });
     });
