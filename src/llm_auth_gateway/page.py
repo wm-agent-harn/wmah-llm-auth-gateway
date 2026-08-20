@@ -29,7 +29,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   :root { color-scheme: light dark; }
   body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 2rem; max-width: 60rem; }
   h1 { font-size: 1.25rem; margin: 0 0 1.5rem; }
-  fieldset { border: 1px solid currentColor; border-radius: 6px; margin: 0 0 1.5rem; padding: 1rem; }
+  /* min-width:0 defeats the fieldset default of min-inline-size:min-content. Without it
+     the fieldset grows to the table's intrinsic width, the scroll container inside it
+     never becomes narrower than its content, and overflow-x has nothing to do. */
+  fieldset { border: 1px solid currentColor; border-radius: 6px; margin: 0 0 1.5rem; padding: 1rem; min-width: 0; }
   legend { padding: 0 .4rem; font-weight: 600; }
   label { display: block; margin: .5rem 0 .2rem; font-size: .85rem; }
   input { font: inherit; padding: .4rem; width: 100%; max-width: 24rem; box-sizing: border-box; }
@@ -40,6 +43,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   .hidden { display: none; }
   .note { font-size: .8rem; opacity: .75; }
   .secret { border: 2px solid currentColor; border-radius: 6px; padding: .8rem; margin-top: .8rem; }
+  /* 1.4.10: a six-column table cannot reflow to 320px, and WCAG exempts content that
+     needs two-dimensional layout -- but only the table. Containing the scroll here keeps
+     the page itself free of horizontal scrolling. */
+  .table-scroll { overflow-x: auto; max-width: 100%; }
+  /* Available to assistive technology, absent from the visual design. */
+  .visually-hidden {
+    position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
+    overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+  }
 </style>
 </head>
 <body>
@@ -57,7 +69,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   <label for="password">Password</label>
   <input id="password" type="password" autocomplete="current-password">
   <p><button id="login-button" type="button">Sign in</button></p>
-  <p class="note" id="login-error"></p>
+  <p class="note" id="login-error" role="alert"></p>
 </fieldset>
 
 <div id="app" class="hidden">
@@ -71,8 +83,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     <label for="label">Label (optional)</label>
     <input id="label" placeholder="local development">
     <p><button id="issue-button" type="button">Issue</button></p>
-    <p class="note" id="issue-error"></p>
-    <div id="secret-box" class="secret hidden">
+    <p class="note" id="issue-error" role="alert"></p>
+    <div id="secret-box" class="secret hidden" role="status">
       <strong>Copy this now — it is shown once and cannot be retrieved again.</strong>
       <p><code id="secret-value"></code></p>
     </div>
@@ -80,11 +92,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   <fieldset>
     <legend>My keys</legend>
-    <table>
-      <thead><tr><th>kid</th><th>project</th><th>label</th><th>status</th><th>expires</th><th></th></tr></thead>
-      <tbody id="key-rows"></tbody>
-    </table>
-    <p class="note" id="keys-empty">No keys yet.</p>
+    <div class="table-scroll">
+      <table>
+        <caption class="visually-hidden">Your gateway keys</caption>
+        <thead><tr><th scope="col">kid</th><th scope="col">project</th><th scope="col">label</th><th scope="col">status</th><th scope="col">expires</th><th scope="col">actions</th></tr></thead>
+        <tbody id="key-rows"></tbody>
+      </table>
+    </div>
+    <p class="note" id="keys-empty" role="status">No keys yet.</p>
   </fieldset>
 
   <fieldset>
@@ -179,6 +194,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           var button = document.createElement("button");
           button.type = "button";
           text(button, "Revoke");
+          // Every row's button reads "Revoke"; without this the only thing a screen
+          // reader announces is that there are N identical buttons.
+          button.setAttribute("aria-label", "Revoke key " + key.kid);
           button.addEventListener("click", function () { revoke(key.kid); });
           actions.appendChild(button);
         }
@@ -189,8 +207,19 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   }
 
   function revoke(kid) {
+    // SC 3.3.4 Error Prevention (AA): revoking deletes user-controllable data and cannot be
+    // undone -- the key is dead and every consumer of it has to be re-keyed. The SC is
+    // satisfied by "Confirmed": a mechanism to review what is about to happen and stop.
+    // window.confirm is used rather than an in-page dialog because it is already keyboard
+    // operable, already announced, and needs no focus management to be correct.
+    if (!window.confirm("Revoke key " + kid + "? This cannot be undone, and anything using this key stops working immediately.")) {
+      return;
+    }
     api("/console/keys/" + encodeURIComponent(kid) + "/revoke", { method: "POST" })
-      .then(function () { loadKeys(); });
+      .then(function () {
+        text($("page-status"), "Key " + kid + " revoked.");
+        loadKeys();
+      });
   }
 
   $("login-button").addEventListener("click", function () {

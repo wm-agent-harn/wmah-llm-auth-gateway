@@ -242,6 +242,30 @@ Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 
 BLOCKED는 PASSED가 아니며, 이 README는 streaming, multi-provider, UI/dashboard,
 in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니다.
 
+## 개발자 콘솔 접근성
+
+`/console` 페이지는 **WCAG 2.2 Level AA에 적합**합니다(2026-08-20 평가).
+
+WCAG 2.2 §5.2.1은 적합성 레벨을 *"met in full"*로 규정하고 §5.2.2는 *"cannot be achieved if part of a web page is excluded"*라고 못박습니다. 따라서 이 선언은 일부 항목만 고친 결과가 아니라 Level A·AA 전 항목을 훑은 결과입니다. 공식 부분 적합성 진술(§5.4 third-party content / §5.5 language)은 둘 다 *"does not conform"*으로 시작하는 비준수 선언이라 여기에 해당하지 않습니다.
+
+| 항목 | 내용 |
+|---|---|
+| 대상 | `GET /console` 단일 페이지. 로그인 → 키 발급 → 폐기 → 비밀번호 변경 흐름이 이 한 페이지 안에서 닫히므로 §5.2.3(complete processes)상 자기완결적입니다 |
+| 범위 밖 | `/admin/*`는 `curl` 전용이라 UI가 없고, `wmah-ops-console`은 별도 제품입니다 |
+| 평가 방법 | Chromium 실측(대비·타깃 크기·포커스 표시·포커스 순서·reflow·텍스트 확대) + 마크업 검사(레이블·role·autocomplete·언어) + 해당없음 판정(미디어·다중 페이지 SC) |
+| 회귀 방지 | `tests/security/test_console_page_invariants.py` |
+
+감사에서 **4건이 실패**했고 모두 수정했습니다.
+
+| SC | 등급 | 실패 내용 | 수정 |
+|---|---|---|---|
+| 4.1.3 Status Messages | AA | 동적 텍스트가 쓰이는 6곳 중 4곳에 live region이 없었습니다. 가장 무거운 사례는 **1회성 secret** — 한 번만 표시되고 다시 꺼낼 수 없는 값이 보조기술에 무음으로 나타났습니다 | 에러에 `role="alert"`, secret·상태에 `role="status"`를 **정적 마크업에** 선언 |
+| 4.1.2 Name, Role, Value | A | 키 표의 Revoke 버튼이 전부 접근명 `"Revoke"` 하나였습니다(실측: 버튼 2개, distinct 1개) | 버튼마다 `aria-label="Revoke key <kid>"` |
+| 1.4.10 Reflow | AA | 320px에서 페이지 전체가 가로 스크롤됐습니다(`scrollWidth` 690). 6열 표는 2차원 레이아웃 예외에 해당하지만 **페이지는 예외가 아닙니다** | 표를 `overflow-x` 컨테이너에 담고 `fieldset { min-width: 0 }`. `overflow-x`만으로는 부족합니다 — fieldset 기본값 `min-inline-size: min-content`가 표의 고유 너비까지 늘어나 스크롤 컨테이너가 내용보다 좁아지지 않습니다. 수정 후 `scrollWidth` 320 |
+| 3.3.4 Error Prevention | AA | 키 폐기가 확인 없이 즉시 실행됐습니다. 되돌릴 수 없고, 그 키를 쓰던 모든 소비자를 다시 발급해야 합니다 | 실행 전 확인 절차(SC가 허용하는 reversible / checked / **confirmed** 중 confirmed) |
+
+통과한 항목 중 실측값이 있는 것: 본문 대비 **21:1**, 반투명 `.note` **10.41:1**(요구 4.5:1), 비텍스트 대비 4.54:1~21:1(요구 3:1), 타깃 크기 최소 80×39(요구 24×24), 보이는 focusable **10/10** 포커스 표시자, 로그인 전 숨은 영역 도달 가능 **0건**.
+
 ## Admin audit 한계
 
 - **`/admin/*` 경로**의 admin lifecycle event actor는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 따라서 그 경로의 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.

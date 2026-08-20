@@ -90,3 +90,93 @@ def test_readme_separates_the_admin_ui_from_the_developer_console() -> None:
     assert "admin web UI" in scope_line
     # The distinction has to be stated somewhere a reader of that line will find it.
     assert "개발자 셀프서비스 콘솔" in readme
+
+
+# --- WCAG 2.2 A+AA conformance (#36) --------------------------------------------------
+# These pin the three failures the audit found. Each was measured in a real browser
+# before and after the fix; what a static test can hold is the markup that produced the
+# measurement, so that is what it holds.
+
+def test_every_element_the_page_writes_into_can_be_announced() -> None:
+    """SC 4.1.3 Status Messages (AA).
+
+    A status message has to carry its role in the source: assistive technology needs the
+    live region to exist *before* text lands in it. The one-time secret is the case that
+    matters most -- it is shown once and cannot be retrieved, so an unannounced reveal is
+    unrecoverable rather than merely inconvenient.
+    """
+    for element_id, role in [
+        ("login-error", "alert"),
+        ("issue-error", "alert"),
+        ("password-error", "alert"),
+        ("page-status", "status"),
+        ("keys-empty", "status"),
+        ("secret-box", "status"),
+    ]:
+        assert f'id="{element_id}"' in CONSOLE_PAGE_HTML
+        anchor = CONSOLE_PAGE_HTML.split(f'id="{element_id}"', 1)[1][:60]
+        assert f'role="{role}"' in anchor, f"{element_id} must declare role={role} in source"
+
+
+def test_each_row_button_names_the_key_it_acts_on() -> None:
+    """SC 4.1.2 Name, Role, Value (A).
+
+    Every row renders a button reading "Revoke". Without a per-row accessible name the
+    only thing announced is that there are N identical buttons.
+    """
+    assert 'setAttribute("aria-label", "Revoke key " + key.kid)' in CONSOLE_PAGE_HTML
+
+
+def test_the_key_table_scrolls_inside_itself_not_the_page() -> None:
+    """SC 1.4.10 Reflow (AA).
+
+    A six-column table is exempt as content needing two-dimensional layout -- the table.
+    The page is not exempt, so the scroll has to be contained. `overflow-x` alone does not
+    contain it: a fieldset defaults to min-inline-size:min-content and grows to the table's
+    intrinsic width, leaving the scroll container never narrower than its content. Measured
+    at a 320px viewport, page scrollWidth was 690 before min-width:0 and 320 after.
+    """
+    assert '<div class="table-scroll">' in CONSOLE_PAGE_HTML
+    assert ".table-scroll { overflow-x: auto; max-width: 100%; }" in CONSOLE_PAGE_HTML
+    fieldset_rule = [line for line in CONSOLE_PAGE_HTML.splitlines()
+                     if line.strip().startswith("fieldset {")]
+    assert fieldset_rule, "fieldset rule not found"
+    assert "min-width: 0" in fieldset_rule[0], "fieldset must be allowed to shrink"
+
+
+def test_the_key_table_exposes_its_structure() -> None:
+    """SC 1.3.1 Info and Relationships (A) -- header cells and a caption."""
+    assert "<caption" in CONSOLE_PAGE_HTML
+    assert CONSOLE_PAGE_HTML.count('<th scope="col">') == 6
+
+
+def test_revoking_a_key_is_confirmed_before_it_happens() -> None:
+    """SC 3.3.4 Error Prevention (AA).
+
+    Revoking deletes user-controllable data and is not reversible: the key is dead and
+    every consumer has to be re-keyed. The SC offers reversible / checked / confirmed;
+    only the third is available here, so the page must ask before it acts.
+    """
+    revoke_body = CONSOLE_PAGE_HTML.split("function revoke(kid)", 1)[1].split("\n  }", 1)[0]
+    # The exact guard shape, not merely the presence of the call: `if (false && !confirm(...))`
+    # keeps the string and loses the guard, and a substring check would pass on it. A static
+    # test cannot execute the branch, so what it can hold is the shape that makes the branch
+    # unconditional -- anything that weakens it has to change these characters.
+    assert "if (!window.confirm(" in revoke_body, "revoke must be guarded by a bare negated confirm"
+    assert revoke_body.index("if (!window.confirm(") < revoke_body.index("/revoke"), \
+        "the confirm must run before the request is issued"
+    assert "return;" in revoke_body, "declining the confirm must stop the request"
+
+
+def test_the_page_script_survives_the_template_round_trip() -> None:
+    """The served page has to be valid JavaScript, which the string checks above cannot see.
+
+    This module is a Python string holding JS, so a `\\n` written into a JS string literal
+    becomes a real newline when Python loads it -- and a real newline inside a JS string is
+    a SyntaxError that kills the whole script. Every check in this file passed while the
+    page was dead. Node is not a dependency here, so the guard is narrower than a parse:
+    no string literal on a `window.confirm`/`window.alert` line may contain a raw newline.
+    """
+    for line in CONSOLE_PAGE_HTML.splitlines():
+        if "window.confirm(" in line or "window.alert(" in line:
+            assert line.count('"') % 2 == 0, f"unterminated string literal: {line[:80]}"
