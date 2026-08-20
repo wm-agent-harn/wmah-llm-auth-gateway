@@ -261,7 +261,21 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     }).then(function (response) {
       return response.json().then(function (body) {
         if (response.status === 409) {
-          text($("issue-error"), "You already have an active key for that project. Revoke it first, or use a different project name.");
+          // Only the server knows which key holds the scope. Without the kid the screen can
+          // only say that something of the person's own is in the way, which is not
+          // actionable when they hold several keys.
+          var conflicting = body.detail && body.detail.kid;
+          var subject = conflicting ? "Key " + conflicting : "One of your keys";
+          // The empty project is a real scope slot of its own, so this branch is reached by
+          // people who never typed a project name. Telling them to change it names a field
+          // they left alone.
+          var project = $("project").value;
+          text($("issue-error"), project
+            ? subject + " is already active for project \u201c" + project + "\u201d. Revoke it below, or use a different project name."
+            : subject + " is already active with no project. Revoke it below, or give this one a project name.");
+          // The conflicting key can have been issued in another tab or an earlier session,
+          // so the row this sentence points at is not necessarily on screen yet.
+          loadKeys();
           return;
         }
         if (!response.ok) { text($("issue-error"), "Could not issue a key."); return; }
