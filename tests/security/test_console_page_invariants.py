@@ -180,3 +180,17 @@ def test_the_page_script_survives_the_template_round_trip() -> None:
     for line in CONSOLE_PAGE_HTML.splitlines():
         if "window.confirm(" in line or "window.alert(" in line:
             assert line.count('"') % 2 == 0, f"unterminated string literal: {line[:80]}"
+
+
+def test_revoke_only_announces_success_the_server_granted() -> None:
+    """`fetch()` fulfills on 4xx and 5xx, so a bare `.then` reports failures as success.
+
+    The announcement goes into a live region and describes an irreversible action, so a
+    false one is read aloud and cannot be walked back. Every other handler on this page
+    already checks `response.ok`; this pins revoke to the same rule.
+    """
+    revoke_body = CONSOLE_PAGE_HTML.split("function revoke(kid)", 1)[1].split("\n  }", 1)[0]
+    assert "if (!response.ok)" in revoke_body, "revoke must check response.ok"
+    assert revoke_body.index("if (!response.ok)") < revoke_body.index('" revoked."'), \
+        "the ok check must precede the success announcement"
+    assert "Could not revoke key" in revoke_body, "a refused revoke must say so"

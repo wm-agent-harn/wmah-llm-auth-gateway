@@ -255,6 +255,18 @@ WCAG 2.2 §5.2.1은 적합성 레벨을 *"met in full"*로 규정하고 §5.2.2�
 | 평가 방법 | Chromium 실측(대비·타깃 크기·포커스 표시·포커스 순서·reflow·텍스트 확대) + 마크업 검사(레이블·role·autocomplete·언어) + 해당없음 판정(미디어·다중 페이지 SC) |
 | 회귀 방지 | `tests/security/test_console_page_invariants.py` |
 
+WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. 그 형식으로 다시 적으면:
+
+| 필수 항목 | 값 |
+|---|---|
+| 선언 일자 | 2026-08-20 |
+| 지침 제목·버전·URI | Web Content Accessibility Guidelines (WCAG) 2.2, W3C Recommendation — https://www.w3.org/TR/WCAG22/ |
+| 충족 등급 | Level AA |
+| 대상 웹 페이지 | `GET /console` — 개발자 셀프서비스 콘솔 단일 페이지 |
+| 의존 기술 | HTML, CSS, JavaScript, WAI-ARIA |
+
+의존 기술은 모두 접근성 지원(accessibility-supported) 기술이며, 스크립트가 비활성일 때 이 페이지는 기능하지 않습니다 — 콘솔은 스크립트에 의존하는 애플리케이션입니다.
+
 감사에서 **4건이 실패**했고 모두 수정했습니다.
 
 | SC | 등급 | 실패 내용 | 수정 |

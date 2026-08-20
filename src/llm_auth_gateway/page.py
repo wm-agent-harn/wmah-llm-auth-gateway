@@ -215,11 +215,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     if (!window.confirm("Revoke key " + kid + "? This cannot be undone, and anything using this key stops working immediately.")) {
       return;
     }
+    text($("page-status"), "");
     api("/console/keys/" + encodeURIComponent(kid) + "/revoke", { method: "POST" })
-      .then(function () {
+      .then(function (response) {
+        // fetch() fulfills on 4xx and 5xx, so the announcement has to be earned. Saying
+        // "revoked" for a request the server refused would be a lie about an irreversible
+        // action, read aloud through a live region -- and a session that expired or a Redis
+        // failover both land here.
+        if (!response.ok) { text($("page-status"), "Could not revoke key " + kid + "."); return; }
         text($("page-status"), "Key " + kid + " revoked.");
         loadKeys();
-      });
+      }, function () { text($("page-status"), "Could not revoke key " + kid + "."); });
   }
 
   $("login-button").addEventListener("click", function () {
