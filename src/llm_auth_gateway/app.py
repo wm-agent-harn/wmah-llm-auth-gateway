@@ -15,6 +15,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError, ReadOnlyEr
 from llm_auth_gateway.config import Settings, load_settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
+from llm_auth_gateway.failover import failover_response
 from llm_auth_gateway.logging import configure_logging
 from llm_auth_gateway.provider import OpenAICompatibleProvider
 from llm_auth_gateway.redis_master import MasterAwareRedis, default_redis_client_factory
@@ -120,14 +121,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # lands on the new master; this request is failed rather than silently retried, so
         # an in-flight WATCH/MULTI/EXEC is dropped whole (no partial write).
         await _reselect_redis_master(request, "read_only")
-        return JSONResponse(status_code=503, content={"error": "redis_unavailable"})
+        return failover_response(request)
 
     @app.exception_handler(RedisConnectionError)
     async def _redis_connection_handler(
         request: Request, _exc: RedisConnectionError
     ) -> JSONResponse:
         await _reselect_redis_master(request, "connection_lost")
-        return JSONResponse(status_code=503, content={"error": "redis_unavailable"})
+        return failover_response(request)
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
