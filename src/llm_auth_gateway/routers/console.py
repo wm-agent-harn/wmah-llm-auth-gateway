@@ -34,6 +34,7 @@ from llm_auth_gateway.dependencies import (
     get_vault,
 )
 from llm_auth_gateway.page import CONSOLE_PAGE_HTML
+from llm_auth_gateway.passwords import is_common_password
 from llm_auth_gateway.schemas import (
     ConsoleKeyCreateRequest,
     ConsoleKeyIssuedResponse,
@@ -359,6 +360,18 @@ async def change_password(
 ) -> None:
     payload = await _parse_body(request, ConsolePasswordChangeRequest)
     _session, account = context
+
+    # ASVS 5.0 §6.2.4, and deliberately the first thing that happens after parsing.
+    # is_common_password does no hashing and no I/O, so a password that cannot be accepted
+    # never costs this endpoint the two scrypt calls below and never touches the slot budget
+    # that the login route shares. Answering before the current-password check is verified is
+    # safe here in a way it would not be on /console/login: require_console_session has
+    # already established that the caller holds this account, so the only thing the early
+    # answer discloses is membership of a list that ships in this repository.
+    if is_common_password(payload.new_password):
+        raise _error_response(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, {"error": "password_too_common"}
+        )
 
     if not await _check_under_slot(slots, account, payload.current_password):
         raise _invalid_credentials()

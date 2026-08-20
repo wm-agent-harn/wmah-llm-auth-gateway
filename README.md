@@ -64,6 +64,35 @@ Azure OpenAI의 v1 surface를 upstream으로 쓰려면 placeholder 리소스명 
 - **로그 리댁션 계약**: 시작 시점에 값이 존재하는 secret(`LAG_PROVIDER_API_KEY` / `LAG_SECRET_PEPPER` / `LAG_ADMIN_TOKEN`)은 `configure_logging(secrets=[...])` 목록으로 가려집니다. 요청마다 새로 생성되는 값(콘솔 session id, 임시 비밀번호)은 그 목록에 넣을 수 없으므로 구조적 prefix(`lag_cs_`, `lag_tp_`)를 달고 `logging.py`의 패턴 규칙으로 가려집니다 — `lag_sk_`와 같은 방식입니다. **이 값들이 `secrets=[...]`에 없는 것은 의도된 설계입니다.**
 - `RedactionFilter`는 `record.msg`와 `record.args`만 치환합니다. `extra={...}`로 넘긴 값은 `LogRecord` 속성이 되어 **가려지지 않으므로**, session id·비밀번호·raw secret을 `extra=`에 넣으면 안 됩니다.
 
+### 콘솔 비밀번호 정책 (ASVS 5.0 §6.2.4)
+
+`POST /console/password`의 `new_password`는 최소 길이(12자) 외에 **레포에 동봉된 흔한 비밀번호 목록**과도 대조되고, 걸리면 `422 {"error": "password_too_common"}`으로 거부됩니다. 사용자는 거부 사유를 받지만 **어느 목록의 몇 위였는지, 아래 세 검사 중 무엇이 걸렸는지는 응답에 남지 않습니다.** `POST /console/login`은 이 목록을 조회하지 않습니다 — 로그인에 적용하면 이 통제 이전부터 쓰던 비밀번호를 가진 계정이 잠기고, 응답이 목록 멤버십 oracle이 됩니다.
+
+**§6.2.4를 문자 그대로 구현하면 아무것도 걸러지지 않습니다.** 조항은 "top 3000 passwords **which match the application's password policy, e.g. minimum length**"를 요구하는데, 동봉 목록의 원본(99,840행) 상위 3000개 중 12자 이상은 **0개**이고 전체를 뒤져도 1,212행뿐입니다(대소문자 변형을 합치면 **1,197개**). 길이로 거른 top-3000 목록은 길이 규칙이 이미 거부하는 것만 담게 되므로, 조항의 문구는 만족하면서 취지는 하나도 만족하지 못합니다.
+
+12자 최소 길이를 실제로 위협하는 건 흔한 비밀번호를 **길이만 채워 늘린** 형태(`password1234`, `qwerty123456`, `p@ssw0rd1234`, `passwordpassword`)입니다. 그래서 목록은 세 방향으로 조회됩니다 — 전부 오프라인, 전부 같은 파일:
+
+| 검사 | 대조 대상 | 목록에서 쓰이는 축 |
+|---|---|---|
+| 직접 대조 | NFKC + casefold한 입력 그대로 | 정책 부합(12자 이상) 항목 **1,197개** |
+| 축약형 대조 | 꾸밈(뒤쪽 숫자, 둘러싼 기호, leet 치환)을 벗긴 형태 | top-3000 축 **2,970개** |
+| 반복 단위 대조 | 입력 전체가 한 단위의 반복일 때 그 단위 | 축약형 길이 하한(4자)의 예외 |
+
+효과는 측정해서 고정해 뒀습니다(`tests/unit/test_common_passwords.py`): 12자 이상 약한 비밀번호 32개 코퍼스에서 직접 대조만으로는 **14개**, 세 검사를 다 쓰면 **32개** 전부가 거부되고, 강한 비밀번호 18개(한글·일본어·그리스어·passphrase 포함)는 **0개**만 거부됩니다.
+
+ASVS §6.2.5(역시 L1)가 문자 종류 강제를 금지하므로 위 검사 중 어느 것도 대문자·숫자·특수문자 유무를 보지 않습니다.
+
+**한계 — 알고 남긴 것:**
+
+| 한계 | 내용 |
+|---|---|
+| base word가 top-3000 밖이면 못 잡음 | `company2024!`는 통과합니다. 축약형이 `company`가 되지만 그 단어가 목록에 없습니다 |
+| 키보드 워크 자체를 인식하지 않음 | `1qaz2wsx3edc`, `qwertyuiop123`은 목록에 있어서 걸리지, 패턴으로 걸리는 게 아닙니다 |
+| ASVS §6.2.12(breached set, L2)는 미충족 | 외부 네트워크 호출을 늘리지 않기로 한 결정(이슈 #39)의 결과입니다. 이 게이트웨이가 외부와 말하는 유일한 이유는 provider proxy이며 비밀번호 검사는 거기 해당하지 않습니다 |
+| 목록은 스냅샷 | 2026-08-20에 뜬 것이고 자동 갱신되지 않습니다. 갱신은 `src/llm_auth_gateway/data/common_passwords.NOTICE.md`의 재현 절차를 손으로 다시 돌리는 작업입니다 |
+
+목록의 출처·라이선스(SecLists, MIT)·선정 규칙·재현 명령은 데이터 파일 옆의 [`common_passwords.NOTICE.md`](src/llm_auth_gateway/data/common_passwords.NOTICE.md)에 있습니다. 게이트웨이 런타임은 이 목록을 네트워크에서 가져오지 않습니다 — `tests/security/test_password_check_is_offline.py`가 새 인터프리터에서 임포트해 네트워크 모듈이 하나도 적재되지 않는지 확인합니다.
+
 ### 개발자 콘솔의 의도적 트레이드오프
 
 MVP에서 아래 세 가지는 **알고 받아들인 잔여 위험**입니다. 누락이 아니므로, 고치려면 먼저 이 절을 갱신하세요.
