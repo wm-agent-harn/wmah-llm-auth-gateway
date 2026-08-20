@@ -90,3 +90,178 @@ def test_readme_separates_the_admin_ui_from_the_developer_console() -> None:
     assert "admin web UI" in scope_line
     # The distinction has to be stated somewhere a reader of that line will find it.
     assert "개발자 셀프서비스 콘솔" in readme
+
+
+# --- WCAG 2.2 A+AA conformance (#36) --------------------------------------------------
+# Each of these pins a criterion that was measured failing in Chromium and measured passing
+# after the fix. What a static test can hold is the markup that produced the measurement,
+# so these assert on the delivered markup rather than on the rendered result -- and they use
+# the helpers above, because a check against the raw page passes on a commented-out guard.
+
+STATIC_MARKUP = CONSOLE_PAGE_HTML.split("<script>", 1)[0]
+"""Everything the browser has before a line of JS runs. A role attached later by script is
+not the same guarantee: the audit covers the page as delivered."""
+
+
+def _open_tag(element_id: str) -> str:
+    """The opening tag carrying this id, so an attribute is asserted *on that element*."""
+    match = re.search(rf'<[a-z]+\b[^>]*\bid="{re.escape(element_id)}"[^>]*>', STATIC_MARKUP)
+    assert match, f"no element with id={element_id} in the delivered markup"
+    return match.group(0)
+
+
+def _revoke_body() -> str:
+    """The revoke function with comments stripped, so a commented-out guard cannot pass."""
+    return page_code().split("function revoke(kid)", 1)[1].split("\n  }", 1)[0]
+
+
+def _branch_body(code: str, header: str) -> str:
+    """The braces belonging to one `if`, so an assertion cannot be met from elsewhere.
+
+    Searching the whole function lets an unrelated occurrence satisfy the check: revoke now
+    has two `return;` statements and two references to the failure message, so `"return;" in
+    body` stayed true after the guard's own return was deleted. A branch check has to read
+    that branch.
+    """
+    start = code.index("{", code.index(header) + len(header)) + 1
+    depth, index = 1, start
+    while depth:
+        if code[index] == "{":
+            depth += 1
+        elif code[index] == "}":
+            depth -= 1
+        index += 1
+    return code[start:index - 1]
+
+
+def test_every_element_the_page_writes_into_can_be_announced() -> None:
+    """SC 4.1.3 Status Messages (AA).
+
+    A status message carries its role in the source: assistive technology needs the live
+    region to exist before text lands in it. The one-time secret is the case that matters
+    most -- shown once, never retrievable, so an unannounced reveal is unrecoverable.
+    """
+    for element_id, role in [
+        ("login-error", "alert"),
+        ("issue-error", "alert"),
+        ("password-error", "alert"),
+        ("page-status", "status"),
+        ("keys-empty", "status"),
+        ("secret-box", "status"),
+    ]:
+        assert f'role="{role}"' in _open_tag(element_id), \
+            f"{element_id} must declare role={role} on its own opening tag, in the markup"
+
+
+def test_the_secret_region_is_rendered_before_the_secret_is_written_into_it() -> None:
+    """SC 4.1.3, the half a role attribute does not buy.
+
+    A live region inside display:none is not in the accessibility tree. Writing the secret
+    while the box is hidden and revealing it afterwards is a style change on an ancestor,
+    not a text change inside a rendered region, and is not reliably announced. Order is the
+    load-bearing part, so order is what this holds.
+    """
+    code = page_code()
+    reveal = code.index('$("secret-box").classList.remove("hidden")')
+    write = code.index('text($("secret-value"), body.secret)')
+    assert reveal < write, "the secret box must be rendered before the secret is written"
+
+
+def test_each_row_button_names_the_key_it_acts_on() -> None:
+    """SC 4.1.2 Name, Role, Value (A) -- every row's button reads "Revoke" on its own."""
+    assert 'setAttribute("aria-label", "Revoke key " + key.kid)' in page_code()
+
+
+def test_the_key_table_scrolls_inside_itself_not_the_page() -> None:
+    """SC 1.4.10 Reflow (AA).
+
+    A six-column table is exempt as content needing two-dimensional layout; the page is not.
+    `overflow-x` alone does not contain it -- a fieldset defaults to min-inline-size:
+    min-content and grows to the table's intrinsic width, so the scroll container is never
+    narrower than its content. Measured at 320px: page scrollWidth 690 before min-width:0,
+    320 after.
+    """
+    assert 'class="table-scroll"' in STATIC_MARKUP
+    assert re.search(r"\.table-scroll\s*\{[^}]*overflow-x:\s*auto", CONSOLE_PAGE_HTML), \
+        "the table wrapper must establish a horizontal scroll container"
+    assert re.search(r"\bfieldset\s*\{[^}]*min-width:\s*0", CONSOLE_PAGE_HTML), \
+        "the fieldset must be allowed to shrink, or the wrapper never scrolls"
+
+
+def test_the_scrollable_region_is_reachable_by_keyboard() -> None:
+    """SC 2.1.1 Keyboard (A).
+
+    Once every key is revoked no row renders a button, so the scroll container holds nothing
+    focusable and its off-screen columns have no keyboard path. A scrollable region needs to
+    be focusable in its own right, and a focusable region needs a name.
+    """
+    tag = _open_tag_by_class("table-scroll")
+    assert 'tabindex="0"' in tag, "the scroll container must be focusable"
+    assert 'role="region"' in tag and "aria-label=" in tag, \
+        "a focusable region needs a role and an accessible name"
+
+
+def _open_tag_by_class(class_name: str) -> str:
+    match = re.search(rf'<[a-z]+\b[^>]*\bclass="[^"]*\b{re.escape(class_name)}\b[^"]*"[^>]*>',
+                      STATIC_MARKUP)
+    assert match, f"no element with class={class_name}"
+    return match.group(0)
+
+
+def test_the_key_table_exposes_its_structure() -> None:
+    """SC 1.3.1 Info and Relationships (A) -- header cells and a caption."""
+    assert "<caption" in STATIC_MARKUP
+    headers = re.findall(r"<th\b[^>]*>", STATIC_MARKUP)
+    assert headers, "the key table has no header cells"
+    assert all('scope="col"' in h for h in headers), \
+        "every header cell must say what it heads"
+
+
+def test_revoking_a_key_is_confirmed_before_it_happens() -> None:
+    """SC 3.3.4 Error Prevention (AA).
+
+    Revoking deletes user-controllable data and is not reversible: the key is dead and every
+    consumer has to be re-keyed. Of reversible / checked / confirmed only the third is
+    available, so the page must ask before it acts. Asserted against comment-stripped code:
+    commenting the guard out leaves every substring in place.
+    """
+    body = _revoke_body()
+    assert "if (!window.confirm(" in body, "revoke must be guarded by a bare negated confirm"
+    assert body.index("if (!window.confirm(") < body.index("/revoke"), \
+        "the confirm must run before the request is issued"
+    declined = _branch_body(body, "if (!window.confirm(")
+    assert "return;" in declined, "declining the confirm must stop the request in that branch"
+
+
+def test_revoke_only_announces_success_the_server_granted() -> None:
+    """`fetch()` fulfills on 4xx and 5xx, so a bare `.then` reports failures as success.
+
+    The announcement goes into a live region and describes an irreversible action, so a
+    false one is read aloud and cannot be walked back.
+    """
+    body = _revoke_body()
+    assert "if (!response.ok)" in body, "revoke must check response.ok"
+    assert body.index("if (!response.ok)") < body.index('" revoked."'), \
+        "the ok check must precede the success announcement"
+    refused = _branch_body(body, "if (!response.ok)")
+    assert "Could not revoke key" in refused, "the refused branch must say the revoke failed"
+    assert "return;" in refused, "the refused branch must stop before the success announcement"
+
+
+def test_no_js_string_literal_is_broken_by_the_template_round_trip() -> None:
+    """The served page has to be valid JavaScript, which substring checks cannot see.
+
+    This module is a Python string holding JS, so a `\\n` written into a JS string literal
+    becomes a real newline when Python loads it -- and a real newline inside a JS string is
+    a SyntaxError that kills the whole script. Every other check in this file passed while
+    the page was dead. Node is not a dependency here, so the guard is a quote-balance check
+    over the whole script block rather than a parse: escaped quotes are discounted first so
+    a legitimate `\\"` does not trip it.
+    """
+    script = CONSOLE_PAGE_HTML.split("<script>", 1)[1].split("</script>", 1)[0]
+    for number, line in enumerate(script.splitlines(), start=1):
+        bare = line.replace('\\"', "").replace("\\'", "")
+        if bare.strip().startswith("//"):
+            continue
+        assert bare.count('"') % 2 == 0, f"unbalanced double quote on script line {number}: {line[:80]}"
+        assert bare.count("'") % 2 == 0, f"unbalanced single quote on script line {number}: {line[:80]}"
