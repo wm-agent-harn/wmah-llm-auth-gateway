@@ -115,6 +115,25 @@ def _revoke_body() -> str:
     return page_code().split("function revoke(kid)", 1)[1].split("\n  }", 1)[0]
 
 
+def _branch_body(code: str, header: str) -> str:
+    """The braces belonging to one `if`, so an assertion cannot be met from elsewhere.
+
+    Searching the whole function lets an unrelated occurrence satisfy the check: revoke now
+    has two `return;` statements and two references to the failure message, so `"return;" in
+    body` stayed true after the guard's own return was deleted. A branch check has to read
+    that branch.
+    """
+    start = code.index("{", code.index(header) + len(header)) + 1
+    depth, index = 1, start
+    while depth:
+        if code[index] == "{":
+            depth += 1
+        elif code[index] == "}":
+            depth -= 1
+        index += 1
+    return code[start:index - 1]
+
+
 def test_every_element_the_page_writes_into_can_be_announced() -> None:
     """SC 4.1.3 Status Messages (AA).
 
@@ -210,7 +229,8 @@ def test_revoking_a_key_is_confirmed_before_it_happens() -> None:
     assert "if (!window.confirm(" in body, "revoke must be guarded by a bare negated confirm"
     assert body.index("if (!window.confirm(") < body.index("/revoke"), \
         "the confirm must run before the request is issued"
-    assert "return;" in body, "declining the confirm must stop the request"
+    declined = _branch_body(body, "if (!window.confirm(")
+    assert "return;" in declined, "declining the confirm must stop the request in that branch"
 
 
 def test_revoke_only_announces_success_the_server_granted() -> None:
@@ -223,7 +243,9 @@ def test_revoke_only_announces_success_the_server_granted() -> None:
     assert "if (!response.ok)" in body, "revoke must check response.ok"
     assert body.index("if (!response.ok)") < body.index('" revoked."'), \
         "the ok check must precede the success announcement"
-    assert "Could not revoke key" in body, "a refused revoke must say so"
+    refused = _branch_body(body, "if (!response.ok)")
+    assert "Could not revoke key" in refused, "the refused branch must say the revoke failed"
+    assert "return;" in refused, "the refused branch must stop before the success announcement"
 
 
 def test_no_js_string_literal_is_broken_by_the_template_round_trip() -> None:
