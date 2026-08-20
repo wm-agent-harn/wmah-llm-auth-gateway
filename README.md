@@ -192,6 +192,7 @@ MVP에서 아래 네 가지는 **알고 받아들인 잔여 위험**입니다. �
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
 - MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
 - 위 목록의 `admin web UI/dashboard`는 **관리자용** 화면을 가리키며 여전히 비범위입니다 — `/admin/*`는 계속 `curl` + `LAG_ADMIN_TOKEN` 전용입니다. **개발자 셀프서비스 콘솔**(`/console`)은 별개이며 범위 안입니다: 개발자가 자기 계정으로 로그인해 **자기 키만** 발급·폐기하는 화면이고, 관리자 기능은 노출하지 않습니다.
+- 콘솔에는 **자기 비밀번호 변경 폼**도 있습니다(`POST /console/password`). 관리자가 발급한 임시 비밀번호를 받은 개발자가 `curl` 없이 화면에서 바로 바꿀 수 있습니다. 변경이 성공하면 `auth_epoch`가 재발급되어 **그 사용자의 모든 세션이 즉시 무효화**되므로(변경을 수행한 탭 포함), 화면은 로그인 폼으로 되돌아가 그 이유와 함께 새 비밀번호로 다시 로그인하도록 안내합니다. 비밀번호 정책(최소 12자·최대 1024자)은 `schemas.py`의 `CONSOLE_PASSWORD_MIN_LENGTH` / `CONSOLE_PASSWORD_MAX_LENGTH` 한 곳에서 나오며 폼도 같은 값을 렌더링하므로, 화면이 서버가 강제하지 않는 정책을 약속할 수 없습니다.
 - `/v1/responses` 요청 body는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
 - 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는 완료 보고와 별개로 유지합니다.
 
