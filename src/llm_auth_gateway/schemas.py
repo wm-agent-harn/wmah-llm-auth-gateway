@@ -140,11 +140,20 @@ class ConsoleLoginRequest(BaseModel):
     password: str = Field(min_length=1, max_length=1024)
 
 
+# The console page renders these same numbers into its form, so the screen cannot promise a
+# policy the server does not enforce. Named constants rather than literals for exactly that
+# reason: the page imports them instead of restating them.
+CONSOLE_PASSWORD_MIN_LENGTH = 12
+CONSOLE_PASSWORD_MAX_LENGTH = 1024
+
+
 class ConsolePasswordChangeRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    current_password: str = Field(min_length=1, max_length=1024)
-    new_password: str = Field(min_length=12, max_length=1024)
+    current_password: str = Field(min_length=1, max_length=CONSOLE_PASSWORD_MAX_LENGTH)
+    new_password: str = Field(
+        min_length=CONSOLE_PASSWORD_MIN_LENGTH, max_length=CONSOLE_PASSWORD_MAX_LENGTH
+    )
 
 
 class ConsoleSessionResponse(BaseModel):

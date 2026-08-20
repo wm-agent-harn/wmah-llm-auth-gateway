@@ -1,5 +1,10 @@
 from __future__ import annotations
 
+from llm_auth_gateway.schemas import (
+    CONSOLE_PASSWORD_MAX_LENGTH,
+    CONSOLE_PASSWORD_MIN_LENGTH,
+)
+
 
 # Served inline by routers/console.py. No build step, no npm, and no external origin: the
 # CSP below allows nothing off-host, so a compromised CDN cannot read the one-shot secret
@@ -9,7 +14,10 @@ from __future__ import annotations
 # textContent. There is no innerHTML anywhere in this file, and a security test asserts that
 # — with script-src 'unsafe-inline' required for an inline handler-free bundle, DOM injection
 # would otherwise be the one remaining hole.
-CONSOLE_PAGE_HTML = """<!doctype html>
+#
+# The password-policy numbers are placeholders substituted below rather than interpolated:
+# this body is mostly JavaScript, and an f-string would have to escape every brace in it.
+_CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -36,6 +44,11 @@ CONSOLE_PAGE_HTML = """<!doctype html>
 </head>
 <body>
 <h1>LLM Gateway Console</h1>
+
+<!-- Page-level live region. It sits outside both panels and is never hidden, so a message
+     written while the signed-in view is being torn down is still in the accessibility tree
+     when it arrives. -->
+<p class="note" id="page-status" role="status"></p>
 
 <fieldset id="login-panel">
   <legend>Sign in</legend>
@@ -73,12 +86,26 @@ CONSOLE_PAGE_HTML = """<!doctype html>
     </table>
     <p class="note" id="keys-empty">No keys yet.</p>
   </fieldset>
+
+  <fieldset>
+    <legend>Change password</legend>
+    <p class="note">Changing your password signs you out of every session, including this tab.</p>
+    <label for="current-password">Current password</label>
+    <input id="current-password" type="password" autocomplete="current-password">
+    <label for="new-password">New password (at least __PASSWORD_MIN_LENGTH__ characters)</label>
+    <input id="new-password" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__">
+    <label for="new-password-confirm">Confirm new password</label>
+    <input id="new-password-confirm" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__">
+    <p><button id="password-button" type="button">Change password</button></p>
+    <p class="note" id="password-error" role="alert"></p>
+  </fieldset>
 </div>
 
 <script>
 // The secret is held in a local variable and rendered once. It is deliberately never placed
 // in localStorage, sessionStorage or a cookie: this page is reachable from the public
-// internet and browser storage would outlive the tab.
+// internet and browser storage would outlive the tab. The same rule covers the password
+// fields below — they are read straight out of the input and cleared, never stored.
 (function () {
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
@@ -97,6 +124,29 @@ CONSOLE_PAGE_HTML = """<!doctype html>
     $("login-panel").classList.add("hidden");
     $("app").classList.remove("hidden");
     loadKeys();
+  }
+
+  // Tears the signed-in view down without reloading, because a reload would discard the very
+  // message that explains why the user is back at the sign-in form.
+  function returnToSignIn(message) {
+    $("app").classList.add("hidden");
+    $("login-panel").classList.remove("hidden");
+
+    var rows = $("key-rows");
+    while (rows.firstChild) { rows.removeChild(rows.firstChild); }
+    $("keys-empty").classList.remove("hidden");
+
+    $("secret-box").classList.add("hidden");
+    text($("secret-value"), "");
+    text($("issue-error"), "");
+    text($("login-error"), "");
+    text($("password-error"), "");
+
+    ["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {
+      $(id).value = "";
+    });
+
+    text($("page-status"), message);
   }
 
   function loadKeys() {
@@ -136,6 +186,7 @@ CONSOLE_PAGE_HTML = """<!doctype html>
 
   $("login-button").addEventListener("click", function () {
     text($("login-error"), "");
+    text($("page-status"), "");
     api("/console/login", {
       method: "POST",
       body: JSON.stringify({ username: $("username").value, password: $("password").value })
@@ -170,6 +221,60 @@ CONSOLE_PAGE_HTML = """<!doctype html>
     });
   });
 
+  $("password-button").addEventListener("click", function () {
+    text($("password-error"), "");
+    text($("page-status"), "");
+
+    var current = $("current-password").value;
+    var next = $("new-password").value;
+
+    // Both checks exist because the endpoint answers 422 for any shape problem: without them
+    // an empty current password would be reported as a new-password policy failure, and a
+    // mistyped new password would only surface after the session it needed is already gone.
+    if (!current) {
+      text($("password-error"), "Enter your current password.");
+      return;
+    }
+    if (next !== $("new-password-confirm").value) {
+      text($("password-error"), "The two new-password fields do not match.");
+      return;
+    }
+
+    api("/console/password", {
+      method: "POST",
+      body: JSON.stringify({ current_password: current, new_password: next })
+    }).then(function (response) {
+      if (response.status === 204) {
+        // set_password re-mints auth_epoch server-side, so this tab's cookie is already dead.
+        returnToSignIn("Password changed. Every session was signed out, including this one — sign in again with the new password.");
+        return;
+      }
+      if (response.status === 422) {
+        text($("password-error"), "New password must be between __PASSWORD_MIN_LENGTH__ and __PASSWORD_MAX_LENGTH__ characters.");
+        return;
+      }
+      if (response.status === 503) {
+        text($("password-error"), "The console is busy. Try again in a moment.");
+        return;
+      }
+      if (response.status === 401) {
+        // 401 is two different situations: a wrong current password, or a session that no
+        // longer resolves. Only the error code tells them apart, and they need opposite UI.
+        return response.json().then(function (body) {
+          var code = body && body.detail ? body.detail.error : null;
+          if (code === "invalid_credentials") {
+            text($("password-error"), "Current password is not correct.");
+            return;
+          }
+          returnToSignIn("Your session is no longer valid. Sign in again.");
+        }, function () {
+          text($("password-error"), "Could not change the password.");
+        });
+      }
+      text($("password-error"), "Could not change the password.");
+    });
+  });
+
   // A live session means the page can go straight to the key list.
   api("/console/session").then(function (response) {
     if (response.ok) { return response.json().then(showApp); }
@@ -179,3 +284,8 @@ CONSOLE_PAGE_HTML = """<!doctype html>
 </body>
 </html>
 """
+
+
+CONSOLE_PAGE_HTML = _CONSOLE_PAGE_TEMPLATE.replace(
+    "__PASSWORD_MIN_LENGTH__", str(CONSOLE_PASSWORD_MIN_LENGTH)
+).replace("__PASSWORD_MAX_LENGTH__", str(CONSOLE_PASSWORD_MAX_LENGTH))
