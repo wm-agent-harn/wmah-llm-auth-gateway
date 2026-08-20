@@ -7,26 +7,100 @@ gateway key lifecycle 기록, 그리고 `/admin/usage` 단일 운영 조회면�
 별도 shared component인 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 external bootstrap only로 담당하며,
 LAG 프로세스는 계속 env-only consumer로 유지합니다.
 
+## 실행 방법
+
+```bash
+uv sync
+uv run python main.py
+```
+
+`main.py`는 uvicorn으로 `llm_auth_gateway.app:create_app`을 factory로 기동합니다. 설정은
+환경 변수에서만 읽으므로(`.env` 미지원), 아래 **최소 필수 세트**가 없으면 기동 시점에 검증 오류로
+실패합니다. 값은 모두 placeholder입니다.
+
+```bash
+export LAG_PROVIDER_BASE_URL="https://{resource}.openai.azure.com/openai/v1"
+export LAG_PROVIDER_API_KEY="<provider-api-key>"
+export LAG_SECRET_PEPPER="<16자 이상 랜덤 문자열>"
+export LAG_ADMIN_TOKEN="<16자 이상 랜덤 문자열>"
+export LAG_UPSTREAM_TIMEOUT_SECONDS=30
+export LAG_REDIS_URL="redis://:<password>@127.0.0.1:6379/0"   # 또는 LAG_REDIS_CANDIDATES
+uv run python main.py
+```
+
+운영 배포에서는 이 값들을 셸 export가 아니라 `wm-secret-run -- <gateway command>` external
+bootstrap으로 주입합니다(아래 *Shared runtime-vault boundary*). 나머지 선택 변수와 기본값은
+다음 표에 있습니다.
+
 ## 실행 환경 변수
 
-| 변수 | 목적 |
-|---|---|
-| `LAG_PROVIDER_BASE_URL` | OpenAI 호환 Provider base URL |
-| `LAG_PROVIDER_API_KEY` | Provider 원본 secret. 클라이언트 예시에 넣지 않습니다. |
-| `LAG_REDIS_URL` | 내부 Redis URL(단일 노드/개발용; `LAG_REDIS_CANDIDATES` 미주입 시 fallback) |
-| `LAG_REDIS_CANDIDATES` | HA용 Redis 후보 URL 목록(공백 구분). 앱이 ROLE로 master를 판별해 접속하고 failover 시 재판별합니다. 설정 시 `LAG_REDIS_URL`보다 우선 |
-| `LAG_SECRET_PEPPER` | gateway secret verifier용 HMAC pepper |
-| `LAG_ADMIN_TOKEN` | bootstrap admin bearer token |
-| `LAG_UPSTREAM_TIMEOUT_SECONDS` | upstream 요청 timeout 초 |
+`src/llm_auth_gateway/config.py`의 `Settings` 13종 전수입니다. 기본값이 `—`인 항목은
+pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실패합니다.
+
+| 변수 | 필수 | 기본값 | 목적 |
+|---|---|---|---|
+| `LAG_PROVIDER_BASE_URL` | 필수 | — | OpenAI 호환 Provider base URL. **LAG가 여기에 `/v1/...` 라우트를 직접 덧붙입니다**(아래 절) |
+| `LAG_PROVIDER_API_KEY` | 필수 | — | Provider 원본 secret. 클라이언트 예시에 넣지 않습니다. Azure OpenAI upstream이면 **Azure API key**입니다(아래 절) |
+| `LAG_REDIS_URL` | 조건부 | (빈 값) | 내부 Redis URL(단일 노드/개발용; `LAG_REDIS_CANDIDATES` 미주입 시 fallback) |
+| `LAG_REDIS_CANDIDATES` | 조건부 | (빈 값) | HA용 Redis 후보 URL 목록(공백 구분). 앱이 ROLE로 master를 판별해 접속하고 failover 시 재판별합니다. 설정 시 `LAG_REDIS_URL`보다 우선 |
+| `LAG_SECRET_PEPPER` | 필수 | — | gateway secret verifier용 HMAC pepper. 16자 이상 |
+| `LAG_ADMIN_TOKEN` | 필수 | — | bootstrap admin bearer token. 16자 이상 |
+| `LAG_UPSTREAM_TIMEOUT_SECONDS` | 필수 | — | upstream 요청 timeout 초. **기본값이 없습니다** — 미설정 시 기동 실패입니다 |
+| `LAG_REDIS_KEY_PREFIX` | 선택 | `lag` | 이 배포가 쓰는 모든 Redis 키의 namespace prefix. 공백과 `:`를 포함할 수 없습니다 |
+| `LAG_CONSOLE_HASH_SLOTS` | 선택 | `4` | 동시에 실행 가능한 scrypt 해시 수 상한. 초과 요청은 대기 없이 `503 console_busy`입니다 — 동시성 한계는 아래 *의도적 트레이드오프* 표를 보세요 |
+| `LAG_CONSOLE_SESSION_TTL_SECONDS` | 선택 | `28800`(8시간) | 개발자 콘솔 세션 TTL |
+| `LAG_CONSOLE_LOCKOUT_THRESHOLD` | 선택 | `5` | 1차 락아웃 카운터(`username` + IP 해시) 임계 실패 횟수. 로그인 성공 시 초기화됩니다 |
+| `LAG_CONSOLE_LOCKOUT_GLOBAL_THRESHOLD` | 선택 | `50` | 2차 락아웃 카운터(`username` 단위) 임계 실패 횟수. 분산 시도에 예산을 새로 주지 않기 위해 **성공해도 초기화하지 않습니다** |
+| `LAG_CONSOLE_LOCKOUT_WINDOW_SECONDS` | 선택 | `900`(15분) | 락아웃 window 길이. 첫 실패 시점에 고정되며(`EXPIRE ... NX`) 슬라이딩하지 않습니다 |
+
+Redis 대상은 **`LAG_REDIS_CANDIDATES`와 `LAG_REDIS_URL` 중 최소 하나**가 필요합니다. 둘 다
+비어 있으면 설정 검증이 실패합니다.
 
 설정은 환경 변수에서만 로드합니다. `.env`, `*.key`, `id_rsa`, `credentials.json` 파일은
 사용하지 않습니다.
 
-`LAG_PROVIDER_BASE_URL`은 OpenAI 호환 v1 surface의 base를 가리키면 됩니다. 예를 들어
-Azure OpenAI의 v1 surface를 upstream으로 쓰려면 placeholder 리소스명 기준으로
-`LAG_PROVIDER_BASE_URL=https://{resource}.openai.azure.com/openai` 형태로 설정합니다.
+### `LAG_PROVIDER_BASE_URL` — LAG가 라우트를 덧붙이는 base
+
+이 값은 **LAG가 `/v1/chat/completions`·`/v1/responses` 라우트를 직접 덧붙이는 base**입니다.
+Azure OpenAI의 v1 surface를 upstream으로 쓰는 실배포는 placeholder 리소스명 기준으로
+`LAG_PROVIDER_BASE_URL=https://{resource}.openai.azure.com/openai/v1` 형태를 씁니다.
+
+`provider.py`의 `provider_url()`이 `/v1` 인지형 결합을 하므로(base가 이미 `/v1`로 끝나면 라우트의
+`/v1` 접두를 떼고 붙입니다) 아래 네 형태가 모두 같은 최종 URL로 수렴합니다.
+
+| `LAG_PROVIDER_BASE_URL` | 최종 요청 URL(`/v1/chat/completions` 기준) |
+|---|---|
+| `https://{resource}.openai.azure.com/openai` | `https://{resource}.openai.azure.com/openai/v1/chat/completions` |
+| `https://{resource}.openai.azure.com/openai/v1` | 〃 |
+| `https://{resource}.openai.azure.com/openai/v1/` | 〃 |
+| `https://api.openai.com/v1` | `https://api.openai.com/v1/chat/completions` |
+
+> **이 값은 OpenAI SDK의 `base_url`과 같은 의미가 아닙니다.** Microsoft 공식 문서는 SDK용
+> `base_url`을 `.../openai/v1`로 지정합니다 — "Pass the Azure OpenAI endpoint to `base_url` and
+> append `/openai/v1` to the endpoint address"([API version lifecycle](https://learn.microsoft.com/azure/foundry/openai/api-version-lifecycle#code-changes)).
+> LAG는 라우트를 스스로 조립하므로 `.../openai`도 받아들이지만, 같은 `.../openai`를 OpenAI SDK의
+> `base_url`에 넣으면 `.../openai/chat/completions`가 되어 404입니다. 혼동을 없애려면 실배포와
+> 같은 `.../openai/v1`을 쓰세요.
+
 같은 base가 `/v1/chat/completions`와 `/v1/responses`를 모두 서빙하며, deployment 선택은
-요청 body의 `model` 필드(값 = Azure deployment 이름)로 이루어집니다.
+요청 body의 `model` 필드로 이루어집니다. 이때 `model` 값은 모델 이름이 아니라
+**Azure deployment 이름**입니다. 이 저장소와 `wmah-infra` 런북은 placeholder 관례를 따르므로
+실제 deployment 이름·리소스명을 문서에 적지 않습니다. 값은 다음 경로로 확인하세요.
+
+- **`/admin/usage`의 과거 `proxy_usage` 이벤트 `model` 필드** — 성공한 호출이 한 번이라도 있으면
+  그 값이 현재 쓰이는 deployment 이름입니다(`GET /admin/usage?event_kind=proxy_usage`).
+- Azure Portal / Microsoft Foundry 포털에서 해당 리소스의 **Deployments** 목록.
+- 배포 호스트의 gateway systemd 유닛/config에 주입된 값(운영자 접근 권한 필요).
+
+`LAG_PROVIDER_API_KEY`는 Azure OpenAI upstream에서 **Azure API key**이며 Microsoft Entra ID
+토큰이 아닙니다. LAG는 이 값을 `Authorization: Bearer <key>`로 보냅니다(`provider.py`의
+`build_provider_headers`) — Azure v1 surface는 OpenAI SDK와 동일하게 API key를 Bearer로 받습니다.
+
+**알려진 제약 — preview 전용 오퍼레이션은 도달 불가**: v1 GA 라우트는 `api-version` 없이
+동작하지만, Azure의 preview 전용 오퍼레이션은 `?api-version=preview` 쿼리 파라미터를 요구합니다.
+LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`provider_url()`은 path만 조립합니다)
+그 계열은 **원리적으로 도달할 수 없습니다**. 현재 MVP 범위(`/v1/chat/completions`, `/v1/responses`)에는
+영향이 없습니다.
 
 자세한 secret 경계, 로컬 E2E 주입 절차, 운영 secret store 기준은
 [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md)에
@@ -66,13 +140,14 @@ Azure OpenAI의 v1 surface를 upstream으로 쓰려면 placeholder 리소스명 
 
 ### 개발자 콘솔의 의도적 트레이드오프
 
-MVP에서 아래 세 가지는 **알고 받아들인 잔여 위험**입니다. 누락이 아니므로, 고치려면 먼저 이 절을 갱신하세요.
+MVP에서 아래 네 가지는 **알고 받아들인 잔여 위험**입니다. 누락이 아니므로, 고치려면 먼저 이 절을 갱신하세요.
 
 | 항목 | 결정 | 근거 |
 |---|---|---|
 | **CSRF 토큰 없음** | `SameSite=Strict` 쿠키 + 상태변경은 POST + `Content-Type: application/json` 강제로 갈음 | JSON 강제는 단순 폼 전송으로는 만족시킬 수 없고, 교차 사이트 요청은 preflight를 유발하는데 이 앱에는 CORS 미들웨어가 없어 응답하지 않습니다. 후속 하드닝 대상 |
-| **로그인 가용성 저하 가능** | scrypt 동시 실행을 `console_hash_slots`(기본 4)로 제한, 소진 시 `503 console_busy` | 대안은 anyio 기본 40스레드가 동시에 해싱하는 것(≈1.25 GiB + CPU 포화)인데, 그러면 게이트웨이의 **본업인 프록시**가 무너집니다. 공유 VM에 상위 rate limiter가 없어 앱 계층에서 홍수 상황의 로그인 가용성은 방어 대상이 아닙니다 |
+| **로그인 가용성 저하 가능** | scrypt 동시 실행을 `console_hash_slots`(환경 변수 **`LAG_CONSOLE_HASH_SLOTS`**, 기본 4)로 제한, 소진 시 `503 console_busy`. 대기열이 없어 초과분은 **즉시 거절**됩니다 — 실측 동시 로그인 4건은 전부 200, **5건부터 1건이 503**, 8건이면 4건, 20건이면 16건이 503입니다. 팀이 커져 동시 로그인이 4를 넘으면 `LAG_CONSOLE_HASH_SLOTS`를 올리세요 — 메모리·CPU 비용은 슬롯 수에 비례하므로 근거 칸의 계산을 함께 보세요 | 대안은 anyio 기본 40스레드가 동시에 해싱하는 것(≈1.25 GiB + CPU 포화)인데, 그러면 게이트웨이의 **본업인 프록시**가 무너집니다. 공유 VM에 상위 rate limiter가 없어 앱 계층에서 홍수 상황의 로그인 가용성은 방어 대상이 아닙니다 |
 | **per-IP 락아웃 미성립** | 카운터 키 모양은 유지하되 그 성질을 **주장하지 않음** | 이 배포는 ssh 터널로 외부에 노출되고 sshd가 uvicorn으로 자기 쪽에서 접속하므로 `request.client.host`가 모든 클라이언트에 대해 동일합니다. 결과적으로 1차 카운터는 per-username으로 동작하며, 추측 가능한 username은 window 동안 잠길 수 있습니다. 신뢰할 수 있는 forwarded 헤더를 세우는 프록시를 앞에 두면 해소됩니다 |
+| **임시 비밀번호 수명주기 없음** | 관리자가 발급/리셋한 임시 비밀번호(`lag_tp_*`)에 **TTL도 최초 로그인 강제 변경도 두지 않기로 결정**. 계정 레코드의 `password_changed_at`은 기록일 뿐 만료 게이트가 아닙니다 | OWASP ASVS 5.0 §6.4.1(L1)은 시스템이 생성한 최초 비밀번호가 "must not be permitted to become the long term password"라고 요구하므로, 이 칸은 **표준 미충족을 알고 수용**한다는 기록입니다([ASVS 5.0 V6](https://github.com/OWASP/ASVS/blob/master/5.0/en/0x15-V6-Authentication.md)). 값 자체의 엔트로피는 쟁점이 아닙니다 — `token_urlsafe(24)` 기반 39자입니다. 발급 경로가 admin bearer 단독(`POST /admin/console/users`, `POST /admin/console/users/{username}/reset`)이라, MVP에서는 만료 강제 대신 **관리자 리셋**으로 대응합니다 |
 
 `X-Forwarded-For`는 **의도적으로 신뢰하지 않습니다**. uvicorn이 리버스 프록시 없이 TLS를 직접 종단하므로 그 헤더는 공격자가 자유롭게 설정할 수 있고, 신뢰하면 카운터 버킷을 무한히 새로 만들 수 있어 락아웃이 무력화됩니다.
 - Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
