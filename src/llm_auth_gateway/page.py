@@ -166,6 +166,16 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // Tears the signed-in view down without reloading, because a reload would discard the very
   // message that explains why the user is back at the sign-in form.
   function returnToSignIn(message) {
+    // Four paths reach here now, and nothing disables a button while its request is in
+    // flight or cancels one after the view is gone: an outstanding Issue and a confirmed
+    // Revoke both refuse with the same 401. Tearing down twice would blank the sign-in
+    // fields a person has already started typing into and pull focus back out of them, so
+    // the second arrival only updates the sentence.
+    if (!$("login-panel").classList.contains("hidden")) {
+      text($("page-status"), message);
+      return;
+    }
+
     $("app").classList.add("hidden");
     $("login-panel").classList.remove("hidden");
 
@@ -222,8 +232,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       // nothing on screen to say why the next click would be refused.
       //
       // Every other refusal is still silent: this list has no generic failure message the
-      // way issue and revoke do, so a 5xx still leaves the previous snapshot standing. That
-      // is a separate gap, recorded rather than widened into this change.
+      // way issue and revoke do, so a Redis failover answering 503 still leaves the previous
+      // snapshot standing under live Revoke buttons. That is a separate gap and it is left
+      // open here on purpose -- closing it means deciding whether a failed refresh may
+      // overwrite the "Key ... revoked." that a successful revoke has just announced.
       return errorCode(response).then(function (code) {
         handledSessionEnd(response, code);
         return null;
@@ -277,6 +289,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // "revoked" for a request the server refused would be a lie about an irreversible
         // action, read aloud through a live region -- and a session that expired or a Redis
         // failover both land here.
+        // Nothing is written until the code has been read, which makes this arm wait on the
+        // body where it used to answer from the status alone. That is the deliberate side of
+        // the trade: #page-status is a live region, so writing "Could not revoke key ..."
+        // first and correcting it a moment later announces a wrong cause for an irreversible
+        // action and then takes it back. A body that never settles delays the message; a body
+        // that fails to parse still produces it, because errorCode resolves to null.
         if (!response.ok) {
           errorCode(response).then(function (code) {
             if (!handledSessionEnd(response, code)) {
