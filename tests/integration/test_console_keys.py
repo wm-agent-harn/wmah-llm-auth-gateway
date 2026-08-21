@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import pytest
+
+from llm_auth_gateway.console_sessions import SESSION_COOKIE_NAME
+
 from tests.conftest import admin_headers
 from tests.integration.test_console_session import create_account, login
 
@@ -197,3 +201,57 @@ def test_key_routes_require_a_session(app_client) -> None:
     assert client.get("/console/keys").status_code == 401
     assert issue(client, project="p").status_code == 401
     assert client.post("/console/keys/anything/revoke").status_code == 401
+
+
+@pytest.mark.parametrize("route", ["list", "issue", "revoke"])
+def test_a_retired_session_refuses_its_key_route_with_the_same_code(app_client, route) -> None:
+    """The refusal the console page has to recognise, from the route that actually sends it.
+
+    Not the same thing as having no cookie. A tab left open after the password changed still
+    holds a cookie and a session record Redis will happily return; what retires it is the
+    epoch check at `console.py:151`, and that is the path a person meets. The empty-cookie
+    case is `test_key_routes_require_a_session` above, which stops at the status.
+
+    One parametrised case per route rather than one test looping over three, because the
+    epoch branch *deletes the session on its way out*. Sharing a session across a loop lets
+    the first call consume it and leaves the other two answering a cookie that points at
+    nothing -- the missing-record branch, which the empty-cookie test already covers. Both
+    branches raise the same code, so nothing about the result would have shown it. Each case
+    mints its own untouched session, and a mutation that drops the epoch comparison now fails
+    all three rather than only the one that got there first.
+
+    The status is not the contract here. `page.py` branches on the code, because 401 also
+    means "wrong current password" on the password form -- so a retired session answering
+    anything but `unauthenticated` would leave the page's branch unreachable, with no test on
+    either side of the boundary failing.
+    """
+    client, _upstream, _settings = app_client
+    original = create_account(client)
+
+    assert login(client, "alice", original).status_code == 200
+    other_tab = client.cookies.get(SESSION_COOKIE_NAME, path="/console")
+    # Without this the test still passes while testing nothing: httpx serialises a None value
+    # as a bare `Cookie: <name>` header, Starlette yields no session id, and the missing-cookie
+    # branch answers with the very same code this asserts on.
+    assert other_tab, "no session cookie to retire; this case would fall back to having none"
+
+    # A second sign-in gives the password change a session of its own to spend: the endpoint
+    # deletes the one it was called with, and the session under test has to survive to meet
+    # the epoch check.
+    assert login(client, "alice", original).status_code == 200
+    changed = client.post(
+        "/console/password",
+        json={"current_password": original, "new_password": "a-much-longer-password"},
+    )
+    assert changed.status_code == 204, changed.text
+    assert client.cookies.get(SESSION_COOKIE_NAME, path="/console") is None
+
+    client.cookies.set(SESSION_COOKIE_NAME, other_tab, path="/console")
+    response = {
+        "list": lambda: client.get("/console/keys"),
+        "issue": lambda: issue(client, project="p"),
+        "revoke": lambda: client.post("/console/keys/anything/revoke"),
+    }[route]()
+
+    assert response.status_code == 401, response.text
+    assert response.json()["detail"] == {"error": "unauthenticated"}, response.text

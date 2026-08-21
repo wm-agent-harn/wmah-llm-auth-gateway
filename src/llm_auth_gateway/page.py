@@ -125,6 +125,19 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
 
+  // One sentence for one situation. Four different paths can discover that the session has
+  // stopped resolving, and a person who meets it twice in two places should not have to work
+  // out whether they were told the same thing.
+  var SESSION_ENDED_MESSAGE = "Your session is no longer valid. Sign in again.";
+
+  // Which sign-in a request belongs to. A response can outlive the session it was made
+  // under: two requests are outstanding when the session dies, the first refusal signs the
+  // person out, they sign in again from the form already on screen (#username is left
+  // filled on purpose), and the slower refusal then arrives carrying a 401 for a session
+  // that no longer exists. Acting on it would tear down a view whose cookie is perfectly
+  // good and announce that it is not -- a claim a reload would silently contradict.
+  var signedInGeneration = 0;
+
   function api(path, options) {
     options = options || {};
     options.credentials = "same-origin";
@@ -134,16 +147,43 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   function text(node, value) { node.textContent = value === null || value === undefined ? "" : String(value); }
 
+  // #page-status is the one line every path explains itself in, and a sign-out can land on
+  // top of a sentence that is the only record of something that cannot be undone: revoke
+  // announces "Key ... revoked." and then refreshes the list, which is exactly where a
+  // session that ended is discovered. Overwriting would leave the person told their session
+  // is over and never told whether the revoke they confirmed took effect. Every action
+  // clears this line before it starts, so what is standing here belongs to the action that
+  // is still finishing.
+  function announce(message) {
+    var standing = $("page-status").textContent;
+    // Adding is only right for a *different* sentence. Concurrent refusals carry the same
+    // one, and repeating it makes role="status" read "Your session is no longer valid. Sign
+    // in again. Your session is no longer valid. Sign in again." to someone already typing
+    // their password -- which is exactly what one shared sentence exists to prevent. Every
+    // message here ends in a full stop, so a shorter one cannot match inside a longer one.
+    if (standing.indexOf(message) !== -1) { return; }
+    text($("page-status"), standing ? standing + " " + message : message);
+  }
+
+  // Where a refusal's code lives in the envelope, in one place. A caller that has already
+  // read the body reads the code through this rather than through errorCode below: a
+  // response body can be read only once, so a second pass over the same response would
+  // reject and make an entirely readable refusal look unparseable.
+  function detailCode(body) {
+    return body && body.detail ? body.detail.error : null;
+  }
+
   // The status code alone is ambiguous on this API; the code in the body is what says which
   // refusal happened. An unparseable body resolves to null so the caller falls back to a
   // generic message rather than asserting a reason it does not have.
   function errorCode(response) {
     return response.json().then(function (body) {
-      return body && body.detail ? body.detail.error : null;
+      return detailCode(body);
     }, function () { return null; });
   }
 
   function showApp(session) {
+    signedInGeneration += 1;
     text($("who"), session.username + " (" + session.team + ")");
     $("login-panel").classList.add("hidden");
     $("app").classList.remove("hidden");
@@ -153,6 +193,16 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // Tears the signed-in view down without reloading, because a reload would discard the very
   // message that explains why the user is back at the sign-in form.
   function returnToSignIn(message) {
+    // Four paths reach here now, and nothing disables a button while its request is in
+    // flight or cancels one after the view is gone: an outstanding Issue and a confirmed
+    // Revoke both refuse with the same 401. Tearing down twice would blank the sign-in
+    // fields a person has already started typing into and pull focus back out of them, so
+    // the second arrival only adds its sentence to the one already standing.
+    if (!$("login-panel").classList.contains("hidden")) {
+      announce(message);
+      return;
+    }
+
     $("app").classList.add("hidden");
     $("login-panel").classList.remove("hidden");
 
@@ -170,15 +220,63 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       $(id).value = "";
     });
 
-    text($("page-status"), message);
+    announce(message);
+    // Whatever had focus is inside the view this just tore down -- the Revoke button that
+    // raised the refusal, the Issue button, the password submit. Left alone, focus collapses
+    // to <body>: a keyboard user restarts from the top of the document, and a screen reader
+    // loses its position, both without being told why. #page-status sits outside #app and
+    // carries tabindex="-1" for exactly this, and the revoke success path below already does
+    // the same thing for the same reason.
+    $("page-status").focus();
+  }
+
+  // Whether this refusal was the session ending rather than the action failing — and when it
+  // was, the sign-in form is already back up by the time this returns.
+  //
+  // Every signed-in route answers 401 {"error": "unauthenticated"} once the session stops
+  // resolving, and that is not a rare corner: changing the password re-mints auth_epoch and
+  // signs out every session, including the ones in other tabs. Reporting it as "Could not
+  // revoke key ..." names a cause the person cannot act on and leaves them on a screen whose
+  // every later request is refused the same way.
+  //
+  // The code is read even though the key routes have only ever had this one 401, because a
+  // status that already means two things elsewhere on this API is not something to explain
+  // from the status alone. The caller passes it rather than the response so a handler that
+  // has already parsed its body does not have to read the stream twice.
+  function handledSessionEnd(response, code, generation) {
+    // Nothing an older sign-in's request comes back with is worth telling the person who is
+    // signed in now, so this reports it as handled and the caller stays quiet too. Only
+    // refusals come through here; a *successful* stale response is the other half of the
+    // same problem and is not solved by this.
+    if (generation !== signedInGeneration) { return true; }
+    if (response.status === 401 && code === "unauthenticated") {
+      returnToSignIn(SESSION_ENDED_MESSAGE);
+      return true;
+    }
+    return false;
   }
 
   function loadKeys() {
+    var generation = signedInGeneration;
     api("/console/keys").then(function (response) {
-      if (!response.ok) { return; }
-      return response.json();
+      if (response.ok) { return response.json(); }
+      // A session that ended is the one refusal this arm answers. It used to end the chain
+      // here in silence, leaving a table of rows the server would no longer serve and
+      // nothing on screen to say why the next click would be refused.
+      //
+      // Every other refusal is still silent: this list has no generic failure message the
+      // way issue and revoke do, so a Redis failover answering 503 still leaves the previous
+      // snapshot standing under live Revoke buttons. That is a separate gap and it is left
+      // open here on purpose -- closing it means deciding whether a failed refresh may
+      // overwrite the "Key ... revoked." that a successful revoke has just announced.
+      return errorCode(response).then(function (code) {
+        handledSessionEnd(response, code, generation);
+        return null;
+      });
     }).then(function (body) {
       if (!body) { return; }
+      // Someone else may be signed in by the time this answers, and these rows are theirs.
+      if (generation !== signedInGeneration) { return; }
       var rows = $("key-rows");
       while (rows.firstChild) { rows.removeChild(rows.firstChild); }
       var empty = body.keys.length === 0;
@@ -220,18 +318,32 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       return;
     }
     text($("page-status"), "");
+    var generation = signedInGeneration;
     api("/console/keys/" + encodeURIComponent(kid) + "/revoke", { method: "POST" })
       .then(function (response) {
         // fetch() fulfills on 4xx and 5xx, so the announcement has to be earned. Saying
         // "revoked" for a request the server refused would be a lie about an irreversible
         // action, read aloud through a live region -- and a session that expired or a Redis
         // failover both land here.
-        if (!response.ok) { text($("page-status"), "Could not revoke key " + kid + "."); return; }
-        text($("page-status"), "Key " + kid + " revoked.");
+        // Nothing is written until the code has been read, which makes this arm wait on the
+        // body where it used to answer from the status alone. That is the deliberate side of
+        // the trade: #page-status is a live region, so writing "Could not revoke key ..."
+        // first and correcting it a moment later announces a wrong cause for an irreversible
+        // action and then takes it back. A body that never settles delays the message; a body
+        // that fails to parse still produces it, because errorCode resolves to null.
+        if (!response.ok) {
+          errorCode(response).then(function (code) {
+            if (!handledSessionEnd(response, code, generation)) {
+              announce("Could not revoke key " + kid + ".");
+            }
+          });
+          return;
+        }
+        announce("Key " + kid + " revoked.");
         loadKeys();
         // The button that had focus is about to be removed by the re-render above.
         $("page-status").focus();
-      }, function () { text($("page-status"), "Could not revoke key " + kid + "."); });
+      }, function () { announce("Could not revoke key " + kid + "."); });
   }
 
   $("login-button").addEventListener("click", function () {
@@ -255,6 +367,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     text($("issue-error"), "");
     text($("page-status"), "");
     $("secret-box").classList.add("hidden");
+    var generation = signedInGeneration;
     api("/console/keys", {
       method: "POST",
       body: JSON.stringify({ project: $("project").value || null, label: $("label").value || null })
@@ -281,6 +394,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           loadKeys();
           return;
         }
+        // The body is in hand here, so the code comes from it rather than from a second read
+        // of a stream that only answers once.
+        if (handledSessionEnd(response, detailCode(body), generation)) { return; }
         if (!response.ok) { text($("issue-error"), "Could not issue a key."); return; }
         // Order matters: the box has to be rendered before the text lands in it. Writing
         // into a display:none live region and revealing it afterwards is a style change on
@@ -316,10 +432,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       return;
     }
 
+    var generation = signedInGeneration;
     api("/console/password", {
       method: "POST",
       body: JSON.stringify({ current_password: current, new_password: next })
     }).then(function (response) {
+      // This form tears the view down on two of its arms, so it needs the same placing as
+      // the key paths: another path can sign the person out while this request is still out,
+      // and by the time it answers they may have signed back in. Every arm is covered rather
+      // than only the refusals, because a 204 for a password that has since been replaced
+      // would tear down a valid view and tell them to use a password they did not set.
+      if (generation !== signedInGeneration) { return; }
       if (response.status === 204) {
         // set_password re-mints auth_epoch server-side, so this tab's cookie is already dead.
         returnToSignIn("Password changed. Every session was signed out, including this one — sign in again with the new password.");
@@ -354,7 +477,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
             return;
           }
           if (code === "unauthenticated") {
-            returnToSignIn("Your session is no longer valid. Sign in again.");
+            returnToSignIn(SESSION_ENDED_MESSAGE);
             return;
           }
           text($("password-error"), "Could not change the password.");
