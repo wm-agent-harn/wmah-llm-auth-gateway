@@ -100,6 +100,32 @@ def test_the_shared_check_reads_both_halves_of_the_refusal() -> None:
     )
 
 
+def test_the_teardown_moves_focus_out_of_the_view_it_removes() -> None:
+    """SC 2.4.3 Focus Order (A). Whatever had focus is inside what this tears down.
+
+    Three of the four paths that reach `returnToSignIn` arrive from a control the person just
+    activated -- Revoke, Issue, the password submit -- and it hides `#app` and empties the key
+    rows out from under it. Focus then collapses to `<body>`: a keyboard user restarts from
+    the top of the document and a screen reader loses its position, neither of them told why.
+
+    `#page-status` is the destination because it sits outside `#app` (so hiding the view does
+    not take it away), carries `tabindex="-1"`, and is where the sentence explaining the
+    sign-out has just been written. The revoke success path already does the same thing after
+    its own re-render, for the same reason.
+    """
+    teardown = page_code().split("function returnToSignIn(message) {", 1)
+    assert len(teardown) == 2, "the sign-in teardown is gone"
+    body = teardown[1].split("\n  }", 1)[0]
+
+    assert '$("page-status").focus();' in body, (
+        "the teardown removes the focused element without moving focus anywhere"
+    )
+    assert body.index('text($("page-status"), message)') < body.index('$("page-status").focus()'), (
+        "focus lands on the status region before the sentence does, so what gets focused is "
+        "an empty element"
+    )
+
+
 def test_a_refused_key_list_is_inspected_rather_than_dropped() -> None:
     """The list had no failure path at all: `if (!response.ok) { return; }`.
 

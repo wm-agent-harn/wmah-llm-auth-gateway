@@ -184,6 +184,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     });
 
     text($("page-status"), message);
+    // Whatever had focus is inside the view this just tore down -- the Revoke button that
+    // raised the refusal, the Issue button, the password submit. Left alone, focus collapses
+    // to <body>: a keyboard user restarts from the top of the document, and a screen reader
+    // loses its position, both without being told why. #page-status sits outside #app and
+    // carries tabindex="-1" for exactly this, and the revoke success path below already does
+    // the same thing for the same reason.
+    $("page-status").focus();
   }
 
   // Whether this refusal was the session ending rather than the action failing — and when it
@@ -210,9 +217,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   function loadKeys() {
     api("/console/keys").then(function (response) {
       if (response.ok) { return response.json(); }
-      // A refusal used to end the chain right here, in silence: no message, and a table
-      // still showing rows the server would no longer serve. Nothing on screen said the
-      // session was over, so the next click was refused for a reason that stayed invisible.
+      // A session that ended is the one refusal this arm answers. It used to end the chain
+      // here in silence, leaving a table of rows the server would no longer serve and
+      // nothing on screen to say why the next click would be refused.
+      //
+      // Every other refusal is still silent: this list has no generic failure message the
+      // way issue and revoke do, so a 5xx still leaves the previous snapshot standing. That
+      // is a separate gap, recorded rather than widened into this change.
       return errorCode(response).then(function (code) {
         handledSessionEnd(response, code);
         return null;
