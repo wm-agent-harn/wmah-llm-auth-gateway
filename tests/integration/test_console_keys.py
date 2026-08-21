@@ -113,11 +113,54 @@ def test_duplicate_active_scope_surfaces_a_usable_conflict(app_client) -> None:
 
     assert duplicate.status_code == 409, duplicate.text
     assert duplicate.json()["detail"]["error"] == "active_secret_exists"
+    # Usable means the refusal names the key to revoke. The code alone says only that
+    # something of theirs is in the way, which a person holding several keys cannot act on.
+    held = client.get("/console/keys").json()["keys"][0]["kid"]
+    assert duplicate.json()["detail"]["kid"] == held
+    # The refused slot travels with the refusal. The browser cannot re-derive it: the field
+    # it was submitted from stays editable while the request is in flight.
+    assert duplicate.json()["detail"]["project"] == "same-project"
 
     # ...and revoking frees the scope, which is what the message tells the user to do.
     kid = client.get("/console/keys").json()["keys"][0]["kid"]
     assert client.post(f"/console/keys/{kid}/revoke").status_code == 200
     assert issue(client, project="same-project").status_code == 201
+
+
+def test_a_conflict_with_no_project_says_so_rather_than_naming_one(app_client) -> None:
+    # The empty project is a scope slot of its own (canonical_project_key), so this refusal is
+    # reached by people who never named a project -- and the screen picks its wording from
+    # what the server reports, not from a field it would be guessing at.
+    client, _upstream, _settings = app_client
+    sign_in(client)
+    assert issue(client).status_code == 201
+
+    duplicate = issue(client)
+
+    assert duplicate.status_code == 409, duplicate.text
+    assert duplicate.json()["detail"]["project"] == ""
+
+
+def test_a_conflict_can_only_ever_be_with_your_own_key(app_client) -> None:
+    """Naming the conflicting kid is safe because the scope is per owner, not per project.
+
+    If two people could contend for one project slot, the refusal would hand one of them a
+    kid belonging to the other -- the same oracle that revoke is careful not to be.
+    """
+    client, _upstream, _settings = app_client
+
+    sign_in(client, "alice", "wm-team")
+    alice_kid = issue(client, project="shared-name").json()["kid"]
+    client.post("/console/logout")
+
+    sign_in(client, "bob", "wm-team")
+    bobs_turn = issue(client, project="shared-name")
+
+    assert bobs_turn.status_code == 201, bobs_turn.text
+    assert bobs_turn.json()["kid"] != alice_kid
+
+    # And bob's own second attempt is refused with bob's kid, never alice's.
+    assert issue(client, project="shared-name").json()["detail"]["kid"] == bobs_turn.json()["kid"]
 
 
 def test_console_key_events_are_attributed_to_a_real_person(app_client) -> None:

@@ -297,8 +297,20 @@ async def issue_my_key(
             ttl_seconds=DEFAULT_SECRET_TTL_SECONDS,
         )
     except DuplicateActiveSecretError as exc:
+        # The record holding the scope is already in hand, and it is necessarily this
+        # caller's own: the scope key is (owner, team, project) and owner comes from the
+        # session, never from the request. Dropping it here is what left the screen telling
+        # someone to revoke a key it could not name.
         raise _error_response(
-            status.HTTP_409_CONFLICT, {"error": "active_secret_exists"}
+            status.HTTP_409_CONFLICT,
+            {
+                "error": "active_secret_exists",
+                "kid": exc.record.kid,
+                # The slot that was refused, canonicalised -- "" when the scope has no
+                # project. The browser cannot re-derive it: the input it was submitted
+                # from is editable while the request is in flight.
+                "project": exc.record.project_key,
+            },
         ) from exc
 
     await append_lifecycle_event(

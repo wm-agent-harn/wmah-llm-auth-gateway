@@ -1,0 +1,100 @@
+"""What the key-issue form tells someone whose requested scope is already taken.
+
+The server knows exactly which key holds that scope. These assertions are about the handler
+that receives that answer, not about the page as a whole: the key table renders every kid it
+lists, so a page-wide search for a kid is satisfied whether or not the conflict message names
+one.
+"""
+
+from __future__ import annotations
+
+import re
+
+from tests.security.test_console_page_invariants import page_code
+
+
+def _issue_handler() -> str:
+    """The POST /console/keys handler, comments stripped.
+
+    page_code() rather than the raw page: this handler is explained in prose that names the
+    very things being asserted, and a comment is not behaviour. The list handler calls the
+    same path without a body, which is what the trailing brace tells them apart by.
+    """
+    for part in page_code().split('api("')[1:]:
+        if part.startswith('/console/keys", {'):
+            return part
+    raise AssertionError("nothing on the page posts to /console/keys any more")
+
+
+def _conflict_branch() -> str:
+    branch = _issue_handler().split("response.status === 409", 1)[1].split("return;", 1)[0]
+    assert 'text($("issue-error")' in branch, "the 409 arm no longer writes to issue-error"
+    return branch
+
+
+def test_the_conflict_message_names_the_key_that_holds_the_scope() -> None:
+    """The kid has to reach the sentence, not merely be computed.
+
+    Asserting only that the read appears before the write is satisfied by a branch that reads
+    the kid and throws it away -- verified: replacing the subject with a constant string left
+    every test in this file green. So each link is bound to the next by name.
+    """
+    branch = _conflict_branch()
+
+    read = re.search(r"var (\w+) = body\.detail && body\.detail\.kid;", branch)
+    assert read, "the branch no longer reads the kid off the response"
+    kid = read.group(1)
+
+    named = re.search(rf'var (\w+) = {kid} \? "Key " \+ {kid}\b', branch)
+    assert named, f"{kid} is read but never becomes the name in the sentence"
+
+    written = branch.split('text($("issue-error"),', 1)[1].split(");", 1)[0]
+    assert named.group(1) in written, "the name is built but never reaches the message"
+
+
+def test_the_conflict_message_still_says_something_when_the_body_names_no_key() -> None:
+    # A body whose detail carries no kid must not produce "Key undefined is already active."
+    assert "One of your keys" in _conflict_branch()
+
+
+def test_the_conflict_reads_the_refused_scope_from_the_response_not_the_input() -> None:
+    """The project field stays editable while the request is in flight.
+
+    Reading it when the 409 lands lets a keystroke during the wait choose the wrong arm
+    outright: clear the field after clicking and the screen says the conflict has no project,
+    when the slot that was actually refused is the one that was submitted.
+    """
+    branch = _conflict_branch()
+    assert "body.detail.project" in branch
+    assert '$("project").value' not in branch, "the message re-reads an input it must not trust"
+
+
+def test_the_conflict_does_not_blame_a_project_name_that_was_never_named() -> None:
+    # The empty project is a scope slot of its own, so this branch is reached by people who
+    # left the field alone. Telling them to use a different project name names a field they
+    # never touched.
+    empty_project_arm = _conflict_branch().split(": subject +", 1)[1]
+    assert "different project name" not in empty_project_arm
+    assert "no project" in empty_project_arm
+
+
+def test_the_conflict_refreshes_the_list_its_message_points_at() -> None:
+    # The conflicting key can come from another tab or an earlier session, so the row the
+    # sentence tells the person to revoke is not necessarily on screen yet.
+    assert "loadKeys()" in _conflict_branch()
+
+
+def test_a_refusal_the_page_cannot_parse_still_says_the_issue_failed() -> None:
+    """Two rejection paths, both silent before this.
+
+    response.json() rejects on an HTML error page from an intermediary and api() rejects on a
+    network failure. fetch() fulfils on 4xx and 5xx, so neither is covered by the status
+    checks -- an unhandled one leaves issue-error empty and the click looks like nothing
+    happened.
+    """
+    bodies = re.findall(r"\}, function \(\) \{(.*?)\}", _issue_handler(), re.S)
+    reporting = [body for body in bodies if "Could not issue a key." in body]
+    assert len(reporting) >= 2, (
+        f"only {len(reporting)} rejection handler(s) report the failure; a rejection that "
+        "writes nothing makes the Issue button a silent no-op"
+    )
