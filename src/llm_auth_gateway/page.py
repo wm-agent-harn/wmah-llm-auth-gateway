@@ -130,6 +130,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // out whether they were told the same thing.
   var SESSION_ENDED_MESSAGE = "Your session is no longer valid. Sign in again.";
 
+  // Which sign-in a request belongs to. A response can outlive the session it was made
+  // under: two requests are outstanding when the session dies, the first refusal signs the
+  // person out, they sign in again from the form already on screen (#username is left
+  // filled on purpose), and the slower refusal then arrives carrying a 401 for a session
+  // that no longer exists. Acting on it would tear down a view whose cookie is perfectly
+  // good and announce that it is not -- a claim a reload would silently contradict.
+  var signedInGeneration = 0;
+
   function api(path, options) {
     options = options || {};
     options.credentials = "same-origin";
@@ -148,6 +156,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // is still finishing.
   function announce(message) {
     var standing = $("page-status").textContent;
+    // Adding is only right for a *different* sentence. Concurrent refusals carry the same
+    // one, and repeating it makes role="status" read "Your session is no longer valid. Sign
+    // in again. Your session is no longer valid. Sign in again." to someone already typing
+    // their password -- which is exactly what one shared sentence exists to prevent. Every
+    // message here ends in a full stop, so a shorter one cannot match inside a longer one.
+    if (standing.indexOf(message) !== -1) { return; }
     text($("page-status"), standing ? standing + " " + message : message);
   }
 
@@ -169,6 +183,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   }
 
   function showApp(session) {
+    signedInGeneration += 1;
     text($("who"), session.username + " (" + session.team + ")");
     $("login-panel").classList.add("hidden");
     $("app").classList.remove("hidden");
@@ -228,7 +243,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // status that already means two things elsewhere on this API is not something to explain
   // from the status alone. The caller passes it rather than the response so a handler that
   // has already parsed its body does not have to read the stream twice.
-  function handledSessionEnd(response, code) {
+  function handledSessionEnd(response, code, generation) {
+    // Nothing an older sign-in's request comes back with is worth telling the person who is
+    // signed in now, so this reports it as handled and the caller stays quiet too. Only
+    // refusals come through here; a *successful* stale response is the other half of the
+    // same problem and is not solved by this.
+    if (generation !== signedInGeneration) { return true; }
     if (response.status === 401 && code === "unauthenticated") {
       returnToSignIn(SESSION_ENDED_MESSAGE);
       return true;
@@ -237,6 +257,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   }
 
   function loadKeys() {
+    var generation = signedInGeneration;
     api("/console/keys").then(function (response) {
       if (response.ok) { return response.json(); }
       // A session that ended is the one refusal this arm answers. It used to end the chain
@@ -249,11 +270,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       // open here on purpose -- closing it means deciding whether a failed refresh may
       // overwrite the "Key ... revoked." that a successful revoke has just announced.
       return errorCode(response).then(function (code) {
-        handledSessionEnd(response, code);
+        handledSessionEnd(response, code, generation);
         return null;
       });
     }).then(function (body) {
       if (!body) { return; }
+      // Someone else may be signed in by the time this answers, and these rows are theirs.
+      if (generation !== signedInGeneration) { return; }
       var rows = $("key-rows");
       while (rows.firstChild) { rows.removeChild(rows.firstChild); }
       var empty = body.keys.length === 0;
@@ -295,6 +318,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       return;
     }
     text($("page-status"), "");
+    var generation = signedInGeneration;
     api("/console/keys/" + encodeURIComponent(kid) + "/revoke", { method: "POST" })
       .then(function (response) {
         // fetch() fulfills on 4xx and 5xx, so the announcement has to be earned. Saying
@@ -309,7 +333,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // that fails to parse still produces it, because errorCode resolves to null.
         if (!response.ok) {
           errorCode(response).then(function (code) {
-            if (!handledSessionEnd(response, code)) {
+            if (!handledSessionEnd(response, code, generation)) {
               announce("Could not revoke key " + kid + ".");
             }
           });
@@ -343,6 +367,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     text($("issue-error"), "");
     text($("page-status"), "");
     $("secret-box").classList.add("hidden");
+    var generation = signedInGeneration;
     api("/console/keys", {
       method: "POST",
       body: JSON.stringify({ project: $("project").value || null, label: $("label").value || null })
@@ -371,7 +396,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         }
         // The body is in hand here, so the code comes from it rather than from a second read
         // of a stream that only answers once.
-        if (handledSessionEnd(response, detailCode(body))) { return; }
+        if (handledSessionEnd(response, detailCode(body), generation)) { return; }
         if (!response.ok) { text($("issue-error"), "Could not issue a key."); return; }
         // Order matters: the box has to be rendered before the text lands in it. Writing
         // into a display:none live region and revealing it afterwards is a style change on

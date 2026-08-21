@@ -230,6 +230,10 @@ def test_a_retired_session_refuses_its_key_route_with_the_same_code(app_client, 
 
     assert login(client, "alice", original).status_code == 200
     other_tab = client.cookies.get(SESSION_COOKIE_NAME, path="/console")
+    # Without this the test still passes while testing nothing: httpx serialises a None value
+    # as a bare `Cookie: <name>` header, Starlette yields no session id, and the missing-cookie
+    # branch answers with the very same code this asserts on.
+    assert other_tab, "no session cookie to retire; this case would fall back to having none"
 
     # A second sign-in gives the password change a session of its own to spend: the endpoint
     # deletes the one it was called with, and the session under test has to survive to meet

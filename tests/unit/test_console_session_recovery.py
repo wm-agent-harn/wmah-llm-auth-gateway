@@ -62,7 +62,7 @@ def _handler(opens_with: str) -> str:
 
 
 def _shared_check() -> str:
-    body = page_code().split("function handledSessionEnd(response, code) {", 1)
+    body = page_code().split("function handledSessionEnd(response, code, generation) {", 1)
     assert len(body) == 2, "the shared session-end check is gone"
     return body[1].split("\n  }", 1)[0]
 
@@ -197,6 +197,62 @@ def test_the_shared_check_reads_both_halves_of_the_refusal() -> None:
     )
 
 
+def test_a_refusal_from_a_replaced_sign_in_is_not_acted_on() -> None:
+    """A response can outlive the session it was made under, and then it lies.
+
+    Two requests are outstanding when the session dies. The first refusal signs the person
+    out. They sign in again from the form already on screen -- `#username` is deliberately
+    left filled, so that is one click and a password. The second refusal, minted under the
+    session that is now gone, then arrives: view state alone says "signed in", so without
+    this it tears down a view whose cookie is perfectly good and announces that the session
+    is invalid. A reload would silently put everything back, which is what makes the sentence
+    false rather than merely early.
+
+    Before this change the password form was the only caller and it made one request at a
+    time. Three concurrent-capable callers are what this change added, so the guard is part
+    of it.
+    """
+    check = _shared_check()
+    assert "generation !== signedInGeneration" in check, (
+        "the check cannot tell which sign-in the refusal belongs to"
+    )
+    assert check.index("generation !== signedInGeneration") < check.index("response.status === 401"), (
+        "the session-end branch is reached before the refusal is placed, so a stale 401 still "
+        "tears the current view down"
+    )
+
+    code = page_code()
+    assert re.search(r"function showApp\(session\) \{\s*signedInGeneration \+= 1;", code), (
+        "signing in does not start a new generation, so nothing is ever stale"
+    )
+    # Captured before the request goes out, not read when it comes back -- reading it in the
+    # callback would always find the current value and compare equal to itself.
+    for opens_with in (KEY_LIST, KEY_ISSUE, KEY_REVOKE):
+        handler = _handler(opens_with)
+        assert "generation)" in handler, f"the handler at {opens_with} passes no generation"
+    for capture in (
+        r"function loadKeys\(\) \{\s*var generation = signedInGeneration;",
+        r"var generation = signedInGeneration;\s*api\(\"/console/keys/\"",
+        r"var generation = signedInGeneration;\s*api\(\"/console/keys\", \{",
+    ):
+        assert re.search(capture, code), f"no generation captured before the request: {capture}"
+
+
+def test_a_list_from_a_replaced_sign_in_is_not_rendered() -> None:
+    """The same staleness on the success side, where the rows belong to someone else.
+
+    An explicit sign-out reloads the page, so this is only reachable through a teardown: the
+    session dies, someone signs in on the same browser, and a list request from before then
+    answers 200 with the previous person's kids, projects and labels.
+    """
+    handler = _handler(KEY_LIST)
+    guard = "if (generation !== signedInGeneration) { return; }"
+    assert guard in handler, "a key list from an older sign-in is still rendered"
+    assert handler.index(guard) < handler.index("body.keys.forEach"), (
+        "the rows are built before the check, so they are already on screen"
+    )
+
+
 def test_a_sign_out_does_not_erase_what_a_finished_action_already_reported() -> None:
     """The status line can hold the only record of something that cannot be undone.
 
@@ -217,6 +273,12 @@ def test_a_sign_out_does_not_erase_what_a_finished_action_already_reported() -> 
     read = re.search(r"var (\w+) = \$\(\"page-status\"\)\.textContent;", writer)
     assert read, "the writer never reads the sentence already standing, so it can only overwrite"
     standing = read.group(1)
+    # Adding is only right for a *different* sentence. Concurrent refusals carry the same one,
+    # and a live region reading it twice to someone already typing their password is the very
+    # thing one shared sentence exists to prevent.
+    assert re.search(rf"{standing}\.indexOf\(message\) !== -1", writer), (
+        "the writer repeats a sentence that is already standing"
+    )
     assert re.search(rf"{standing} \? {standing} \+ \" \" \+ message : message", writer), (
         f"{standing} is read but never carried into what gets written"
     )
@@ -312,7 +374,7 @@ def test_a_refused_key_list_is_inspected_rather_than_dropped() -> None:
     assert "errorCode(response)" in handler, (
         "the refusal's code is never read, so the shared check can only ever see null"
     )
-    assert "handledSessionEnd(response, code)" in handler, (
+    assert "handledSessionEnd(response, code, generation)" in handler, (
         "the key list no longer asks whether the refusal was the session ending"
     )
 
@@ -328,11 +390,11 @@ def test_a_revoke_refused_by_a_dead_session_does_not_blame_the_revoke() -> None:
     """
     refusal = _branch_body(_handler(KEY_REVOKE), "if (!response.ok)")
 
-    assert "handledSessionEnd(response, code)" in refusal, (
+    assert "handledSessionEnd(response, code, generation)" in refusal, (
         "revoke no longer tells a dead session apart from a refused revoke"
     )
     assert re.search(
-        r"if \(!handledSessionEnd\(response, code\)\) \{\s*"
+        r"if \(!handledSessionEnd\(response, code, generation\)\) \{\s*"
         r'announce\("Could not revoke key "',
         refusal,
     ), "the failure message is not guarded by the session check"
@@ -347,7 +409,7 @@ def test_an_issue_refused_by_a_dead_session_does_not_blame_the_issue() -> None:
     """
     handler = _handler(KEY_ISSUE)
 
-    assert "handledSessionEnd(response, detailCode(body))" in handler, (
+    assert "handledSessionEnd(response, detailCode(body), generation)" in handler, (
         "issue no longer tells a dead session apart from a refused issue"
     )
     assert handler.index("handledSessionEnd(") < handler.index('"Could not issue a key."'), (
