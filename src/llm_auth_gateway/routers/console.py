@@ -303,7 +303,14 @@ async def issue_my_key(
         # someone to revoke a key it could not name.
         raise _error_response(
             status.HTTP_409_CONFLICT,
-            {"error": "active_secret_exists", "kid": exc.record.kid},
+            {
+                "error": "active_secret_exists",
+                "kid": exc.record.kid,
+                # The slot that was refused, canonicalised -- "" when the scope has no
+                # project. The browser cannot re-derive it: the input it was submitted
+                # from is editable while the request is in flight.
+                "project": exc.record.project_key,
+            },
         ) from exc
 
     await append_lifecycle_event(

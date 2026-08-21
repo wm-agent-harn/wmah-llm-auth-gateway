@@ -266,10 +266,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           // actionable when they hold several keys.
           var conflicting = body.detail && body.detail.kid;
           var subject = conflicting ? "Key " + conflicting : "One of your keys";
+          // The refused scope comes from the response, never from the input: the field stays
+          // editable while the request is in flight, so reading it here would let a keystroke
+          // during the wait pick the wrong sentence entirely.
           // The empty project is a real scope slot of its own, so this branch is reached by
-          // people who never typed a project name. Telling them to change it names a field
-          // they left alone.
-          var project = $("project").value;
+          // people who never named a project. Telling them to change it names a field they
+          // left alone.
+          var project = body.detail && body.detail.project;
           text($("issue-error"), project
             ? subject + " is already active for project \u201c" + project + "\u201d. Revoke it below, or use a different project name."
             : subject + " is already active with no project. Revoke it below, or give this one a project name.");
@@ -285,8 +288,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         $("secret-box").classList.remove("hidden");
         text($("secret-value"), body.secret);
         loadKeys();
+      }, function () {
+        // An intermediary answering with an HTML error page makes response.json() reject.
+        // Without this the chain dies unhandled: nothing is written, and the click looks
+        // like nothing happened at all.
+        text($("issue-error"), "Could not issue a key.");
       });
-    });
+    }, function () { text($("issue-error"), "Could not issue a key."); });
   });
 
   $("password-button").addEventListener("click", function () {
