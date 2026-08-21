@@ -432,10 +432,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       return;
     }
 
+    var generation = signedInGeneration;
     api("/console/password", {
       method: "POST",
       body: JSON.stringify({ current_password: current, new_password: next })
     }).then(function (response) {
+      // This form tears the view down on two of its arms, so it needs the same placing as
+      // the key paths: another path can sign the person out while this request is still out,
+      // and by the time it answers they may have signed back in. Every arm is covered rather
+      // than only the refusals, because a 204 for a password that has since been replaced
+      // would tear down a valid view and tell them to use a password they did not set.
+      if (generation !== signedInGeneration) { return; }
       if (response.status === 204) {
         // set_password re-mints auth_epoch server-side, so this tab's cookie is already dead.
         returnToSignIn("Password changed. Every session was signed out, including this one — sign in again with the new password.");

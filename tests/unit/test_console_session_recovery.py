@@ -61,6 +61,16 @@ def _handler(opens_with: str) -> str:
     raise AssertionError(f'nothing on the page calls api("{opens_with}')
 
 
+def _all_handlers() -> list[tuple[str, str]]:
+    """Every fetch handler on the page, sliced the same way as `_handler`."""
+    parts = page_code().split('api("')[1:]
+    assert parts, "the page no longer calls api()"
+    return [
+        (part.split('"', 1)[0], re.split(r"\n  (?:function |\$\()", part, maxsplit=1)[0])
+        for part in parts
+    ]
+
+
 def _shared_check() -> str:
     body = page_code().split("function handledSessionEnd(response, code, generation) {", 1)
     assert len(body) == 2, "the shared session-end check is gone"
@@ -234,8 +244,36 @@ def test_a_refusal_from_a_replaced_sign_in_is_not_acted_on() -> None:
         r"function loadKeys\(\) \{\s*var generation = signedInGeneration;",
         r"var generation = signedInGeneration;\s*api\(\"/console/keys/\"",
         r"var generation = signedInGeneration;\s*api\(\"/console/keys\", \{",
+        r"var generation = signedInGeneration;\s*api\(\"/console/password\", \{",
     ):
         assert re.search(capture, code), f"no generation captured before the request: {capture}"
+
+
+def test_every_path_that_can_tear_the_view_down_is_placed_in_a_sign_in() -> None:
+    """Four paths call `returnToSignIn`, so four have to know which sign-in they belong to.
+
+    Guarding three of them is the shape of coverage without the fact of it: the password form
+    tears the view down on two of its arms, and a slow answer from a session that has since
+    been replaced would take a valid view apart just as surely as a slow refusal from a key
+    route. Its 204 arm is the worse half -- it would tell someone to sign in with a password
+    that was set under a session that no longer exists.
+    """
+    handler = _handler(PASSWORD)
+    guard = "if (generation !== signedInGeneration) { return; }"
+
+    assert guard in handler, "the password form acts on answers from a replaced sign-in"
+    assert handler.index(guard) < handler.index("response.status === 204"), (
+        "the guard sits after an arm that already tore the view down"
+    )
+    # Derived from the page rather than counted by hand, so a fifth path added later has to
+    # answer this too instead of inheriting a number someone wrote down once.
+    for opens_with, body in _all_handlers():
+        if "returnToSignIn(" not in body and "handledSessionEnd(" not in body:
+            continue
+        assert "generation" in body, (
+            f'the handler for api("{opens_with} can tear the view down without knowing which '
+            "sign-in its request belongs to"
+        )
 
 
 def test_a_list_from_a_replaced_sign_in_is_not_rendered() -> None:
