@@ -125,6 +125,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   "use strict";
   var $ = function (id) { return document.getElementById(id); };
 
+  // One sentence for one situation. Four different paths can discover that the session has
+  // stopped resolving, and a person who meets it twice in two places should not have to work
+  // out whether they were told the same thing.
+  var SESSION_ENDED_MESSAGE = "Your session is no longer valid. Sign in again.";
+
   function api(path, options) {
     options = options || {};
     options.credentials = "same-origin";
@@ -134,12 +139,20 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   function text(node, value) { node.textContent = value === null || value === undefined ? "" : String(value); }
 
+  // Where a refusal's code lives in the envelope, in one place. A caller that has already
+  // read the body reads the code through this rather than through errorCode below: a
+  // response body can be read only once, so a second pass over the same response would
+  // reject and make an entirely readable refusal look unparseable.
+  function detailCode(body) {
+    return body && body.detail ? body.detail.error : null;
+  }
+
   // The status code alone is ambiguous on this API; the code in the body is what says which
   // refusal happened. An unparseable body resolves to null so the caller falls back to a
   // generic message rather than asserting a reason it does not have.
   function errorCode(response) {
     return response.json().then(function (body) {
-      return body && body.detail ? body.detail.error : null;
+      return detailCode(body);
     }, function () { return null; });
   }
 
@@ -173,10 +186,37 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     text($("page-status"), message);
   }
 
+  // Whether this refusal was the session ending rather than the action failing — and when it
+  // was, the sign-in form is already back up by the time this returns.
+  //
+  // Every signed-in route answers 401 {"error": "unauthenticated"} once the session stops
+  // resolving, and that is not a rare corner: changing the password re-mints auth_epoch and
+  // signs out every session, including the ones in other tabs. Reporting it as "Could not
+  // revoke key ..." names a cause the person cannot act on and leaves them on a screen whose
+  // every later request is refused the same way.
+  //
+  // The code is read even though the key routes have only ever had this one 401, because a
+  // status that already means two things elsewhere on this API is not something to explain
+  // from the status alone. The caller passes it rather than the response so a handler that
+  // has already parsed its body does not have to read the stream twice.
+  function handledSessionEnd(response, code) {
+    if (response.status === 401 && code === "unauthenticated") {
+      returnToSignIn(SESSION_ENDED_MESSAGE);
+      return true;
+    }
+    return false;
+  }
+
   function loadKeys() {
     api("/console/keys").then(function (response) {
-      if (!response.ok) { return; }
-      return response.json();
+      if (response.ok) { return response.json(); }
+      // A refusal used to end the chain right here, in silence: no message, and a table
+      // still showing rows the server would no longer serve. Nothing on screen said the
+      // session was over, so the next click was refused for a reason that stayed invisible.
+      return errorCode(response).then(function (code) {
+        handledSessionEnd(response, code);
+        return null;
+      });
     }).then(function (body) {
       if (!body) { return; }
       var rows = $("key-rows");
@@ -226,7 +266,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // "revoked" for a request the server refused would be a lie about an irreversible
         // action, read aloud through a live region -- and a session that expired or a Redis
         // failover both land here.
-        if (!response.ok) { text($("page-status"), "Could not revoke key " + kid + "."); return; }
+        if (!response.ok) {
+          errorCode(response).then(function (code) {
+            if (!handledSessionEnd(response, code)) {
+              text($("page-status"), "Could not revoke key " + kid + ".");
+            }
+          });
+          return;
+        }
         text($("page-status"), "Key " + kid + " revoked.");
         loadKeys();
         // The button that had focus is about to be removed by the re-render above.
@@ -281,6 +328,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           loadKeys();
           return;
         }
+        // The body is in hand here, so the code comes from it rather than from a second read
+        // of a stream that only answers once.
+        if (handledSessionEnd(response, detailCode(body))) { return; }
         if (!response.ok) { text($("issue-error"), "Could not issue a key."); return; }
         // Order matters: the box has to be rendered before the text lands in it. Writing
         // into a display:none live region and revealing it afterwards is a style change on
@@ -354,7 +404,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
             return;
           }
           if (code === "unauthenticated") {
-            returnToSignIn("Your session is no longer valid. Sign in again.");
+            returnToSignIn(SESSION_ENDED_MESSAGE);
             return;
           }
           text($("password-error"), "Could not change the password.");
