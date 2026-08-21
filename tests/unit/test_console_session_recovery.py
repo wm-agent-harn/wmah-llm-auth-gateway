@@ -197,6 +197,47 @@ def test_the_shared_check_reads_both_halves_of_the_refusal() -> None:
     )
 
 
+def test_a_sign_out_does_not_erase_what_a_finished_action_already_reported() -> None:
+    """The status line can hold the only record of something that cannot be undone.
+
+    `revoke()` writes "Key <kid> revoked." into #page-status and then calls `loadKeys()` --
+    and that refresh is precisely where a session that ended gets discovered, because a
+    password change in any tab retires every session. Overwriting the line there would leave
+    the person told their session is over and never told whether the revoke they confirmed
+    took effect, for an action that cannot be repeated to find out.
+
+    The same writer covers the second-arrival guard, where the loss runs the other way: a
+    successful password change explains that the *new* password is the one to use, and a
+    slower 401 landing afterwards must not replace that with the generic sentence.
+    """
+    parts = page_code().split("function announce(message) {", 1)
+    assert len(parts) == 2, "the status line no longer goes through one writer"
+    writer = parts[1].split("\n  }", 1)[0]
+
+    read = re.search(r"var (\w+) = \$\(\"page-status\"\)\.textContent;", writer)
+    assert read, "the writer never reads the sentence already standing, so it can only overwrite"
+    standing = read.group(1)
+    assert re.search(rf"{standing} \? {standing} \+ \" \" \+ message : message", writer), (
+        f"{standing} is read but never carried into what gets written"
+    )
+
+    teardown = _teardown_body()
+    assert 'text($("page-status")' not in teardown, (
+        "the teardown writes the status line directly, going around the writer that keeps it"
+    )
+    assert "announce(message);" in teardown
+
+    # The loss runs both ways: a revoke that finishes *after* some other request has already
+    # signed the person out would replace the sentence explaining that with one about a key
+    # they can no longer see. (That the message appears there at all is the wider stale-
+    # response problem, which this change does not solve -- only the erasure is closed here.)
+    revoke = _handler(KEY_REVOKE)
+    assert 'text($("page-status")' not in revoke, (
+        "revoke writes the status line directly, so whichever request answers last wins and "
+        "the other explanation is gone"
+    )
+
+
 def _teardown_body() -> str:
     parts = page_code().split("function returnToSignIn(message) {", 1)
     assert len(parts) == 2, "the sign-in teardown is gone"
@@ -220,7 +261,7 @@ def test_a_second_refusal_does_not_tear_the_sign_in_form_down_again() -> None:
     guard = _branch_body(body, 'if (!$("login-panel").classList.contains("hidden"))')
 
     assert "return;" in guard, "the second arrival still runs the whole teardown"
-    assert "text($(\"page-status\"), message);" in guard, (
+    assert "announce(message);" in guard, (
         "the second arrival is dropped entirely, so the newer explanation never appears"
     )
     assert body.index('classList.contains("hidden")') < body.index('$(id).value = ""'), (
@@ -242,11 +283,18 @@ def test_the_teardown_moves_focus_out_of_the_view_it_removes() -> None:
     its own re-render, for the same reason.
     """
     body = _teardown_body()
+    # The guard added for concurrent refusals writes the same sentence, higher up. Searching
+    # the whole function finds *that* write, and the ordering below then holds no matter what
+    # the teardown itself does -- verified vacuous: moving the focus call above the sentence
+    # and deleting the trailing one left every test in this file green. So the guard's arm is
+    # excised before anything is measured.
+    guard_header = 'if (!$("login-panel").classList.contains("hidden"))'
+    teardown = body.replace(_branch_body(body, guard_header), "", 1) if guard_header in body else body
 
-    assert '$("page-status").focus();' in body, (
+    assert '$("page-status").focus();' in teardown, (
         "the teardown removes the focused element without moving focus anywhere"
     )
-    assert body.index('text($("page-status"), message)') < body.index('$("page-status").focus()'), (
+    assert teardown.index("announce(message)") < teardown.index('$("page-status").focus()'), (
         "focus lands on the status region before the sentence does, so what gets focused is "
         "an empty element"
     )
@@ -285,7 +333,7 @@ def test_a_revoke_refused_by_a_dead_session_does_not_blame_the_revoke() -> None:
     )
     assert re.search(
         r"if \(!handledSessionEnd\(response, code\)\) \{\s*"
-        r'text\(\$\("page-status"\), "Could not revoke key "',
+        r'announce\("Could not revoke key "',
         refusal,
     ), "the failure message is not guarded by the session check"
 

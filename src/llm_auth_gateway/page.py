@@ -139,6 +139,18 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   function text(node, value) { node.textContent = value === null || value === undefined ? "" : String(value); }
 
+  // #page-status is the one line every path explains itself in, and a sign-out can land on
+  // top of a sentence that is the only record of something that cannot be undone: revoke
+  // announces "Key ... revoked." and then refreshes the list, which is exactly where a
+  // session that ended is discovered. Overwriting would leave the person told their session
+  // is over and never told whether the revoke they confirmed took effect. Every action
+  // clears this line before it starts, so what is standing here belongs to the action that
+  // is still finishing.
+  function announce(message) {
+    var standing = $("page-status").textContent;
+    text($("page-status"), standing ? standing + " " + message : message);
+  }
+
   // Where a refusal's code lives in the envelope, in one place. A caller that has already
   // read the body reads the code through this rather than through errorCode below: a
   // response body can be read only once, so a second pass over the same response would
@@ -170,9 +182,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // flight or cancels one after the view is gone: an outstanding Issue and a confirmed
     // Revoke both refuse with the same 401. Tearing down twice would blank the sign-in
     // fields a person has already started typing into and pull focus back out of them, so
-    // the second arrival only updates the sentence.
+    // the second arrival only adds its sentence to the one already standing.
     if (!$("login-panel").classList.contains("hidden")) {
-      text($("page-status"), message);
+      announce(message);
       return;
     }
 
@@ -193,7 +205,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       $(id).value = "";
     });
 
-    text($("page-status"), message);
+    announce(message);
     // Whatever had focus is inside the view this just tore down -- the Revoke button that
     // raised the refusal, the Issue button, the password submit. Left alone, focus collapses
     // to <body>: a keyboard user restarts from the top of the document, and a screen reader
@@ -298,16 +310,16 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         if (!response.ok) {
           errorCode(response).then(function (code) {
             if (!handledSessionEnd(response, code)) {
-              text($("page-status"), "Could not revoke key " + kid + ".");
+              announce("Could not revoke key " + kid + ".");
             }
           });
           return;
         }
-        text($("page-status"), "Key " + kid + " revoked.");
+        announce("Key " + kid + " revoked.");
         loadKeys();
         // The button that had focus is about to be removed by the re-render above.
         $("page-status").focus();
-      }, function () { text($("page-status"), "Could not revoke key " + kid + "."); });
+      }, function () { announce("Could not revoke key " + kid + "."); });
   }
 
   $("login-button").addEventListener("click", function () {
