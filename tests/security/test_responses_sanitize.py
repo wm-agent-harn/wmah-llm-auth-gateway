@@ -15,6 +15,7 @@ def _settings() -> Settings:
         secret_pepper=SENTINEL_PEPPER,
         admin_token=SENTINEL_ADMIN_TOKEN,
         upstream_timeout_seconds=1.0,
+        console_allowed_origins="https://testserver",
         redis_key_prefix="lagtest",
     )
 

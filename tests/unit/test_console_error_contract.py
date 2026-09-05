@@ -192,6 +192,27 @@ def _refusals_reachable_from(name: str, seen: frozenset[str]) -> dict[int, set[s
     return reachable
 
 
+def _router_level_dependencies() -> set[str]:
+    """The dependencies the router declares once for every route it carries.
+
+    These are not in any route function's signature, so following signatures alone loses
+    them entirely -- and a refusal raised for every console route is the last one that
+    should go unattributed. #33 declares the Origin check here rather than per route, so a
+    route added later inherits it.
+    """
+    names: set[str] = set()
+    for dependency in console_router.router.dependencies:
+        function = getattr(dependency, "dependency", None)
+        name = getattr(function, "__name__", None)
+        assert name in FUNCTIONS, (
+            f"the console router declares a dependency ({name!r}) that is not a "
+            "module-level function of routers/console.py; this gate reads that source and "
+            "cannot follow it, and it applies to every route"
+        )
+        names.add(name)
+    return names
+
+
 def _emitted_by_path() -> dict[str, dict[int, set[str]]]:
     """Refusals keyed by the literal path prefix a caller writes to reach them.
 
@@ -209,9 +230,10 @@ def _emitted_by_path() -> dict[str, dict[int, set[str]]]:
             "routers/console.py; this gate reads the router's source and cannot follow it"
         )
         literal = route.path.split("{", 1)[0]
-        for http_status, codes in _refusals_reachable_from(name, frozenset()).items():
-            by_path.setdefault(literal, {}).setdefault(http_status, set()).update(codes)
         by_path.setdefault(literal, {})
+        for source in {name} | ROUTER_DEPENDENCIES:
+            for http_status, codes in _refusals_reachable_from(source, frozenset()).items():
+                by_path[literal].setdefault(http_status, set()).update(codes)
     return by_path
 
 
@@ -293,6 +315,7 @@ def _ui_handlers() -> list[tuple[str, str]]:
     return [(part.split('"', 1)[0], _with_helpers_it_calls(part)) for part in slices]
 
 
+ROUTER_DEPENDENCIES = _router_level_dependencies()
 EMITTED, CALL_SITES = _emitted_refusals()
 EMITTED_BY_PATH = _emitted_by_path()
 

@@ -165,6 +165,7 @@ def _settings() -> Settings:
         secret_pepper="pepper-sentinel-value-for-hmac",
         admin_token="admin-token-sentinel-value",
         upstream_timeout_seconds=2.0,
+        console_allowed_origins="https://testserver",
         redis_key_prefix="lagtest",
     )
 

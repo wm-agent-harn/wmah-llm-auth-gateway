@@ -21,6 +21,10 @@ from llm_auth_gateway.config import Settings
 SENTINEL_PROVIDER_KEY = "provider-secret-sentinel-value"
 SENTINEL_ADMIN_TOKEN = "admin-token-sentinel-value"
 SENTINEL_PEPPER = "pepper-sentinel-value-for-hmac"
+# The base_url every TestClient below is built with. The console's Origin check compares
+# this exactly, so a test that means to be refused overrides the header rather than
+# omitting the setting -- a missing setting would not build the app at all.
+SENTINEL_CONSOLE_ORIGIN = "https://testserver"
 
 
 @dataclass
@@ -206,7 +210,7 @@ def make_settings(
         admin_token=SENTINEL_ADMIN_TOKEN,
         upstream_timeout_seconds=upstream_timeout_seconds,
         redis_key_prefix=redis_key_prefix,
-        **console_overrides,
+        **{"console_allowed_origins": SENTINEL_CONSOLE_ORIGIN, **console_overrides},
     )
 
 
@@ -232,7 +236,14 @@ def make_client(redis_url: str, redis_key_prefix: str):
         )
         # https base URL, not http: the session cookie is set with secure=True and there is
         # deliberately no downgrade flag to turn that off for tests.
-        client = TestClient(create_app(settings), base_url="https://testserver")
+        client = TestClient(
+            create_app(settings),
+            base_url="https://testserver",
+            # Browsers send Origin on every unsafe-method request; httpx does not, so the
+            # default here is what makes the client behave like the one the console runs
+            # in. A test that means to arrive without it passes headers={"Origin": None}.
+            headers={"Origin": SENTINEL_CONSOLE_ORIGIN},
+        )
         client.__enter__()
         clients.append(client)
         return client, settings

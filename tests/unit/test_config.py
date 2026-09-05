@@ -13,6 +13,7 @@ REQUIRED_ENV = {
     "LAG_SECRET_PEPPER": "pepper-for-config-test",
     "LAG_ADMIN_TOKEN": "admin-token-for-config-test",
     "LAG_UPSTREAM_TIMEOUT_SECONDS": "1.5",
+    "LAG_CONSOLE_ALLOWED_ORIGINS": "https://console.local:28000",
 }
 
 

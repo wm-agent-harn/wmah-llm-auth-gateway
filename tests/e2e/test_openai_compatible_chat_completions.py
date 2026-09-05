@@ -31,6 +31,7 @@ def test_real_openai_compatible_provider_e2e(redis_url, redis_key_prefix) -> Non
         secret_pepper=SENTINEL_PEPPER,
         admin_token=SENTINEL_ADMIN_TOKEN,
         upstream_timeout_seconds=30,
+        console_allowed_origins="https://testserver",
         redis_key_prefix=redis_key_prefix,
     )
     issue_payload = {

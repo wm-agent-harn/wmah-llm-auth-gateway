@@ -13,6 +13,7 @@ def _settings(**overrides: object) -> Settings:
         "secret_pepper": "pepper-sentinel-value",
         "admin_token": "admin-token-sentinel-value",
         "upstream_timeout_seconds": 1.0,
+        "console_allowed_origins": "https://console.local:28000",
     }
     base.update(overrides)
     return Settings(**base)  # type: ignore[arg-type]
