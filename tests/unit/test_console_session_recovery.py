@@ -417,6 +417,38 @@ def test_a_refused_key_list_is_inspected_rather_than_dropped() -> None:
     )
 
 
+def test_a_key_list_refused_for_any_other_reason_is_still_reported() -> None:
+    """The half #50 left open: the list said nothing unless the session had ended.
+
+    Issue and revoke both carry a generic fallback; the list had none, so a Redis failover
+    answering 503 left the previous snapshot standing under live Revoke buttons with an
+    empty status line. Nothing on screen was wrong-looking, and nothing said how old the
+    rows were.
+
+    The sentence goes through `announce`, and that is the constraint rather than a
+    preference. Revoke announces "Key <kid> revoked." and *then* calls this refresh, so a
+    message written straight into #page-status would overwrite the only record of an
+    irreversible action with the news that a refresh failed.
+    """
+    handler = _handler(KEY_LIST)
+    refresh_failed = r'announce\("Could not refresh the key list\.'
+
+    assert re.search(
+        r"if \(handledSessionEnd\(response, code, generation\)\) \{ return null; \}\s*"
+        + refresh_failed,
+        handler,
+    ), (
+        "the list either says nothing when the refusal is not a session ending, or says it "
+        "without letting the session check answer first -- which would report a refresh "
+        "failure to someone the sign-in form has already been put back up for"
+    )
+
+    assert not re.search(r'text\(\$\("page-status"\), "Could not refresh', handler), (
+        "the refresh failure is written over the status line instead of added to it, so a "
+        "revoke that succeeded and then failed to refresh loses its own confirmation"
+    )
+
+
 def test_a_revoke_refused_by_a_dead_session_does_not_blame_the_revoke() -> None:
     """"Could not revoke key <kid>." is a lie about which thing failed.
 
