@@ -123,6 +123,18 @@ class ConsoleUserResponse(BaseModel):
     password_changed_at: str
 
 
+class ConsoleUserOffboardResponse(BaseModel):
+    """What an offboarding removed, named so the caller can check it against its own list.
+
+    `revoked_kids` is what this call revoked, not what the person had: a key already revoked
+    or expired is left alone and does not appear here.
+    """
+
+    username: str
+    team: str
+    revoked_kids: list[str]
+
+
 class ConsoleUserCreatedResponse(ConsoleUserResponse):
     """The only model carrying the temporary password. Returned once, never re-read."""
 

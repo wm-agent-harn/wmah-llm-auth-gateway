@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import inspect
 
 from llm_auth_gateway.routers import admin_console
@@ -11,7 +12,34 @@ CONSOLE_ADMIN_ROUTES = [
     ("get", "/admin/console/users/alice"),
     ("post", "/admin/console/users/alice/reset"),
     ("delete", "/admin/console/users/alice"),
+    ("post", "/admin/console/users/alice/offboard"),
 ]
+
+
+def _code_without_prose(module) -> str:
+    """The module's code with its comments and docstrings removed.
+
+    A substring ban over raw source counts an explanation as the thing it explains. The word
+    the ban below is looking for is exactly the word a handler needs in order to say why it
+    does not touch sessions, so the module could not document its own boundary without
+    failing the test that holds it. `ast.unparse` drops comments; the docstrings have to be
+    taken out by hand. The console error-contract gate reads the page the same way and for
+    the same reason.
+    """
+    tree = ast.parse(inspect.getsource(module))
+    for node in ast.walk(tree):
+        if not isinstance(
+            node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
+        ):
+            continue
+        first = node.body[0] if node.body else None
+        if (
+            isinstance(first, ast.Expr)
+            and isinstance(first.value, ast.Constant)
+            and isinstance(first.value.value, str)
+        ):
+            node.body = node.body[1:] or [ast.Pass()]
+    return ast.unparse(tree)
 
 
 def test_every_console_admin_route_requires_the_admin_bearer() -> None:
@@ -32,10 +60,11 @@ def test_every_console_admin_route_requires_the_admin_bearer() -> None:
 def test_console_admin_router_does_not_accept_a_session_cookie() -> None:
     # A console session must grant nothing on /admin/*. The admin gate reads the
     # Authorization header only, so the router must not introduce any cookie handling.
-    source = inspect.getsource(admin_console)
+    # Read as code, not as text: prose about sessions is not session handling.
+    code = _code_without_prose(admin_console).lower()
 
-    assert "cookie" not in source.lower()
-    assert "session" not in source.lower()
+    assert "cookie" not in code
+    assert "session" not in code
 
 
 def test_console_admin_responses_are_built_only_from_the_public_projection() -> None:
