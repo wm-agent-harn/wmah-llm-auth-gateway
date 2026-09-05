@@ -173,9 +173,10 @@ def _hands_control_to(node: ast.AST) -> set[str]:
 def _dependency_names(dependant: Any) -> set[str]:
     """Every function FastAPI will run for one route, read from the tree it built.
 
-    This is the same move `_router_level_dependencies` makes for the router's own
-    dependencies: ask the live object rather than the source text. A dependency declared any
-    way FastAPI accepts it is in this tree, and nothing about the spelling reaches here.
+    Ask the live object rather than the source text. A dependency declared any way FastAPI
+    accepts it is in this tree -- including the ones the router declares once for every
+    route it carries, which no route signature mentions -- and nothing about how the call
+    is spelled reaches here.
     """
     names: set[str] = set()
     pending = list(dependant.dependencies)

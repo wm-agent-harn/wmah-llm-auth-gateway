@@ -23,6 +23,7 @@ export LAG_PROVIDER_BASE_URL="https://{resource}.openai.azure.com/openai/v1"
 export LAG_PROVIDER_API_KEY="<provider-api-key>"
 export LAG_SECRET_PEPPER="<16자 이상 랜덤 문자열>"
 export LAG_ADMIN_TOKEN="<16자 이상 랜덤 문자열>"
+export LAG_CONSOLE_ALLOWED_ORIGINS="https://<콘솔이 열리는 호스트>:<포트>"
 export LAG_UPSTREAM_TIMEOUT_SECONDS=30
 export LAG_REDIS_URL="redis://:<password>@127.0.0.1:6379/0"   # 또는 LAG_REDIS_CANDIDATES
 uv run python main.py
@@ -46,6 +47,7 @@ pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실�
 | `LAG_SECRET_PEPPER` | 필수 | — | gateway secret verifier용 HMAC pepper. 16자 이상 |
 | `LAG_ADMIN_TOKEN` | 필수 | — | bootstrap admin bearer token. 16자 이상 |
 | `LAG_UPSTREAM_TIMEOUT_SECONDS` | 필수 | — | upstream 요청 timeout 초. **기본값이 없습니다** — 미설정 시 기동 실패입니다 |
+| `LAG_CONSOLE_ALLOWED_ORIGINS` | 필수 | — | 개발자 콘솔이 서비스되는 origin 목록(공백 구분, `scheme://host[:port]`). **기본값이 없습니다** — 콘솔의 상태 변경 요청은 `Origin`이 이 목록과 정확히 일치할 때만 통과하고, 헤더가 없으면 거절합니다. 포트까지 비교하는 것이 핵심입니다: 세션 쿠키의 `SameSite=Strict`는 scheme + registrable domain 범위라 **포트를 구분하지 않아**, 같은 호스트의 다른 포트에 뜬 형제 앱이 콘솔과 same-site이고 그쪽 요청에 콘솔 쿠키가 실려 나갑니다 |
 | `LAG_REDIS_KEY_PREFIX` | 선택 | `lag` | 이 배포가 쓰는 모든 Redis 키의 namespace prefix. 공백과 `:`를 포함할 수 없습니다 |
 | `LAG_CONSOLE_HASH_SLOTS` | 선택 | `4` | 동시에 실행 가능한 scrypt 해시 수 상한. 초과 요청은 대기 없이 `503 console_busy`입니다 — 동시성 한계는 아래 *의도적 트레이드오프* 표를 보세요 |
 | `LAG_CONSOLE_SESSION_TTL_SECONDS` | 선택 | `28800`(8시간) | 개발자 콘솔 세션 TTL |

@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     console_lockout_threshold: int = Field(default=5, ge=1)
     console_lockout_global_threshold: int = Field(default=50, ge=1)
     console_lockout_window_seconds: int = Field(default=15 * 60, gt=0)
+    # Origins the console's own page is served from, whitespace-separated. Required, and
+    # required to be non-empty: the check it feeds refuses every state-changing console
+    # request whose Origin is not one of these, so a default would be a guard that switches
+    # itself off wherever nobody configured it. The cookie is SameSite=Strict, and that is
+    # scoped to scheme + registrable domain -- it does not distinguish port, so a sibling
+    # app on the same host is same-site to the console. Comparing Origin exactly, port
+    # included, is the part SameSite cannot do.
+    console_allowed_origins: str = Field(min_length=1)
 
     model_config = SettingsConfigDict(
         env_prefix="LAG_",
@@ -87,6 +95,44 @@ class Settings(BaseSettings):
                 seen.add(url)
                 ordered.append(url)
         return tuple(ordered)
+
+    @field_validator("console_allowed_origins")
+    @classmethod
+    def validate_console_origins(cls, value: str) -> str:
+        origins = value.split()
+        normalized: list[str] = []
+        if not origins:
+            raise ValueError(
+                "console_allowed_origins must name at least one origin "
+                "(whitespace-separated, e.g. 'https://console.example:28000')"
+            )
+        for origin in origins:
+            parsed = urlparse(origin)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError(
+                    f"{origin!r} is not an absolute http(s) origin"
+                )
+            # An Origin header carries scheme://host[:port] and nothing else, so anything
+            # past the authority would compare equal to no browser value that ever arrives
+            # -- a rule that silently refuses everything rather than refusing what it names.
+            if parsed.path or parsed.query or parsed.fragment or parsed.username:
+                raise ValueError(
+                    f"{origin!r} must be scheme://host[:port] with no path, query, or "
+                    "credentials -- an Origin header never carries them"
+                )
+            # Store what was inspected, not what was typed. The two come apart in ways that
+            # read as harmless and are not: `urlparse("https://h:1?").query` is the empty
+            # string, so a trailing `?` clears every check above and stays in the value,
+            # where it can equal no Origin a browser ever sends. Case is the same story from
+            # the other side -- browsers serialize the host lowercase, so an uppercase entry
+            # matches nothing. Both fail closed, which is the quiet kind: the gateway starts,
+            # and the console refuses at the first sign-in.
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}".lower())
+        return " ".join(normalized)
+
+    @property
+    def console_allowed_origin_set(self) -> frozenset[str]:
+        return frozenset(self.console_allowed_origins.split())
 
     @field_validator("redis_key_prefix")
     @classmethod

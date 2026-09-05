@@ -42,6 +42,7 @@ def test_lifespan_closes_initialized_clients_when_startup_fails(monkeypatch: pyt
         secret_pepper="pepper-for-startup-test",
         admin_token="admin-token-for-startup-test",
         upstream_timeout_seconds=1,
+        console_allowed_origins="https://testserver",
         redis_key_prefix="lagtest",
     )
 

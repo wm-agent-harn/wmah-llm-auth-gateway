@@ -54,7 +54,46 @@ from llm_auth_gateway.vault import (
 )
 
 
-router = APIRouter(prefix="/console", tags=["console"])
+# GET and HEAD are not state changing, and a top-level browser navigation to /console sends
+# no Origin at all -- requiring one there would refuse the page that carries the console.
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+
+def require_allowed_origin(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> None:
+    """Refuse a state-changing console request that does not come from the console.
+
+    The session cookie is `SameSite=Strict`, and that is scoped to scheme + registrable
+    domain: it does not distinguish port. Every sibling app on this host is therefore
+    same-site to the console and its requests carry this cookie -- and since the console was
+    written, an nginx front door went up beside it serving the ops console and Grafana. The
+    JSON content type is not a boundary either; a same-site document's fetch sets it freely
+    and CORS does not involve itself in same-site requests.
+
+    Origin is compared exactly, port included, which is the part `SameSite` cannot do. This
+    supplements the cookie attribute rather than replacing it.
+
+    Fail-closed includes absence. A browser sends Origin on every unsafe-method request, so
+    a missing one is not a browser doing what browsers do -- and treating it as permission
+    would leave the check passing for exactly the caller that declines to identify itself.
+    """
+    if request.method in _SAFE_METHODS:
+        return
+    origin = request.headers.get("origin")
+    if origin is None or origin not in settings.console_allowed_origin_set:
+        raise _error_response(status.HTTP_403_FORBIDDEN, {"error": "origin_not_allowed"})
+
+
+router = APIRouter(
+    prefix="/console",
+    tags=["console"],
+    # Declared on the router, not on each route. A route added later inherits the check
+    # instead of having to remember it, which is the difference between a boundary and a
+    # convention.
+    dependencies=[Depends(require_allowed_origin)],
+)
 
 CONSOLE_ACTOR_KIND = "console_user"
 
