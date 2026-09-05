@@ -363,3 +363,53 @@ def test_a_key_issued_during_the_sweep_does_not_survive_the_offboarding(app_clie
         assert racing.issued_kid in detail["remaining_kids"], (
             "the call failed but did not name the key it left live"
         )
+
+
+class AccountVanishesBeforeDelete:
+    """An account store whose delete finds nothing, the way a concurrent DELETE leaves it."""
+
+    def __init__(self, inner) -> None:
+        self._inner = inner
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def delete(self, username: str) -> bool:
+        return False
+
+
+def test_nothing_claims_an_offboarding_that_did_not_happen(app_client, caplog) -> None:
+    """The audit line is the only record an offboarding with no keys leaves at all.
+
+    Written before the deletion it asserted one on the path where the deletion finds nothing
+    -- a plain DELETE landing first, say -- and answered 404 immediately after saying it had
+    offboarded. The truth of that state is that the keys are dead and this call is not what
+    removed the account.
+    """
+    client, _upstream, _settings = app_client
+    app = client.app
+    create_account(client)
+
+    from llm_auth_gateway.dependencies import get_console_accounts
+
+    previous = app.dependency_overrides.get(get_console_accounts)
+    app.dependency_overrides[get_console_accounts] = lambda: AccountVanishesBeforeDelete(
+        app.state.console_accounts
+    )
+    try:
+        with caplog.at_level("INFO", logger="llm_auth_gateway.audit"):
+            response = client.post(
+                "/admin/console/users/alice/offboard", headers=admin_headers()
+            )
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_console_accounts, None)
+        else:
+            app.dependency_overrides[get_console_accounts] = previous
+
+    assert response.status_code == 404, response.text
+    assert not [
+        record
+        for record in caplog.records
+        if record.getMessage() == "lag_console_account_offboarded"
+    ], "the audit line claims an offboarding the 404 path never performed"
