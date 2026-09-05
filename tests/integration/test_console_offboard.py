@@ -261,3 +261,105 @@ def test_a_revoke_that_fails_leaves_the_account_in_place(app_client) -> None:
         ).status_code
         in (200, 401)
     )
+
+
+class IssuesOneKeyMidSweep:
+    """A vault that lets the account's holder issue one more key while the sweep is running.
+
+    Not a hypothetical interleaving. Every `await` in the handler's revoke loop is a real
+    yield point, the account is still alive until the deletion, and the holder is the one
+    person with a motive to act during their own offboarding. The scope key is
+    (owner, team, project), so issuing under a different project does not even collide.
+    """
+
+    def __init__(self, inner, *, owner: str, team: str, project: str, pepper: str) -> None:
+        self._inner = inner
+        self._owner, self._team, self._project, self._pepper = owner, team, project, pepper
+        self._armed = True
+        self.issued_kid: str | None = None
+        self.issued_secret: str | None = None
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def revoke_secret(self, kid: str):
+        result = await self._inner.revoke_secret(kid)
+        if self._armed:
+            self._armed = False
+            from llm_auth_gateway.secrets import generate_gateway_secret
+
+            parts = generate_gateway_secret()
+            record = await self._inner.create_secret_record(
+                parts=parts,
+                pepper=self._pepper,
+                owner=self._owner,
+                team=self._team,
+                project=self._project,
+                label="mid-sweep",
+                ttl_seconds=3600,
+            )
+            self.issued_kid = record.kid
+            self.issued_secret = parts.raw_secret
+        return result
+
+
+def test_a_key_issued_during_the_sweep_does_not_survive_the_offboarding(app_client) -> None:
+    """The state the docstring used to call unreachable, reached.
+
+    Before the second sweep this answered 200 with a `revoked_kids` that looked complete,
+    the account was gone, and the key issued mid-window still opened the door for its whole
+    TTL. "Account deleted, keys still live" is the one state this route exists to prevent,
+    and an operator reading that 200 had no way to know they were in it.
+
+    Either outcome is acceptable here and both are checked: the key is revoked too, or the
+    call fails loudly naming it. What is not acceptable is a 200 and a live key.
+    """
+    client, _upstream, settings = app_client
+    app = client.app
+    create_account(client)
+    issue_key(client, "alice", "wm-team", "p1")
+
+    from llm_auth_gateway.dependencies import get_vault
+
+    racing = IssuesOneKeyMidSweep(
+        app.state.vault,
+        owner="alice",
+        team="wm-team",
+        project="p2",
+        pepper=settings.secret_pepper,
+    )
+    previous = app.dependency_overrides.get(get_vault)
+    app.dependency_overrides[get_vault] = lambda: racing
+    try:
+        response = client.post(
+            "/admin/console/users/alice/offboard", headers=admin_headers()
+        )
+    finally:
+        if previous is None:
+            app.dependency_overrides.pop(get_vault, None)
+        else:
+            app.dependency_overrides[get_vault] = previous
+
+    assert racing.issued_kid is not None, "the probe never issued a key inside the window"
+
+    opens_door = client.post(
+        "/v1/chat/completions",
+        headers={"Authorization": f"Bearer {racing.issued_secret}"},
+        json={"model": "m", "messages": [{"role": "user", "content": "ping"}]},
+    )
+
+    if response.status_code == 200:
+        assert opens_door.status_code == 401, (
+            "the offboarding reported success while a key issued during it still works — "
+            f"kid {racing.issued_kid} answered {opens_door.status_code} at the proxy"
+        )
+        assert racing.issued_kid in response.json()["revoked_kids"], (
+            "the key issued mid-sweep is not named among the revoked ones"
+        )
+    else:
+        assert response.status_code == 500, response.text
+        detail = response.json()["detail"]
+        assert detail["error"] == "offboard_incomplete"
+        assert racing.issued_kid in detail["remaining_kids"], (
+            "the call failed but did not name the key it left live"
+        )
