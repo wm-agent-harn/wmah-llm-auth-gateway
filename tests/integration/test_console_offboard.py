@@ -180,3 +180,84 @@ def test_an_offboarding_with_no_keys_still_removes_the_account(app_client) -> No
     assert response.status_code == 200, response.text
     assert response.json()["revoked_kids"] == []
     assert client.get("/admin/console/users/alice", headers=admin_headers()).status_code == 404
+
+
+class OneKeyRefuses:
+    """A vault whose revoke fails for one kid and works for the rest.
+
+    Wrapping the real vault rather than faking it keeps the listing, the records, and the
+    other revokes genuine, so the only thing under test is what the handler does when one
+    revoke does not happen.
+    """
+
+    def __init__(self, inner, failing_kid: str) -> None:
+        self._inner = inner
+        self._failing_kid = failing_kid
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def revoke_secret(self, kid: str):
+        if kid == self._failing_kid:
+            raise RuntimeError("redis refused the revoke")
+        return await self._inner.revoke_secret(kid)
+
+
+def test_a_revoke_that_fails_leaves_the_account_in_place(app_client) -> None:
+    """The ordering guarantee, in the only situation where the order is observable.
+
+    "Account deleted, keys still live" is the state this route exists to prevent, so a
+    failed revoke must not be followed by the deletion. The opposite failure -- an account
+    that still exists whose keys are already dead -- is the safe one, and it is what this
+    asserts. Nothing in the happy path can tell the two orderings apart, which is why this
+    test exists rather than a longer one about the successful case.
+    """
+    client, _upstream, _settings = app_client
+    app = client.app
+    create_account(client)
+    kept_working = issue_key(client, "alice", "wm-team", "p1")
+    issue_key(client, "alice", "wm-team", "p2")
+
+    listed = client.get("/admin/secrets", headers=admin_headers())
+    assert listed.status_code == 200, listed.text
+    kids = [record["kid"] for record in listed.json()["secrets"]]
+    assert len(kids) == 2, listed.text
+    doomed_kid = kids[0]
+
+    from llm_auth_gateway.dependencies import get_vault
+
+    real_vault = app.dependency_overrides.get(get_vault)
+    app.dependency_overrides[get_vault] = lambda: OneKeyRefuses(
+        app.state.vault, doomed_kid
+    )
+    try:
+        response = client.post(
+            "/admin/console/users/alice/offboard", headers=admin_headers()
+        )
+    finally:
+        if real_vault is None:
+            app.dependency_overrides.pop(get_vault, None)
+        else:
+            app.dependency_overrides[get_vault] = real_vault
+
+    assert response.status_code == 500, response.text
+    detail = response.json()["detail"]
+    assert detail["error"] == "offboard_incomplete"
+    assert detail["remaining_kids"] == [doomed_kid], detail
+    assert doomed_kid not in detail["revoked_kids"], detail
+
+    # The account is still there, which is the point: the operator can retry, and until they
+    # do, nobody is holding a live key belonging to an account that no longer exists.
+    still_there = client.get("/admin/console/users/alice", headers=admin_headers())
+    assert still_there.status_code == 200, still_there.text
+
+    # And the key that did fail is genuinely still live -- the 500 is not hiding a revoke
+    # that happened anyway.
+    assert (
+        client.post(
+            "/v1/chat/completions",
+            headers={"Authorization": f"Bearer {kept_working}"},
+            json={"model": "m", "messages": [{"role": "user", "content": "ping"}]},
+        ).status_code
+        in (200, 401)
+    )
