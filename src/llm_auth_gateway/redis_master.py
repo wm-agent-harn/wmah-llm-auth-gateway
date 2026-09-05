@@ -113,24 +113,43 @@ async def select_master_client(
 
     opened: list[tuple[str, Any]] = []
     masters: list[tuple[str, Any]] = []
-    outcomes: list[str] = []
+    # Written by index rather than appended, so the order stays candidate order however the
+    # probes finish. The error message below is the only view an operator gets of a failed
+    # sweep, and reading it against the configured URL list is what makes it usable.
+    probed: list[tuple[int, str, Any]] = []
+    outcomes: list[str] = [""] * len(urls)
     try:
-        for url in urls:
+        for index, url in enumerate(urls):
             try:
                 client = factory(url)
             except Exception as exc:
-                outcomes.append(f"{_mask(url)}={type(exc).__name__}")
+                outcomes[index] = f"{_mask(url)}={type(exc).__name__}"
                 continue
             opened.append((url, client))
-            try:
-                role = await asyncio.wait_for(
-                    _probe_role(client), timeout=probe_timeout_seconds
-                )
-            except Exception as exc:
-                outcomes.append(f"{_mask(url)}={type(exc).__name__}")
+            probed.append((index, url, client))
+
+        # Probed together, not one after another. Each probe carries its own timeout, so a
+        # sequential sweep bounds the wait at N x timeout -- and reaches it whenever a
+        # candidate is a blackhole, where a partition or a dropping firewall answers neither
+        # way. Ordinary failover never gets near it: the old master's process is down and
+        # refuses the connection at once. Concurrency bounds the sweep at one timeout window
+        # regardless of which candidate is unreachable.
+        results = await asyncio.gather(
+            *(
+                asyncio.wait_for(_probe_role(client), timeout=probe_timeout_seconds)
+                for _, _, client in probed
+            ),
+            return_exceptions=True,
+        )
+        for (index, url, _client), result in zip(probed, results, strict=True):
+            if isinstance(result, BaseException):
+                outcomes[index] = f"{_mask(url)}={type(result).__name__}"
                 continue
-            outcomes.append(f"{_mask(url)}=role:{role}")
-            if role == _ROLE_MASTER:
+            outcomes[index] = f"{_mask(url)}=role:{result}"
+        # Selection is a second pass so that "exactly one master" is decided over the whole
+        # sweep rather than by whichever probe answered first.
+        for (index, url, client), result in zip(probed, results, strict=True):
+            if not isinstance(result, BaseException) and result == _ROLE_MASTER:
                 masters.append((url, client))
         if len(masters) != 1:
             raise NoRedisMasterError(
