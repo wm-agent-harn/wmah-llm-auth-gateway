@@ -15,9 +15,12 @@ itself (a cross-site Origin still gets 201), and pinning only that would be back
 `/admin/*` ever grew a cookie-authenticated path, that test would keep passing and would
 defend the exclusion instead of questioning it.
 
-🔴 The prose stripper below is duplicated from `tests/security/test_console_admin_auth.py`,
-where wmah-llm-auth-gateway#29 introduces it. Two branches need it before either has landed;
-fold them together once both are on `dev`.
+🔴 The prose stripper below is a **copy**. The original is `_code_without_prose` in
+`tests/security/test_console_admin_auth.py`, added by wmah-llm-auth-gateway#29 — that is the
+one to keep. Two branches needed it before either had landed (#29 is based on `dev`, this is
+based on #52), and sharing it would have meant rebasing one onto the other for no other
+reason. Fold this one into the original once both are on `dev`; if they have drifted by
+then, the original wins.
 """
 
 from __future__ import annotations
