@@ -57,3 +57,63 @@ def test_invalid_urls_fail_validation() -> None:
             admin_token="admin-token-for-url-test",
             upstream_timeout_seconds=1,
         )
+
+
+def test_console_allowed_origins_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#33. Absence has to stop the app, not switch the check off.
+
+    The Origin comparison is the console's only defence against a same-site sibling on
+    another port, and a default would leave it passing everywhere nobody set the value --
+    which is every deployment that upgrades without reading the changelog.
+    """
+    for name, value in REQUIRED_ENV.items():
+        if name != "LAG_CONSOLE_ALLOWED_ORIGINS":
+            monkeypatch.setenv(name, value)
+    monkeypatch.delenv("LAG_CONSOLE_ALLOWED_ORIGINS", raising=False)
+
+    with pytest.raises(ValidationError) as excinfo:
+        load_settings()
+
+    assert "console_allowed_origins" in str(excinfo.value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "",
+        "   ",
+        # An Origin header is scheme://host[:port] and nothing else, so a rule carrying more
+        # would match no value a browser ever sends -- refusing everything while reading as
+        # if it named something.
+        "https://console.local/console",
+        "https://console.local?x=1",
+        "https://user:pw@console.local",
+        "console.local:28000",
+        "ftp://console.local",
+    ],
+)
+def test_an_origin_that_could_never_match_is_rejected_at_load(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    for name, env_value in REQUIRED_ENV.items():
+        monkeypatch.setenv(name, env_value)
+    monkeypatch.setenv("LAG_CONSOLE_ALLOWED_ORIGINS", value)
+
+    with pytest.raises(ValidationError):
+        load_settings()
+
+
+def test_several_origins_are_split_on_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in REQUIRED_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv(
+        "LAG_CONSOLE_ALLOWED_ORIGINS",
+        "  https://console.local:28000   http://127.0.0.1:8000 ",
+    )
+
+    settings = load_settings()
+
+    assert settings.console_allowed_origin_set == {
+        "https://console.local:28000",
+        "http://127.0.0.1:8000",
+    }
