@@ -21,11 +21,8 @@ a page branching on a code nothing sends is a branch that is never taken and nev
 
 from __future__ import annotations
 
-import ast
 import re
-from pathlib import Path
 
-import llm_auth_gateway.routers.console as console_router
 
 # _branch_body matches braces rather than searching a whole function, which is what keeps an
 # assertion about one arm from being satisfied by another. Re-implementing it here would put
@@ -35,11 +32,6 @@ from tests.security.test_console_page_invariants import _branch_body, page_code
 
 SESSION_ENDED = "Your session is no longer valid. Sign in again."
 
-ROUTER_SOURCE = Path(console_router.__file__).read_text(encoding="utf-8")
-ERROR_HELPER = "_error_response"
-UNAUTHORIZED = "HTTP_401_UNAUTHORIZED"
-KEY_ROUTES = ("list_my_keys", "issue_my_key", "revoke_my_key")
-SESSION_DEPENDENCY = "require_console_session"
 
 # The three signed-in fetch calls, by the literal each one opens with.
 KEY_LIST = '/console/keys")'
@@ -77,91 +69,12 @@ def _shared_check() -> str:
     return body[1].split("\n  }", 1)[0]
 
 
-def _refusals_raised_by(function_name: str) -> set[tuple[str, str]]:
-    """The (status name, error code) pairs one router function raises through the helper.
-
-    Its own body only. Every unreadable call raises rather than being skipped: a silent skip
-    would not weaken the assertions below, it would empty them.
-    """
-    tree = ast.parse(ROUTER_SOURCE)
-    target = next(
-        (
-            node
-            for node in ast.walk(tree)
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-            and node.name == function_name
-        ),
-        None,
-    )
-    assert target is not None, f"routers/console.py no longer defines {function_name}"
-
-    refusals: set[tuple[str, str]] = set()
-    for call in ast.walk(target):
-        if not isinstance(call, ast.Call):
-            continue
-        if not isinstance(call.func, ast.Name) or call.func.id != ERROR_HELPER:
-            continue
-        keywords = {keyword.arg: keyword.value for keyword in call.keywords}
-        http_status = call.args[0] if call.args else keywords.get("status_code")
-        detail = call.args[1] if len(call.args) > 1 else keywords.get("detail")
-        assert isinstance(http_status, ast.Attribute), (
-            f"{function_name} line {call.lineno}: this check can only read a status named "
-            "through fastapi's status module"
-        )
-        assert isinstance(detail, ast.Dict), (
-            f"{function_name} line {call.lineno}: this check can only read a dict literal "
-            "detail, and a refusal it cannot read is a refusal it cannot vouch for"
-        )
-        code = next(
-            (
-                value.value
-                for key, value in zip(detail.keys, detail.values, strict=True)
-                if isinstance(key, ast.Constant)
-                and key.value == "error"
-                and isinstance(value, ast.Constant)
-                and isinstance(value.value, str)
-            ),
-            None,
-        )
-        assert code is not None, f"{function_name} line {call.lineno}: detail has no literal error code"
-        refusals.add((http_status.attr, code))
-    return refusals
-
-
-def test_the_key_routes_have_exactly_one_meaning_for_401() -> None:
-    """The premise the shared check rests on, in the one shape the cross-boundary gate misses.
-
-    `test_console_error_contract` reads the router's codes *per status, not per route*, and
-    reads the page's branches per handler slice. The branch this change relies on lives in a
-    shared helper above the first `api("`, so it is outside every slice that gate inspects --
-    the three key handlers now contain no `response.status ===` branch at all.
-
-    That does not blind it completely, and the difference was measured rather than assumed:
-
-    - a key route raising a *new* 401 code -> that gate fails too, because the password
-      handler explains 401 and can no longer account for every code carried there.
-    - a key route raising a code the password handler *already* explains -- `invalid_
-      credentials` -- -> that gate stays green. Nothing changed about the set of codes 401
-      carries, and no key handler claims to explain the status. The page would then report
-      "Could not revoke key ..." for someone whose credentials were the problem.
-
-    The second case is what this test is for. It reads each function's own body, so a 401
-    introduced through some new helper these routes call would still slip past; resolving
-    codes per route in general belongs in that gate, not here.
-    """
-    for name in KEY_ROUTES:
-        raised = {status for status, _ in _refusals_raised_by(name)}
-        assert UNAUTHORIZED not in raised, (
-            f"{name} now raises its own 401. The page's key paths explain 401 through one "
-            "shared check that assumes the session is the only thing it can mean, so this "
-            "refusal would be reported as the action having failed."
-        )
-
-    guard = {code for status, code in _refusals_raised_by(SESSION_DEPENDENCY) if status == UNAUTHORIZED}
-    assert guard == {"unauthenticated"}, (
-        f"{SESSION_DEPENDENCY} now answers 401 with {sorted(guard)}. page.py branches on "
-        '"unauthenticated" alone, so every other code here reaches the generic message.'
-    )
+# The narrow substitute that used to sit here -- an AST read of the three key routes'
+# own bodies, asserting none of them raises its own 401 -- is gone. It existed because
+# `test_console_error_contract` read the router per status rather than per route, and #52
+# moved that resolution into the gate itself: a key route raising a code the password form
+# already explains now fails there, and so does a 401 introduced through a helper these
+# routes call, which this one never could see.
 
 
 def test_one_situation_gets_one_sentence() -> None:
