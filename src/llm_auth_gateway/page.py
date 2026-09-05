@@ -260,17 +260,18 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     var generation = signedInGeneration;
     api("/console/keys").then(function (response) {
       if (response.ok) { return response.json(); }
-      // A session that ended is the one refusal this arm answers. It used to end the chain
-      // here in silence, leaving a table of rows the server would no longer serve and
-      // nothing on screen to say why the next click would be refused.
-      //
-      // Every other refusal is still silent: this list has no generic failure message the
-      // way issue and revoke do, so a Redis failover answering 503 still leaves the previous
-      // snapshot standing under live Revoke buttons. That is a separate gap and it is left
-      // open here on purpose -- closing it means deciding whether a failed refresh may
-      // overwrite the "Key ... revoked." that a successful revoke has just announced.
+      // Two different things can refuse this, and the person needs to be told which. A
+      // session that ended puts the sign-in form back up; anything else leaves the rows
+      // already on screen standing under live Revoke buttons, now a snapshot of unknown
+      // age. A Redis failover answering 503 is the ordinary way to reach the second.
       return errorCode(response).then(function (code) {
-        handledSessionEnd(response, code, generation);
+        if (handledSessionEnd(response, code, generation)) { return null; }
+        // announce() adds to the line rather than replacing it, which is what makes saying
+        // this safe at all: revoke announces "Key ... revoked." and *then* refreshes here,
+        // so a sentence written over that one would delete the only record of something
+        // that cannot be undone. The rows are left up for the same reason -- clearing them
+        // would take away the kid the person just acted on.
+        announce("Could not refresh the key list. What is shown may be out of date.");
         return null;
       });
     }).then(function (body) {
