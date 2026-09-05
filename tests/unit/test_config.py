@@ -103,6 +103,38 @@ def test_an_origin_that_could_never_match_is_rejected_at_load(
         load_settings()
 
 
+@pytest.mark.parametrize(
+    ("written", "stored"),
+    [
+        # A trailing `?` or `#` clears every component check -- urlparse gives the empty
+        # string for both -- and then stays in the value, where it can equal no Origin a
+        # browser ever sends. The test above names the property "could never match"; these
+        # are the inputs that satisfy it while passing.
+        ("https://c.example:28000?", "https://c.example:28000"),
+        ("https://c.example:28000#", "https://c.example:28000"),
+        # Browsers serialize the host lowercase, so an uppercase entry matches nothing.
+        ("https://C.EXAMPLE:28000", "https://c.example:28000"),
+        ("HTTPS://C.Example:28000", "https://c.example:28000"),
+    ],
+)
+def test_an_origin_is_stored_as_the_thing_that_was_inspected(
+    monkeypatch: pytest.MonkeyPatch, written: str, stored: str
+) -> None:
+    """The validator checked components and returned the raw string; the two came apart.
+
+    Failing closed is the quiet direction here, which is why it needs a test rather than a
+    deployment: the gateway starts, and the console refuses every sign-in with
+    `403 origin_not_allowed` until someone works out that the value has a stray character in
+    it. That is the exact outcome the validator's own comment warns against -- "a rule that
+    silently refuses everything rather than refusing what it names".
+    """
+    for name, value in REQUIRED_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("LAG_CONSOLE_ALLOWED_ORIGINS", written)
+
+    assert load_settings().console_allowed_origin_set == {stored}
+
+
 def test_several_origins_are_split_on_whitespace(monkeypatch: pytest.MonkeyPatch) -> None:
     for name, value in REQUIRED_ENV.items():
         monkeypatch.setenv(name, value)

@@ -100,6 +100,7 @@ class Settings(BaseSettings):
     @classmethod
     def validate_console_origins(cls, value: str) -> str:
         origins = value.split()
+        normalized: list[str] = []
         if not origins:
             raise ValueError(
                 "console_allowed_origins must name at least one origin "
@@ -119,7 +120,15 @@ class Settings(BaseSettings):
                     f"{origin!r} must be scheme://host[:port] with no path, query, or "
                     "credentials -- an Origin header never carries them"
                 )
-        return " ".join(origins)
+            # Store what was inspected, not what was typed. The two come apart in ways that
+            # read as harmless and are not: `urlparse("https://h:1?").query` is the empty
+            # string, so a trailing `?` clears every check above and stays in the value,
+            # where it can equal no Origin a browser ever sends. Case is the same story from
+            # the other side -- browsers serialize the host lowercase, so an uppercase entry
+            # matches nothing. Both fail closed, which is the quiet kind: the gateway starts,
+            # and the console refuses at the first sign-in.
+            normalized.append(f"{parsed.scheme}://{parsed.netloc}".lower())
+        return " ".join(normalized)
 
     @property
     def console_allowed_origin_set(self) -> frozenset[str]:

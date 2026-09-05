@@ -240,8 +240,11 @@ def make_client(redis_url: str, redis_key_prefix: str):
             create_app(settings),
             base_url="https://testserver",
             # Browsers send Origin on every unsafe-method request; httpx does not, so the
-            # default here is what makes the client behave like the one the console runs
-            # in. A test that means to arrive without it passes headers={"Origin": None}.
+            # default here is what makes the client behave like the one the console runs in.
+            # A test that means to arrive without one removes it from the client for the
+            # duration of the call -- see `without_origin` in
+            # tests/integration/test_console_origin.py. Passing headers={"Origin": None}
+            # does not work: httpx raises on a None header value rather than dropping it.
             headers={"Origin": SENTINEL_CONSOLE_ORIGIN},
         )
         client.__enter__()
