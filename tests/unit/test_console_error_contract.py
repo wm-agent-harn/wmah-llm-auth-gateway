@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import ast
 import re
+from typing import Any
 from pathlib import Path
 
 from fastapi import status
@@ -153,23 +154,39 @@ FUNCTIONS: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {
 
 
 def _hands_control_to(node: ast.AST) -> set[str]:
-    """Everything a function can refuse through, other than its own body.
+    """The module-level functions this one calls in its own body.
 
-    `Depends(require_console_session)` raises on the caller's behalf as surely as a helper
-    the body calls, and for three of these routes it is the only refusal they have. The walk
-    covers the signature as well as the body, which is where those dependencies are declared.
+    Dependencies are deliberately NOT read here. They used to be, by matching the spelling
+    `Depends(` in the signature -- and `Security` is a `Depends` subclass that behaves
+    identically at runtime, so one route written `Security(require_console_session)` read as
+    having no dependency at all and the 401 it raises stopped being attributed to that route.
+    They now come from the route's live dependency tree instead (`_dependency_names`), which
+    cannot be fooled by how the call is spelled.
     """
-    handed: set[str] = set()
-    for child in ast.walk(node):
-        if not isinstance(child, ast.Call) or not isinstance(child.func, ast.Name):
-            continue
-        if child.func.id == "Depends":
-            for argument in child.args:
-                if isinstance(argument, ast.Name):
-                    handed.add(argument.id)
-        else:
-            handed.add(child.func.id)
-    return handed
+    return {
+        child.func.id
+        for child in ast.walk(node)
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Name)
+    }
+
+
+def _dependency_names(dependant: Any) -> set[str]:
+    """Every function FastAPI will run for one route, read from the tree it built.
+
+    Ask the live object rather than the source text. A dependency declared any way FastAPI
+    accepts it is in this tree -- including the ones the router declares once for every
+    route it carries, which no route signature mentions -- and nothing about how the call
+    is spelled reaches here.
+    """
+    names: set[str] = set()
+    pending = list(dependant.dependencies)
+    while pending:
+        current = pending.pop()
+        name = getattr(current.call, "__name__", None)
+        if name is not None:
+            names.add(name)
+        pending.extend(current.dependencies)
+    return names
 
 
 def _refusals_reachable_from(name: str, seen: frozenset[str]) -> dict[int, set[str]]:
@@ -192,27 +209,6 @@ def _refusals_reachable_from(name: str, seen: frozenset[str]) -> dict[int, set[s
     return reachable
 
 
-def _router_level_dependencies() -> set[str]:
-    """The dependencies the router declares once for every route it carries.
-
-    These are not in any route function's signature, so following signatures alone loses
-    them entirely -- and a refusal raised for every console route is the last one that
-    should go unattributed. #33 declares the Origin check here rather than per route, so a
-    route added later inherits it.
-    """
-    names: set[str] = set()
-    for dependency in console_router.router.dependencies:
-        function = getattr(dependency, "dependency", None)
-        name = getattr(function, "__name__", None)
-        assert name in FUNCTIONS, (
-            f"the console router declares a dependency ({name!r}) that is not a "
-            "module-level function of routers/console.py; this gate reads that source and "
-            "cannot follow it, and it applies to every route"
-        )
-        names.add(name)
-    return names
-
-
 def _emitted_by_path() -> dict[str, dict[int, set[str]]]:
     """Refusals keyed by the literal path prefix a caller writes to reach them.
 
@@ -231,7 +227,7 @@ def _emitted_by_path() -> dict[str, dict[int, set[str]]]:
         )
         literal = route.path.split("{", 1)[0]
         by_path.setdefault(literal, {})
-        for source in {name} | ROUTER_DEPENDENCIES:
+        for source in {name} | _dependency_names(route.dependant):
             for http_status, codes in _refusals_reachable_from(source, frozenset()).items():
                 by_path[literal].setdefault(http_status, set()).update(codes)
     return by_path
@@ -315,7 +311,6 @@ def _ui_handlers() -> list[tuple[str, str]]:
     return [(part.split('"', 1)[0], _with_helpers_it_calls(part)) for part in slices]
 
 
-ROUTER_DEPENDENCIES = _router_level_dependencies()
 EMITTED, CALL_SITES = _emitted_refusals()
 EMITTED_BY_PATH = _emitted_by_path()
 
