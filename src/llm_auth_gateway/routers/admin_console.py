@@ -14,7 +14,10 @@ from llm_auth_gateway.console_accounts import (
     generate_temporary_password,
     hash_password,
 )
-from llm_auth_gateway.audit import append_lifecycle_event
+from llm_auth_gateway.audit import (
+    append_console_lifecycle_event,
+    append_lifecycle_event,
+)
 from llm_auth_gateway.dependencies import (
     get_console_accounts,
     get_hash_slots,
@@ -64,9 +67,10 @@ async def _hash_under_slot(slots: HashSlots, password: str) -> tuple[str, str]:
 )
 async def create_console_user(
     payload: ConsoleUserCreateRequest,
-    _admin_actor: Annotated[dict[str, str], Depends(require_admin)],
+    admin_actor: Annotated[dict[str, str], Depends(require_admin)],
     accounts: Annotated[RedisConsoleAccountStore, Depends(get_console_accounts)],
     slots: Annotated[HashSlots, Depends(get_hash_slots)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
 ) -> dict[str, Any]:
     temporary_password = generate_temporary_password()
     password_hash, password_salt = await _hash_under_slot(slots, temporary_password)
@@ -80,6 +84,16 @@ async def create_console_user(
         )
     except DuplicateConsoleAccountError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, "console_user_exists") from exc
+
+    await append_console_lifecycle_event(
+        usage_store,
+        actor=admin_actor,
+        action="create",
+        route="/admin/console/users",
+        correlation_id=new_correlation_id(),
+        username=account.username,
+        team=account.team,
+    )
 
     response = account.public_dict()
     response["temporary_password"] = temporary_password
@@ -109,9 +123,10 @@ async def get_console_user(
 @router.post("/users/{username}/reset", response_model=ConsoleUserCreatedResponse)
 async def reset_console_user_password(
     username: str,
-    _admin_actor: Annotated[dict[str, str], Depends(require_admin)],
+    admin_actor: Annotated[dict[str, str], Depends(require_admin)],
     accounts: Annotated[RedisConsoleAccountStore, Depends(get_console_accounts)],
     slots: Annotated[HashSlots, Depends(get_hash_slots)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
 ) -> dict[str, Any]:
     if await accounts.get(username) is None:
         raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found")
@@ -126,6 +141,16 @@ async def reset_console_user_password(
     except ConsoleAccountNotFoundError as exc:
         raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found") from exc
 
+    await append_console_lifecycle_event(
+        usage_store,
+        actor=admin_actor,
+        action="reset",
+        route=f"/admin/console/users/{username}/reset",
+        correlation_id=new_correlation_id(),
+        username=account.username,
+        team=account.team,
+    )
+
     response = account.public_dict()
     response["temporary_password"] = temporary_password
     return response
@@ -134,11 +159,27 @@ async def reset_console_user_password(
 @router.delete("/users/{username}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_console_user(
     username: str,
-    _admin_actor: Annotated[dict[str, str], Depends(require_admin)],
+    admin_actor: Annotated[dict[str, str], Depends(require_admin)],
     accounts: Annotated[RedisConsoleAccountStore, Depends(get_console_accounts)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
 ) -> None:
+    # Read first only to carry the team onto the audit event. The delete's own return value
+    # stays the authority on the 404, so an account that disappears in between is still
+    # reported missing rather than recorded as removed -- and the event then carries a null
+    # team rather than a guessed one.
+    account = await accounts.get(username)
     if not await accounts.delete(username):
         raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found")
+
+    await append_console_lifecycle_event(
+        usage_store,
+        actor=admin_actor,
+        action="delete",
+        route=f"/admin/console/users/{username}",
+        correlation_id=new_correlation_id(),
+        username=username,
+        team=account.team if account is not None else None,
+    )
 
 
 def _offboard_incomplete(
@@ -293,6 +334,20 @@ async def offboard_console_user(
             "lag_route": route,
             "lag_revoked_count": len(revoked),
         },
+    )
+
+    # The ledger event, sharing the correlation id with the per-key revoke events above so
+    # the whole offboarding reads as one act. It is what makes an offboarding visible for
+    # someone who held no keys at all -- that case produces no revoke event, and used to
+    # leave the ledger with nothing.
+    await append_console_lifecycle_event(
+        usage_store,
+        actor=admin_actor,
+        action="offboard",
+        route=route,
+        correlation_id=correlation_id,
+        username=account.username,
+        team=account.team,
     )
 
     return {

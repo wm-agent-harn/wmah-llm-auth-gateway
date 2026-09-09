@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ CANONICAL_EMPTY_PROJECT = ""
 class UsageEventKind(StrEnum):
     PROXY_USAGE = "proxy_usage"
     ADMIN_LIFECYCLE = "admin_lifecycle"
+    CONSOLE_LIFECYCLE = "console_lifecycle"
+    LEDGER_GAP = "ledger_gap"
 
 
 class UsageEventType(StrEnum):
@@ -24,6 +27,13 @@ class UsageEventType(StrEnum):
 
 
 UsageEventPhase = UsageEventType
+
+
+class ConsoleLifecycleAction(StrEnum):
+    CREATE = "create"
+    RESET = "reset"
+    DELETE = "delete"
+    OFFBOARD = "offboard"
 
 
 class AdminLifecycleAction(StrEnum):
@@ -60,6 +70,9 @@ class UsageEvent:
     superseded_at: str | None = None
     superseded_by_kid: str | None = None
     replaces_kid: str | None = None
+    # ledger_gap only: how many events the stream refused, and when the gap opened.
+    lost_event_count: int | None = None
+    lost_window_start: str | None = None
 
     def __post_init__(self) -> None:
         owner = self.owner if self.owner is not None else self.subject_id
@@ -86,6 +99,23 @@ class UsageEvent:
             if missing_fields:
                 raise ValueError(
                     "admin lifecycle events require " + ", ".join(sorted(missing_fields))
+                )
+
+        if self.event_kind == UsageEventKind.LEDGER_GAP:
+            if not self.lost_event_count or self.lost_window_start in (None, ""):
+                raise ValueError(
+                    "ledger gap events require lost_event_count, lost_window_start"
+                )
+
+        if self.event_kind == UsageEventKind.CONSOLE_LIFECYCLE:
+            missing_console = [
+                name
+                for name, value in {"actor": self.actor, "action": self.action}.items()
+                if value in (None, "")
+            ]
+            if missing_console:
+                raise ValueError(
+                    "console lifecycle events require " + ", ".join(sorted(missing_console))
                 )
 
         object.__setattr__(self, "owner", owner)
@@ -128,6 +158,8 @@ class UsageEvent:
             "superseded_at": self.superseded_at,
             "superseded_by_kid": self.superseded_by_kid,
             "replaces_kid": self.replaces_kid,
+            "lost_event_count": self.lost_event_count,
+            "lost_window_start": self.lost_window_start,
         }
         for key, value in optional_values.items():
             if value is None:
@@ -152,12 +184,55 @@ class RedisUsageStore:
         self._redis = redis
         self._stream_key = usage_stream_key(key_prefix)
         self._logger = logging.getLogger("llm_auth_gateway.audit")
+        self._lost_event_count = 0
+        self._gap_window_start: str | None = None
+        self._gap_lock = asyncio.Lock()
 
     @property
     def stream_key(self) -> str:
         return self._stream_key
 
+    @property
+    def lost_event_count(self) -> int:
+        """LIFECYCLE events this process could not append and has not yet reported.
+
+        Not every lost append is counted here, and the difference is deliberate. Only the
+        swallowed ones are: `audit.py` keeps a lifecycle failure from failing a request whose
+        mutation is already committed (`#1`), so that loss would otherwise be invisible.
+        A proxy usage append (`routers/openai.py`) is not wrapped -- its failure reaches the
+        client as a failover response -- so it is neither swallowed nor counted, because
+        nothing about it is silent.
+
+        In-process on purpose: the append failed because the stream was unreachable, so a
+        counter kept in that same stream would be lost by the same fault. The consequence is
+        stated rather than hidden -- see `record_loss`.
+        """
+        return self._lost_event_count
+
+    def record_loss(self, event: UsageEvent) -> int:
+        """Count an event the stream refused. Returns the running total.
+
+        Counting is not reporting. The ledger cannot be told about a gap while it is the
+        thing that is unreachable, so the report is deferred to the next successful append
+        (`_flush_gap_marker`). If this process dies first, the count dies with it and the
+        only surviving trace is the structured ERROR log emitted by the caller -- that is the
+        residual hole of this design, and it is documented in the stream contract rather than
+        left for a reader to discover.
+        """
+        self._lost_event_count += 1
+        if self._gap_window_start is None:
+            self._gap_window_start = datetime.now(UTC).isoformat()
+        return self._lost_event_count
+
     async def append(self, event: UsageEvent) -> str:
+        entry_id = await self._xadd(event)
+        # Only now, with a working stream proven by the line above, can a pending gap be
+        # reported. Ordering matters: reporting first would fail for the same reason the
+        # lost appends did.
+        await self._flush_gap_marker()
+        return entry_id
+
+    async def _xadd(self, event: UsageEvent) -> str:
         fields = event.to_redis_fields()
         self._logger.info(
             "lag_usage_event",
@@ -172,6 +247,60 @@ class RedisUsageStore:
             },
         )
         return await self._redis.xadd(self._stream_key, fields)
+
+    async def _flush_gap_marker(self) -> None:
+        """Tell the ledger what it missed -- once, and without erasing what it still owes.
+
+        The lock is what makes "once" true, and the moment this runs is exactly the moment
+        several requests finish together: Redis coming back lets every queued append succeed
+        at once. The count is read before an `await` and settled after it, so without the
+        lock each of those appends reports the whole backlog -- N markers each claiming N --
+        and a loss recorded while a marker is in flight is erased by a blanket reset, which
+        is the silent loss this whole feature exists to end.
+
+        The fast path stays lock-free, so an append with no gap to report never contends.
+        """
+        if self._lost_event_count == 0:
+            return
+        async with self._gap_lock:
+            reported = self._lost_event_count
+            if reported == 0:
+                # Another append reported the gap while this one waited for the lock.
+                return
+            occurred_at = datetime.now(UTC).isoformat()
+            marker = UsageEvent(
+                event_kind=UsageEventKind.LEDGER_GAP,
+                correlation_id=new_correlation_id(),
+                # The locus of a ledger gap is the stream itself, not any HTTP route.
+                route=self._stream_key,
+                action="gap",
+                occurred_at=occurred_at,
+                lost_event_count=reported,
+                lost_window_start=self._gap_window_start,
+            )
+            try:
+                await self._xadd(marker)
+            except Exception:
+                self._logger.exception(
+                    "lag_ledger_gap_marker_append_failed",
+                    extra={
+                        "lag_lost_event_count": reported,
+                        "lag_lost_window_start": self._gap_window_start,
+                    },
+                )
+                return
+            # Deduct what was reported rather than zeroing. A loss recorded during the
+            # `await` above is not in `reported`, so it is still unreported and has to stay
+            # pending; zeroing would drop exactly the events this marker never named.
+            self._lost_event_count -= reported
+            self._gap_window_start = (
+                None
+                if self._lost_event_count == 0
+                # Leftovers arrived after this marker was built, so its own timestamp bounds
+                # their window from below -- wider than the truth by at most one marker
+                # write, never narrower.
+                else occurred_at
+            )
 
     async def query(
         self,
@@ -256,7 +385,19 @@ def _normalize_event(
         "project": project,
     }
 
-    if event_kind == UsageEventKind.PROXY_USAGE.value:
+    if event_kind == UsageEventKind.LEDGER_GAP.value:
+        # Its own branch, unlike console_lifecycle: a gap marker carries two fields that no
+        # other kind has, so the lifecycle field set below cannot stand in for it.
+        event.update(
+            {
+                "phase": None,
+                "event_type": None,
+                "action": fields.get("action") or None,
+                "lost_event_count": _parse_int(fields.get("lost_event_count")),
+                "lost_window_start": fields.get("lost_window_start") or None,
+            }
+        )
+    elif event_kind == UsageEventKind.PROXY_USAGE.value:
         phase = fields.get("phase") or fields.get("event_type")
         if phase is None:
             raise ValueError("proxy usage record is missing phase/event_type")
