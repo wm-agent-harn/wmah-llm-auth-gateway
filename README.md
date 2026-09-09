@@ -124,7 +124,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
-| `GET /admin/usage` | admin bearer | proxy usage와 admin lifecycle audit를 함께 읽는 단일 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`/Grafana가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
+| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 그리고 콘솔 계정 수명주기(`console_lifecycle`) audit를 함께 읽는 단일 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`/Grafana가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
 
@@ -133,6 +133,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 - Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`가 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다.
 - Admin lifecycle audit의 `actor`는 이번 wave에서 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 후속 보안 과제입니다.
 - `/admin/usage` admin lifecycle event는 issue / revoke / supersede 행위를 같은 피드에서 노출하고, reissue는 old key의 supersede event와 new key의 issue event를 한 correlation으로 남깁니다.
+- `console_lifecycle` event는 콘솔 **계정**의 create / reset / delete / offboard를 남깁니다. 계정에는 키가 없으므로 `kid`가 비고 `status_after`가 발행되지 않습니다 — 키 이벤트와 형태가 다른 것이 의도이며 근거는 [stream 계약](docs/operations/usage-stream-contract.md)에 있습니다. 오프보딩은 계정 event 1건과 폐기된 키마다의 revoke event를 한 correlation으로 남기므로, **키를 0개 들고 있던 계정의 오프보딩도 원장에 남습니다**.
 ## Redis failover 시 클라이언트 동작
 
 이 배포는 Sentinel이 없는 standalone Redis 쌍이므로, 게이트웨이가 스스로 master를 찾습니다
@@ -293,6 +294,7 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 
 ## Admin audit 한계
 
+- **콘솔 계정 수명주기**(`console_lifecycle`)의 actor도 같은 공유 bootstrap admin principal입니다 — 「누가 이 계정을 지웠는가」는 현재 "어떤 bootstrap admin이" 수준까지만 답합니다.
 - **`/admin/*` 경로**의 admin lifecycle event actor는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 따라서 그 경로의 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
 - **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user`이며 두 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
 - 따라서 `/admin/usage`는 두 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.

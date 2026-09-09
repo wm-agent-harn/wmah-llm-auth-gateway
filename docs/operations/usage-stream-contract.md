@@ -16,7 +16,7 @@
 
 | 필드 | 설명 |
 |---|---|
-| `event_kind` | discriminator: `proxy_usage` \| `admin_lifecycle` |
+| `event_kind` | discriminator: `proxy_usage` \| `admin_lifecycle` \| `console_lifecycle` |
 | `correlation_id` | 요청 상관관계 id (reissue는 old/new 이벤트가 한 correlation 공유) |
 | `route` | 호출 경로 (예: `/v1/chat/completions`) |
 | `kid` | 대상 키 id (없으면 빈 문자열) |
@@ -52,6 +52,22 @@
 | `superseded_by_kid` | lifecycle | 대체한 새 키 kid |
 | `replaces_kid` | lifecycle | 대체된 옛 키 kid |
 
+### `console_lifecycle` — 콘솔 **계정** 사건 (필드 추가 0)
+
+콘솔 계정(`:28000` `/console` 로그인 계정)의 생성·리셋·삭제·오프보딩을 기록한다. **새 필드를 하나도 도입하지 않는다** — 위 base 9 + optional 중 `actor`·`action` 둘만 쓰므로 전수는 여전히 25종이다.
+
+| 필드 | 값 |
+|---|---|
+| `event_kind` | `console_lifecycle` |
+| `action` | `create` \| `reset` \| `delete` \| `offboard` (`usage.py` `ConsoleLifecycleAction`) |
+| `owner` | **콘솔 계정 username.** 그 계정이 발급한 키도 같은 값을 `owner`로 갖으므로(`console.py`의 `owner=account.username`), `owner` 필터 하나가 계정과 그 키를 함께 답한다 |
+| `team` | 계정의 team. `delete`에서 계정이 조회와 삭제 사이에 사라졌으면 빈 문자열 |
+| `kid` | **항상 빈 문자열.** 계정 사건에는 키가 없다 |
+| `status_after` | **발행되지 않는다.** 계정 사건에는 키 상태의 대응물이 없다 |
+| `phase`/`event_type` | 발행되지 않는다 (proxy 전용) |
+
+오프보딩은 **계정 이벤트 1건 + 폐기된 키마다 `admin_lifecycle` `revoke` 1건**을 같은 `correlation_id`로 남긴다. 키를 0개 들고 있던 계정의 오프보딩은 계정 이벤트 1건만 남으며, 그 경우가 이 종류를 만든 이유다(`#57`).
+
 ### alias 규칙 (`usage.py:64-97`)
 
 - 입력 fallback: `owner`가 없으면 `subject_id`, `team`이 없으면 `subject_type`을 승계한다. **stream에는 `owner`/`team`만 발행된다** — `subject_id`/`subject_type`이라는 필드는 stream에 존재하지 않는다.
@@ -65,8 +81,23 @@
 |---|---|---|
 | 필드 **추가** | 비파괴 | 소비자는 미지 필드를 허용할 의무가 있다 (wmah-data sink는 전체 dict를 `raw` jsonb로 무손실 보존하므로 신규 필드는 sink 무수정으로 흡수된다) |
 | 필드 **rename / 삭제 / 의미 변경** | **파괴적** | 사전에 wmah-data sink 연동 확인 필수 — sink의 승격 컬럼이 조용히 NULL로 드리프트한다 (wmah-data#111 / 소비자 문서 `wmah-data/docs/lag-usage-sink.md`) |
+| `event_kind` **값 추가** | 비파괴 (실측) | 아래 「discriminator 값 추가가 비파괴인 근거」의 4개 축을 **재측정한 뒤** 추가한다. 값을 추가하면 이 레포의 응답 모델은 **반드시** 같이 넓혀야 한다 — 넓히지 않으면 그 행 하나가 `/admin/usage` **응답 전체**를 `union_tag_invalid`로 깨뜨린다 |
 
 집행 근거 테스트(사실상의 계약 테스트): `tests/unit/test_usage_events.py:29-48`(proxy 필드 전수), `:70-84`(lifecycle 필드 전수) — 필드를 바꾸면 여기가 먼저 깨진다.
+
+### discriminator 값 추가가 비파괴인 근거 (2026-09-08 실측, `#57`)
+
+`console_lifecycle`을 도입할 때 「하류가 3번째 값을 견디는가」를 축별로 실측했다. 다음에 네 번째 값을 넣을 사람은 이 네 줄을 **다시 재라** — 하류는 이 레포 밖에서 바뀐다.
+
+| 축 | 결과 | 근거 |
+|---|---|---|
+| wmah-data sink | 무영향 | `event_kind`는 화이트리스트 없는 승격 텍스트 필드다 (`src/lag_usage_sink.py` `_PROMOTED_TEXT_FIELDS`, `parse_stream_entry`) |
+| PG `lag_audit.usage_events` | 무영향 | `event_kind text NOT NULL` + not-blank CHECK뿐, enum·값 CHECK 없음 (`migration/V003__lag_audit_schema.sql`) |
+| ops-console read-model | 집계 숫자 불변 | 모든 집계가 `event_kind = '…'` 또는 `kid is not null` 게이트이고 계정 사건은 `kid`가 없다. 필터 없는 로그 피드 쿼리에만 행이 늘고, 그 쿼리는 이미 `event_kind`를 select해 라벨링한다 (`wmah-ops-console/vite.config.ts` `gatewayReadModel`) |
+| Grafana / sql_exporter | 무영향 | `lag_audit.usage_events`를 읽는 커밋된 대시보드·컬렉터가 0건 |
+| **이 레포** | **깨진다 → 같이 넓힐 것** | `schemas.py`의 `UsageEventKind` Literal·`UsageEventResponse` union, `routers/admin.py`의 쿼리 필터 Literal, `usage.py`의 `UsageEventKind` StrEnum. `_normalize_event`는 **안 고쳐도 된다** — 비-proxy를 전부 lifecycle 분기로 보내므로 이미 올바른 모양을 낸다 |
+
+**`admin_lifecycle`을 넓히지 않은 이유**: 계정 사건을 그 종류에 넣으려면 `record`·`status_after`가 optional이 되어야 하는데, 그건 위 표에서 「의미 변경 = 파괴적」에 해당하고, 무엇보다 키 이벤트가 **언제나 키 상태를 명명한다**는 불변식(`usage.py`의 lifecycle 필수 필드 검사)을 잃는다. 계정 사건을 위해 키 원장의 완전성을 내주는 거래다.
 
 ## retention / trim 소유권
 

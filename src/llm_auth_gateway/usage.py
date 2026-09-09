@@ -16,6 +16,7 @@ CANONICAL_EMPTY_PROJECT = ""
 class UsageEventKind(StrEnum):
     PROXY_USAGE = "proxy_usage"
     ADMIN_LIFECYCLE = "admin_lifecycle"
+    CONSOLE_LIFECYCLE = "console_lifecycle"
 
 
 class UsageEventType(StrEnum):
@@ -24,6 +25,13 @@ class UsageEventType(StrEnum):
 
 
 UsageEventPhase = UsageEventType
+
+
+class ConsoleLifecycleAction(StrEnum):
+    CREATE = "create"
+    RESET = "reset"
+    DELETE = "delete"
+    OFFBOARD = "offboard"
 
 
 class AdminLifecycleAction(StrEnum):
@@ -86,6 +94,17 @@ class UsageEvent:
             if missing_fields:
                 raise ValueError(
                     "admin lifecycle events require " + ", ".join(sorted(missing_fields))
+                )
+
+        if self.event_kind == UsageEventKind.CONSOLE_LIFECYCLE:
+            missing_console = [
+                name
+                for name, value in {"actor": self.actor, "action": self.action}.items()
+                if value in (None, "")
+            ]
+            if missing_console:
+                raise ValueError(
+                    "console lifecycle events require " + ", ".join(sorted(missing_console))
                 )
 
         object.__setattr__(self, "owner", owner)

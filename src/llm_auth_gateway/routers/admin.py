@@ -202,7 +202,7 @@ async def list_usage(
     _admin_actor: Annotated[dict[str, str], Depends(require_admin)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
-    event_kind: Annotated[Literal["proxy_usage", "admin_lifecycle"] | None, Query()] = None,
+    event_kind: Annotated[Literal["proxy_usage", "admin_lifecycle", "console_lifecycle"] | None, Query()] = None,
     action: Annotated[str | None, Query(min_length=1)] = None,
     kid: Annotated[str | None, Query(min_length=1)] = None,
     owner: Annotated[str | None, Query(min_length=1)] = None,

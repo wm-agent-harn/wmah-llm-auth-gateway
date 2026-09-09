@@ -7,7 +7,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 SecretStatus = Literal["active", "revoked", "expired", "superseded"]
 AdminLifecycleAction = Literal["issue", "revoke", "supersede"]
-UsageEventKind = Literal["proxy_usage", "admin_lifecycle"]
+ConsoleLifecycleAction = Literal["create", "reset", "delete", "offboard"]
+UsageEventKind = Literal["proxy_usage", "admin_lifecycle", "console_lifecycle"]
 
 
 class SecretCreateRequest(BaseModel):
@@ -89,8 +90,18 @@ class AdminLifecycleEvent(UsageEventBase):
     replaces_kid: str | None = None
 
 
+class ConsoleLifecycleEvent(UsageEventBase):
+    """A console ACCOUNT event. It has no key, so no `kid` and no `status_after`."""
+
+    event_kind: Literal["console_lifecycle"] = "console_lifecycle"
+    phase: None = None
+    event_type: None = None
+    actor: AuditActor
+    action: ConsoleLifecycleAction
+
+
 UsageEventResponse = Annotated[
-    ProxyUsageEvent | AdminLifecycleEvent,
+    ProxyUsageEvent | AdminLifecycleEvent | ConsoleLifecycleEvent,
     Field(discriminator="event_kind"),
 ]
 
