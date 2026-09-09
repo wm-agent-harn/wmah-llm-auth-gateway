@@ -18,12 +18,28 @@ from llm_auth_gateway.vault import (
 
 
 class FailingUsageStore:
+    """A store whose stream is gone, standing in for the failover window (#32).
+
+    It carries `record_loss` because the real store does: asserting only that the handler
+    returned 200 leaves the loss itself unpinned, which is what let the swallow-and-log path
+    drop lifecycle events silently (#54).
+    """
+
     def __init__(self) -> None:
         self.append_calls = 0
+        self.lost: list[object] = []
 
     async def append(self, _event) -> str:
         self.append_calls += 1
         raise RuntimeError("usage stream unavailable")
+
+    def record_loss(self, event) -> int:
+        self.lost.append(event)
+        return len(self.lost)
+
+    @property
+    def lost_event_count(self) -> int:
+        return len(self.lost)
 
 
 class InMemoryVault:
@@ -202,6 +218,9 @@ def test_issue_secret_returns_success_when_admin_lifecycle_append_fails() -> Non
     assert response.status_code == 201, response.text
     issued = response.json()
     assert usage_store.append_calls == 1
+    # The mutation this guards: deleting the loss-recording line leaves the 201 intact.
+    assert usage_store.lost_event_count == 1
+    assert [event.action for event in usage_store.lost] == ["issue"]
     assert issued["kid"] in vault.records
     assert vault.records[issued["kid"]].effective_status() == SecretStatus.ACTIVE
 
@@ -220,10 +239,14 @@ def test_revoke_secret_returns_success_when_admin_lifecycle_append_fails() -> No
             },
         ).json()
         usage_store.append_calls = 0
+        # The setup issue above lost an event too; isolate this call's count.
+        usage_store.lost.clear()
         response = client.post(f"/admin/secrets/{issued['kid']}/revoke", headers=_admin_headers())
 
     assert response.status_code == 200, response.text
     assert usage_store.append_calls == 1
+    assert usage_store.lost_event_count == 1
+    assert [event.action for event in usage_store.lost] == ["revoke"]
     assert vault.records[issued["kid"]].effective_status() == SecretStatus.REVOKED
 
 
@@ -240,11 +263,17 @@ def test_reissue_secret_returns_success_when_admin_lifecycle_append_fails() -> N
             },
         ).json()
         usage_store.append_calls = 0
+        # The setup issue above lost an event too; isolate this call's count.
+        usage_store.lost.clear()
         response = client.post(f"/admin/secrets/{issued['kid']}/reissue", headers=_admin_headers())
 
     assert response.status_code == 200, response.text
     replacement = response.json()
     assert usage_store.append_calls == 2
+    # Both halves of a reissue are lost, and both are counted -- a reissue that counted one
+    # would under-report the gap by exactly the supersede event.
+    assert usage_store.lost_event_count == 2
+    assert [event.action for event in usage_store.lost] == ["supersede", "issue"]
     assert vault.records[issued["kid"]].effective_status() == SecretStatus.SUPERSEDED
     assert vault.records[replacement["kid"]].effective_status() == SecretStatus.ACTIVE
     assert replacement["supersedes_kid"] == issued["kid"]

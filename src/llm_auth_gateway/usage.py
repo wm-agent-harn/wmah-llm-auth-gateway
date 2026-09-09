@@ -17,6 +17,7 @@ class UsageEventKind(StrEnum):
     PROXY_USAGE = "proxy_usage"
     ADMIN_LIFECYCLE = "admin_lifecycle"
     CONSOLE_LIFECYCLE = "console_lifecycle"
+    LEDGER_GAP = "ledger_gap"
 
 
 class UsageEventType(StrEnum):
@@ -68,6 +69,9 @@ class UsageEvent:
     superseded_at: str | None = None
     superseded_by_kid: str | None = None
     replaces_kid: str | None = None
+    # ledger_gap only: how many events the stream refused, and when the gap opened.
+    lost_event_count: int | None = None
+    lost_window_start: str | None = None
 
     def __post_init__(self) -> None:
         owner = self.owner if self.owner is not None else self.subject_id
@@ -94,6 +98,12 @@ class UsageEvent:
             if missing_fields:
                 raise ValueError(
                     "admin lifecycle events require " + ", ".join(sorted(missing_fields))
+                )
+
+        if self.event_kind == UsageEventKind.LEDGER_GAP:
+            if not self.lost_event_count or self.lost_window_start in (None, ""):
+                raise ValueError(
+                    "ledger gap events require lost_event_count, lost_window_start"
                 )
 
         if self.event_kind == UsageEventKind.CONSOLE_LIFECYCLE:
@@ -147,6 +157,8 @@ class UsageEvent:
             "superseded_at": self.superseded_at,
             "superseded_by_kid": self.superseded_by_kid,
             "replaces_kid": self.replaces_kid,
+            "lost_event_count": self.lost_event_count,
+            "lost_window_start": self.lost_window_start,
         }
         for key, value in optional_values.items():
             if value is None:
@@ -171,12 +183,47 @@ class RedisUsageStore:
         self._redis = redis
         self._stream_key = usage_stream_key(key_prefix)
         self._logger = logging.getLogger("llm_auth_gateway.audit")
+        self._lost_event_count = 0
+        self._gap_window_start: str | None = None
 
     @property
     def stream_key(self) -> str:
         return self._stream_key
 
+    @property
+    def lost_event_count(self) -> int:
+        """Events this process could not append and has not yet reported to the ledger.
+
+        In-process on purpose: the append failed because the stream was unreachable, so a
+        counter kept in that same stream would be lost by the same fault. The consequence is
+        stated rather than hidden -- see `record_loss`.
+        """
+        return self._lost_event_count
+
+    def record_loss(self, event: UsageEvent) -> int:
+        """Count an event the stream refused. Returns the running total.
+
+        Counting is not reporting. The ledger cannot be told about a gap while it is the
+        thing that is unreachable, so the report is deferred to the next successful append
+        (`_flush_gap_marker`). If this process dies first, the count dies with it and the
+        only surviving trace is the structured ERROR log emitted by the caller -- that is the
+        residual hole of this design, and it is documented in the stream contract rather than
+        left for a reader to discover.
+        """
+        self._lost_event_count += 1
+        if self._gap_window_start is None:
+            self._gap_window_start = datetime.now(UTC).isoformat()
+        return self._lost_event_count
+
     async def append(self, event: UsageEvent) -> str:
+        entry_id = await self._xadd(event)
+        # Only now, with a working stream proven by the line above, can a pending gap be
+        # reported. Ordering matters: reporting first would fail for the same reason the
+        # lost appends did.
+        await self._flush_gap_marker()
+        return entry_id
+
+    async def _xadd(self, event: UsageEvent) -> str:
         fields = event.to_redis_fields()
         self._logger.info(
             "lag_usage_event",
@@ -191,6 +238,37 @@ class RedisUsageStore:
             },
         )
         return await self._redis.xadd(self._stream_key, fields)
+
+    async def _flush_gap_marker(self) -> None:
+        """Tell the ledger what it missed, once it can be told.
+
+        The counter is cleared only after the marker is really in the stream: clearing first
+        would turn a failed marker into a second, silent gap.
+        """
+        if self._lost_event_count == 0:
+            return
+        marker = UsageEvent(
+            event_kind=UsageEventKind.LEDGER_GAP,
+            correlation_id=new_correlation_id(),
+            # The locus of a ledger gap is the stream itself, not any HTTP route.
+            route=self._stream_key,
+            action="gap",
+            lost_event_count=self._lost_event_count,
+            lost_window_start=self._gap_window_start,
+        )
+        try:
+            await self._xadd(marker)
+        except Exception:
+            self._logger.exception(
+                "lag_ledger_gap_marker_append_failed",
+                extra={
+                    "lag_lost_event_count": self._lost_event_count,
+                    "lag_lost_window_start": self._gap_window_start,
+                },
+            )
+            return
+        self._lost_event_count = 0
+        self._gap_window_start = None
 
     async def query(
         self,
@@ -275,7 +353,19 @@ def _normalize_event(
         "project": project,
     }
 
-    if event_kind == UsageEventKind.PROXY_USAGE.value:
+    if event_kind == UsageEventKind.LEDGER_GAP.value:
+        # Its own branch, unlike console_lifecycle: a gap marker carries two fields that no
+        # other kind has, so the lifecycle field set below cannot stand in for it.
+        event.update(
+            {
+                "phase": None,
+                "event_type": None,
+                "action": fields.get("action") or None,
+                "lost_event_count": _parse_int(fields.get("lost_event_count")),
+                "lost_window_start": fields.get("lost_window_start") or None,
+            }
+        )
+    elif event_kind == UsageEventKind.PROXY_USAGE.value:
         phase = fields.get("phase") or fields.get("event_type")
         if phase is None:
             raise ValueError("proxy usage record is missing phase/event_type")

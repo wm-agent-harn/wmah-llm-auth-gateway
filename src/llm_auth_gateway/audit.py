@@ -20,9 +20,13 @@ async def _append_or_log(usage_store: RedisUsageStore, event: UsageEvent, log_ev
     try:
         await usage_store.append(event)
     except Exception:
+        # Counted before it is logged, so the ledger's own account of the gap does not depend
+        # on anyone reading the log (#54 option B).
+        lost = usage_store.record_loss(event)
         logger.exception(
             log_event,
             extra={
+                "lag_lost_event_count": lost,
                 "lag_event_kind": event.event_kind.value,
                 "lag_action": event.action,
                 "lag_correlation_id": event.correlation_id,

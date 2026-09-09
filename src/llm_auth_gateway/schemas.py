@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 SecretStatus = Literal["active", "revoked", "expired", "superseded"]
 AdminLifecycleAction = Literal["issue", "revoke", "supersede"]
 ConsoleLifecycleAction = Literal["create", "reset", "delete", "offboard"]
-UsageEventKind = Literal["proxy_usage", "admin_lifecycle", "console_lifecycle"]
+UsageEventKind = Literal["proxy_usage", "admin_lifecycle", "console_lifecycle", "ledger_gap"]
 
 
 class SecretCreateRequest(BaseModel):
@@ -100,8 +100,24 @@ class ConsoleLifecycleEvent(UsageEventBase):
     action: ConsoleLifecycleAction
 
 
+class LedgerGapEvent(UsageEventBase):
+    """The ledger reporting its own gap: events it could not record, and when.
+
+    It has no actor because nobody performed it, and no key because it is not about
+    one. `route` names the stream that refused the writes.
+    """
+
+    event_kind: Literal["ledger_gap"] = "ledger_gap"
+    phase: None = None
+    event_type: None = None
+    actor: None = None
+    action: Literal["gap"] = "gap"
+    lost_event_count: int
+    lost_window_start: str
+
+
 UsageEventResponse = Annotated[
-    ProxyUsageEvent | AdminLifecycleEvent | ConsoleLifecycleEvent,
+    ProxyUsageEvent | AdminLifecycleEvent | ConsoleLifecycleEvent | LedgerGapEvent,
     Field(discriminator="event_kind"),
 ]
 

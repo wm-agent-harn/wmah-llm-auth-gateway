@@ -8,7 +8,7 @@
 - `redis_key_prefix`는 env `LAG_REDIS_KEY_PREFIX` (`config.py:21`, 기본값 `lag`) → 실키 **`lag:usage:stream`**
 - **prefix 구분 주의**: systemd 유닛(`wmah-lag.service`)의 `wm-secret-run … --redis-key-prefix wmah`는 **vault 부트스트랩**(runtime_vault) 네임스페이스 인자로 이 prefix와 무관하다. `LAG_REDIS_KEY_PREFIX`는 현재 어떤 배포 표면에도 바인딩되어 있지 않아(manifest는 비밀 4종만 바인딩, 유닛 `Environment=`에도 없음) 기본값 `lag`가 적용 중이다.
 
-## 필드 전수 (25종)
+## 필드 전수 (27종)
 
 값은 전부 **문자열**로 XADD된다. dict 값(`provider_usage`, `actor`)은 `json.dumps(value, sort_keys=True, separators=(",", ":"))`로 직렬화된다(`usage.py:135-136`) — 소비자는 JSON 파싱으로 복원한다.
 
@@ -16,7 +16,7 @@
 
 | 필드 | 설명 |
 |---|---|
-| `event_kind` | discriminator: `proxy_usage` \| `admin_lifecycle` \| `console_lifecycle` |
+| `event_kind` | discriminator: `proxy_usage` \| `admin_lifecycle` \| `console_lifecycle` \| `ledger_gap` |
 | `correlation_id` | 요청 상관관계 id (reissue는 old/new 이벤트가 한 correlation 공유) |
 | `route` | 호출 경로 (예: `/v1/chat/completions`) |
 | `kid` | 대상 키 id (없으면 빈 문자열) |
@@ -33,7 +33,7 @@
 | `phase` | proxy 처리 단계 (proxy 이벤트는 phase 필수 — `usage.py:74-75`) |
 | `event_type` | **legacy alias** — `phase`와 동일 값 복제 |
 
-### optional 14 — 값이 있을 때만 존재 (`usage.py:116-131`)
+### optional 16 — 값이 있을 때만 존재
 
 | 필드 | 주 사용 kind | 설명 |
 |---|---|---|
@@ -51,6 +51,8 @@
 | `superseded_at` | lifecycle | supersede 시각 |
 | `superseded_by_kid` | lifecycle | 대체한 새 키 kid |
 | `replaces_kid` | lifecycle | 대체된 옛 키 kid |
+| `lost_event_count` | ledger_gap | 원장이 받지 못한 이벤트 수 (숫자의 str). **승격 컬럼이 아니다** — 소비자는 `raw->>'lost_event_count'`로 읽는다 |
+| `lost_window_start` | ledger_gap | 그 결손이 시작된 시각 ISO-8601. 역시 `raw` 전용 |
 
 ### `console_lifecycle` — 콘솔 **계정** 사건 (필드 추가 0)
 
@@ -67,6 +69,40 @@
 | `phase`/`event_type` | 발행되지 않는다 (proxy 전용) |
 
 오프보딩은 **계정 이벤트 1건 + 폐기된 키마다 `admin_lifecycle` `revoke` 1건**을 같은 `correlation_id`로 남긴다. 키를 0개 들고 있던 계정의 오프보딩은 계정 이벤트 1건만 남으며, 그 경우가 이 종류를 만든 이유다(`#57`).
+
+### `ledger_gap` — 원장이 자기 결손을 신고하는 이벤트
+
+append 가 실패한 이벤트는 stream 에 없으므로 PG 에도 없다. 그 **부재를 부재로 남기지 않기 위해** 원장이 스스로 발행하는 행이다.
+
+| 필드 | 값 |
+|---|---|
+| `event_kind` | `ledger_gap` |
+| `action` | 항상 `gap` |
+| `route` | **stream key 자체**(예: `lag:usage:stream`). 결손의 장소는 HTTP 경로가 아니라 stream 이다 |
+| `lost_event_count` | 그 창에서 유실된 이벤트 수 |
+| `lost_window_start` | 창이 열린 시각. 창이 닫힌 시각은 이 행의 `occurred_at` 이다 |
+| `actor` | **발행되지 않는다.** 아무도 수행한 행위가 아니다 |
+| `kid`·`status_after`·`phase` | 발행되지 않는다 |
+
+## append 실패 시 무슨 일이 벌어지는가 (`#1` → `#54` option B)
+
+이 절이 계약이다. 코드를 읽어 추론하지 말고 여기를 읽어라.
+
+| 단계 | 동작 |
+|---|---|
+| 1. mutation | vault 변경이 **먼저** 커밋된다 |
+| 2. audit append | 실패해도 **요청은 성공한다**(2xx). `#1`이 그 반대를 결함으로 판정했다 — 이미 커밋된 변경을 5xx 뒤에 방치하기 때문 |
+| 3. 유실 계수 | 실패한 이벤트를 **프로세스 내에서 센다**(`RedisUsageStore.record_loss`). 구조화 ERROR 로그도 남고, 그 로그는 이제 `lag_lost_event_count`를 포함한다 |
+| 4. 신고 | **다음으로 성공한 append 직후** `ledger_gap` 행을 발행한다. 카운터는 그 행이 실제로 stream 에 들어간 **뒤에만** 0으로 내려간다 |
+
+**재시도/멱등성 의미 (`#1` AC-2):** **재시도하지 않는다.** 따라서 중복이 발생할 수 없고 멱등 키가 필요하지 않다. 그렇게 정한 근거는 둘이다.
+
+- 전송 계층 멱등(`XADD … IDMP`)은 **Redis 8.6+** 기능이고 이 환경의 Redis 는 **7.4.1**이다(2026-09-08 dev 2노드 실측). 즉 「보냈는지 모르는」 창을 Redis 가 닫아 줄 수 없다.
+- 애플리케이션 레벨 중복 제거는 하류에서 해야 하는데, sink 의 멱등 축은 `stream_entry_id`(PK)다 — 재시도는 **새 entry-id** 를 만들므로 그 PK 로는 걸러지지 않는다. `correlation_id` 로 바꾸려면 reissue 가 한 correlation 에 이벤트 2건을 남기므로 키가 `(correlation_id, action, kid)` 가 되어야 하고, 그건 **`wmah-data` 의 변경**이다.
+
+**남는 구멍 (숨기지 않고 적는다):** 카운터는 프로세스 내에 있다. Redis 가 복구되기 **전에** 게이트웨이가 죽으면 그 창의 개수는 함께 사라지고, 남는 흔적은 구조화 ERROR 로그뿐이다. 이 한계를 감수한 이유: append 가 실패하는 국면에서는 `/admin/usage` 도 같은 Redis 를 읽으므로 **관측 표면 자체가 없다.** B 안의 일은 결손을 실시간으로 알리는 것이 아니라 **사후에 보이지 않게 되지 않도록** 하는 것이다.
+
+**아직 없는 것:** `lag_audit.usage_events` 를 읽는 sql_exporter 컬렉터가 0건이므로 `ledger_gap` 행에 걸린 **경보는 아직 없다**. 행은 남고 조회는 되지만, 사람이 보러 가야 한다. 컬렉터·규칙 추가는 후속이다.
 
 ### alias 규칙 (`usage.py:64-97`)
 
@@ -85,9 +121,9 @@
 
 집행 근거 테스트(사실상의 계약 테스트): `tests/unit/test_usage_events.py:29-48`(proxy 필드 전수), `:70-84`(lifecycle 필드 전수) — 필드를 바꾸면 여기가 먼저 깨진다.
 
-### discriminator 값 추가가 비파괴인 근거 (2026-09-08 실측, `#57`)
+### discriminator 값 추가가 비파괴인 근거 (2026-09-08 실측, `#57`·`#54`)
 
-`console_lifecycle`을 도입할 때 「하류가 3번째 값을 견디는가」를 축별로 실측했다. 다음에 네 번째 값을 넣을 사람은 이 네 줄을 **다시 재라** — 하류는 이 레포 밖에서 바뀐다.
+`console_lifecycle`(3번째)·`ledger_gap`(4번째)을 도입할 때 「하류가 그 값을 견디는가」를 축별로 실측했다. 두 값은 같은 날 같은 하류 상태에서 측정됐다. 다음에 네 번째 값을 넣을 사람은 이 네 줄을 **다시 재라** — 하류는 이 레포 밖에서 바뀐다.
 
 | 축 | 결과 | 근거 |
 |---|---|---|
@@ -95,7 +131,8 @@
 | PG `lag_audit.usage_events` | 무영향 | `event_kind text NOT NULL` + not-blank CHECK뿐, enum·값 CHECK 없음 (`migration/V003__lag_audit_schema.sql`) |
 | ops-console read-model | 집계 숫자 불변 | 모든 집계가 `event_kind = '…'` 또는 `kid is not null` 게이트이고 계정 사건은 `kid`가 없다. 필터 없는 로그 피드 쿼리에만 행이 늘고, 그 쿼리는 이미 `event_kind`를 select해 라벨링한다 (`wmah-ops-console/vite.config.ts` `gatewayReadModel`) |
 | Grafana / sql_exporter | 무영향 | `lag_audit.usage_events`를 읽는 커밋된 대시보드·컬렉터가 0건 |
-| **이 레포** | **깨진다 → 같이 넓힐 것** | `schemas.py`의 `UsageEventKind` Literal·`UsageEventResponse` union, `routers/admin.py`의 쿼리 필터 Literal, `usage.py`의 `UsageEventKind` StrEnum. `_normalize_event`는 **안 고쳐도 된다** — 비-proxy를 전부 lifecycle 분기로 보내므로 이미 올바른 모양을 낸다 |
+| **`raw` 전용 신규 필드** | 무영향 | 승격 컬럼이 아니므로 sink 의 INSERT 목록이 바뀌지 않고, `raw` jsonb 가 그대로 담는다. 소비자는 `raw->>'…'` 로 읽는다 |
+| **이 레포** | **깨진다 → 같이 넓힐 것** | `schemas.py`의 `UsageEventKind` Literal·`UsageEventResponse` union, `routers/admin.py`의 쿼리 필터 Literal, `usage.py`의 `UsageEventKind` StrEnum. `_normalize_event`는 새 kind 가 **lifecycle 필드의 부분집합일 때만** 안 고쳐도 된다(`console_lifecycle`이 그 경우). 자기 필드를 가진 kind 는 자기 분기가 필요하다(`ledger_gap`이 그 경우) |
 
 **`admin_lifecycle`을 넓히지 않은 이유**: 계정 사건을 그 종류에 넣으려면 `record`·`status_after`가 optional이 되어야 하는데, 그건 위 표에서 「의미 변경 = 파괴적」에 해당하고, 무엇보다 키 이벤트가 **언제나 키 상태를 명명한다**는 불변식(`usage.py`의 lifecycle 필수 필드 검사)을 잃는다. 계정 사건을 위해 키 원장의 완전성을 내주는 거래다.
 
