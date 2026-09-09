@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from dataclasses import dataclass
@@ -185,6 +186,7 @@ class RedisUsageStore:
         self._logger = logging.getLogger("llm_auth_gateway.audit")
         self._lost_event_count = 0
         self._gap_window_start: str | None = None
+        self._gap_lock = asyncio.Lock()
 
     @property
     def stream_key(self) -> str:
@@ -192,7 +194,14 @@ class RedisUsageStore:
 
     @property
     def lost_event_count(self) -> int:
-        """Events this process could not append and has not yet reported to the ledger.
+        """LIFECYCLE events this process could not append and has not yet reported.
+
+        Not every lost append is counted here, and the difference is deliberate. Only the
+        swallowed ones are: `audit.py` keeps a lifecycle failure from failing a request whose
+        mutation is already committed (`#1`), so that loss would otherwise be invisible.
+        A proxy usage append (`routers/openai.py`) is not wrapped -- its failure reaches the
+        client as a failover response -- so it is neither swallowed nor counted, because
+        nothing about it is silent.
 
         In-process on purpose: the append failed because the stream was unreachable, so a
         counter kept in that same stream would be lost by the same fault. The consequence is
@@ -240,35 +249,58 @@ class RedisUsageStore:
         return await self._redis.xadd(self._stream_key, fields)
 
     async def _flush_gap_marker(self) -> None:
-        """Tell the ledger what it missed, once it can be told.
+        """Tell the ledger what it missed -- once, and without erasing what it still owes.
 
-        The counter is cleared only after the marker is really in the stream: clearing first
-        would turn a failed marker into a second, silent gap.
+        The lock is what makes "once" true, and the moment this runs is exactly the moment
+        several requests finish together: Redis coming back lets every queued append succeed
+        at once. The count is read before an `await` and settled after it, so without the
+        lock each of those appends reports the whole backlog -- N markers each claiming N --
+        and a loss recorded while a marker is in flight is erased by a blanket reset, which
+        is the silent loss this whole feature exists to end.
+
+        The fast path stays lock-free, so an append with no gap to report never contends.
         """
         if self._lost_event_count == 0:
             return
-        marker = UsageEvent(
-            event_kind=UsageEventKind.LEDGER_GAP,
-            correlation_id=new_correlation_id(),
-            # The locus of a ledger gap is the stream itself, not any HTTP route.
-            route=self._stream_key,
-            action="gap",
-            lost_event_count=self._lost_event_count,
-            lost_window_start=self._gap_window_start,
-        )
-        try:
-            await self._xadd(marker)
-        except Exception:
-            self._logger.exception(
-                "lag_ledger_gap_marker_append_failed",
-                extra={
-                    "lag_lost_event_count": self._lost_event_count,
-                    "lag_lost_window_start": self._gap_window_start,
-                },
+        async with self._gap_lock:
+            reported = self._lost_event_count
+            if reported == 0:
+                # Another append reported the gap while this one waited for the lock.
+                return
+            occurred_at = datetime.now(UTC).isoformat()
+            marker = UsageEvent(
+                event_kind=UsageEventKind.LEDGER_GAP,
+                correlation_id=new_correlation_id(),
+                # The locus of a ledger gap is the stream itself, not any HTTP route.
+                route=self._stream_key,
+                action="gap",
+                occurred_at=occurred_at,
+                lost_event_count=reported,
+                lost_window_start=self._gap_window_start,
             )
-            return
-        self._lost_event_count = 0
-        self._gap_window_start = None
+            try:
+                await self._xadd(marker)
+            except Exception:
+                self._logger.exception(
+                    "lag_ledger_gap_marker_append_failed",
+                    extra={
+                        "lag_lost_event_count": reported,
+                        "lag_lost_window_start": self._gap_window_start,
+                    },
+                )
+                return
+            # Deduct what was reported rather than zeroing. A loss recorded during the
+            # `await` above is not in `reported`, so it is still unreported and has to stay
+            # pending; zeroing would drop exactly the events this marker never named.
+            self._lost_event_count -= reported
+            self._gap_window_start = (
+                None
+                if self._lost_event_count == 0
+                # Leftovers arrived after this marker was built, so its own timestamp bounds
+                # their window from below -- wider than the truth by at most one marker
+                # write, never narrower.
+                else occurred_at
+            )
 
     async def query(
         self,

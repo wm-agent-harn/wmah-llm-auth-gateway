@@ -25,6 +25,18 @@ from llm_auth_gateway.usage import (
     _normalize_event,
 )
 
+def _lost_event(action: str = "create") -> UsageEvent:
+    return UsageEvent(
+        event_kind=UsageEventKind.CONSOLE_LIFECYCLE,
+        correlation_id=f"lost-{action}",
+        route="/admin/console/users/ghost",
+        owner="ghost",
+        team="wm-team",
+        actor={"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"},
+        action=action,
+    )
+
+
 ACTOR = {"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"}
 
 
@@ -38,6 +50,9 @@ class FlakyRedis:
 
     async def xadd(self, _key: str, fields: dict[str, str]) -> str:
         self.calls += 1
+        # A real round trip suspends here. Without this yield `asyncio.gather` below runs
+        # each append to completion in turn and the race cannot happen at all.
+        await asyncio.sleep(0)
         if self.fail_first > 0:
             self.fail_first -= 1
             raise RuntimeError("usage stream unavailable")
@@ -200,3 +215,82 @@ def test_a_gap_marker_round_trips_through_the_response_model() -> None:
     assert event.lost_window_start == "2026-09-09T00:00:00+00:00"
     assert event.actor is None and event.kid is None
     assert "status_after" not in event.model_dump()
+
+
+def test_a_recovery_reports_the_gap_once_even_when_appends_finish_together() -> None:
+    """The state this feature is built for is also the one that races it.
+
+    Redis coming back lets every queued request's append succeed at the same moment, and each
+    of them runs the flush. The count is read before an `await` and settled after it, so with
+    no lock every one of them reports the whole backlog. Measured on this code before the
+    fix: three markers, each claiming 3, nine events reported for three lost.
+
+    This is the axis the twenty-mutation battery could not reach. No single-task mutation
+    creates the condition, and before this test no file under `tests/` drove concurrent
+    appends at all -- so the gap in coverage was invisible from inside the battery.
+    """
+
+    async def body() -> None:
+        redis = FlakyRedis(fail_first=3)
+        store = RedisUsageStore(redis, "lagtest")
+        for action in ("create", "reset", "delete"):
+            await _emit(store, action)
+        assert store.lost_event_count == 3
+
+        await asyncio.gather(*(_emit(store, "create", f"user{i}") for i in range(3)))
+
+        markers = [fields for _entry, fields in redis.entries if fields["event_kind"] == "ledger_gap"]
+        assert len(markers) == 1, f"a gap is reported once; got {len(markers)} markers"
+        assert markers[0]["lost_event_count"] == "3"
+        assert store.lost_event_count == 0
+
+    asyncio.run(body())
+
+
+def test_a_loss_arriving_while_the_marker_is_in_flight_stays_pending() -> None:
+    """Deduct what was reported; never zero.
+
+    A loss recorded during the marker's own write is not counted in that marker, so clearing
+    the counter afterwards erases it -- silently, with the process still alive. That is a
+    wider hole than the one `record_loss` documents, which is bounded by "if this process
+    dies first", and it is the same silent loss `#54` exists to end.
+    """
+
+    async def body() -> None:
+        redis = FlakyRedis(fail_first=2)
+        store = RedisUsageStore(redis, "lagtest")
+        await _emit(store, "create")
+        await _emit(store, "reset")
+        assert store.lost_event_count == 2
+
+        original_xadd = redis.xadd
+
+        async def xadd_with_a_late_loss(key: str, fields: dict[str, str]) -> str:
+            if fields["event_kind"] == "ledger_gap":
+                # A third event is refused while this very marker is being written.
+                store.record_loss(_lost_event("delete"))
+            return await original_xadd(key, fields)
+
+        redis.xadd = xadd_with_a_late_loss  # type: ignore[method-assign]
+        await _emit(store, "delete")
+
+        assert store.lost_event_count == 1, "the late loss is unreported, so still pending"
+        reported = [
+            fields["lost_event_count"]
+            for _entry, fields in redis.entries
+            if fields["event_kind"] == "ledger_gap"
+        ]
+        assert reported == ["2"], reported
+
+        redis.xadd = original_xadd  # type: ignore[method-assign]
+        await _emit(store, "create", "later")
+        reported = [
+            fields["lost_event_count"]
+            for _entry, fields in redis.entries
+            if fields["event_kind"] == "ledger_gap"
+        ]
+        assert reported == ["2", "1"], "the leftover is reported in its own marker"
+        assert store.lost_event_count == 0
+
+
+    asyncio.run(body())
