@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
+from redis import Redis
 
 from llm_auth_gateway.vault import DEFAULT_SECRET_TTL_SECONDS, MAX_SECRET_TTL_DAYS
 
@@ -78,6 +79,32 @@ def test_reissue_without_a_lifetime_carries_the_old_one_over(app_client, no_life
 
     assert reissued.status_code == 200, reissued.text
     assert reissued.json()["supersedes_kid"] == old["kid"]
+    assert _lifetime(reissued.json()) == timedelta(days=90)
+
+
+def test_reissue_carries_the_issued_lifetime_not_what_is_left_of_it(app_client, redis_url) -> None:
+    # Every other reissue here runs milliseconds after its issue, where the issued lifetime and
+    # the time left are the same number, so "carry the lifetime over" and "carry the remaining
+    # time over" cannot be told apart. Age the key by ten days first. There is no API that
+    # backdates a key, so the record is shifted in Redis directly, keeping its 90-day span.
+    client, _upstream, _settings = app_client
+    old = _issue(client, ttl_days=90).json()
+    aged = timedelta(days=10)
+    raw = Redis.from_url(redis_url, decode_responses=True)
+    try:
+        raw.hset(
+            client.app.state.vault.secret_key(old["kid"]),
+            mapping={
+                "created_at": (datetime.fromisoformat(old["created_at"]) - aged).isoformat(),
+                "expires_at": (datetime.fromisoformat(old["expires_at"]) - aged).isoformat(),
+            },
+        )
+    finally:
+        raw.close()
+
+    reissued = _reissue(client, old["kid"])
+
+    assert reissued.status_code == 200, reissued.text
     assert _lifetime(reissued.json()) == timedelta(days=90)
 
 
