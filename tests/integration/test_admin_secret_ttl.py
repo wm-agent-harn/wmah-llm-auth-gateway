@@ -101,11 +101,12 @@ def test_reissue_of_a_default_key_stays_at_the_default(app_client) -> None:
     assert _lifetime(reissued.json()) == DEFAULT_LIFETIME
 
 
-def test_reissue_with_an_invalid_lifetime_leaves_the_old_key_active(app_client) -> None:
+@pytest.mark.parametrize("ttl_days", [0, MAX_SECRET_TTL_DAYS + 1])
+def test_reissue_with_an_invalid_lifetime_leaves_the_old_key_active(app_client, ttl_days) -> None:
     client, _upstream, _settings = app_client
     old = _issue(client, ttl_days=90).json()
 
-    refused = _reissue(client, old["kid"], json={"ttl_days": MAX_SECRET_TTL_DAYS + 1})
+    refused = _reissue(client, old["kid"], json={"ttl_days": ttl_days})
 
     assert refused.status_code == 422, refused.text
     records = client.get("/admin/secrets", headers=admin_headers()).json()["secrets"]
