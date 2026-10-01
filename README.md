@@ -120,15 +120,16 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 
 | API | 인증 | 설명 |
 |---|---|---|
-| `POST /admin/secrets` | `Authorization: Bearer <admin-token>` | `owner`, `team` 필수와 `project`, `label` 선택 필드로 gateway secret을 발급합니다. raw secret은 이 응답에서 한 번만 반환됩니다. |
-| `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. |
+| `POST /admin/secrets` | `Authorization: Bearer <admin-token>` | `owner`, `team` 필수와 `project`, `label`, `ttl_days` 선택 필드로 gateway secret을 발급합니다. raw secret은 이 응답에서 한 번만 반환됩니다. |
+| `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. 선택 body `{"ttl_days": N}`으로 새 key의 기간을 정하며, 생략하면 기존 key의 기간을 물려받습니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
 | `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 단일 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`/Grafana가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
 
-- `POST /admin/secrets` payload는 `owner`, `team` 필수와 `project`, `label` 선택 필드만 사용합니다.
+- `POST /admin/secrets` payload는 `owner`, `team` 필수와 `project`, `label`, `ttl_days` 선택 필드만 사용합니다.
+- **key 기간(`ttl_days`)**: 정수 일수 1~365, 생략하면 30일입니다. 범위를 벗어나면 `422`이고 key는 만들어지지 않습니다. 환경변수로 들고 다니는 서비스 key처럼 30일마다 교체하기 어려운 경우를 위한 것이며, 정해진 기간은 응답과 `GET /admin/secrets`의 `expires_at`으로 확인합니다. 재발급은 `ttl_days`를 주지 않으면 **기존 key의 기간(`expires_at − created_at`)을 그대로** 씁니다 — 90일 key를 재발급했는데 30일로 줄어드는 일이 없도록 하기 위함입니다. **개발자 콘솔(`POST /console/keys`)에서 직접 발급하는 key는 30일 고정**이며, 콘솔 요청에 `ttl_days`를 넣으면 `422`입니다. 기간은 관리자가 정합니다.
 - 기본 no-overlap 범위는 `(owner, team, project)`입니다. 동일 scope의 활성 key가 이미 있으면 revoke, expiry, explicit reissue 전까지 중복 발급하지 않습니다.
 - Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`가 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다.
 - Admin lifecycle audit의 `actor`는 이번 wave에서 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 후속 보안 과제입니다.
@@ -219,7 +220,7 @@ MVP에서 아래 네 가지는 **알고 받아들인 잔여 위험**입니다. �
 | **임시 비밀번호 수명주기 없음** | 관리자가 발급/리셋한 임시 비밀번호(`lag_tp_*`)에 **TTL도 최초 로그인 강제 변경도 두지 않기로 결정**. 계정 레코드의 `password_changed_at`은 기록일 뿐 만료 게이트가 아닙니다 | OWASP ASVS 5.0 §6.4.1(L1)은 시스템이 생성한 최초 비밀번호가 "must not be permitted to become the long term password"라고 요구하므로, 이 칸은 **표준 미충족을 알고 수용**한다는 기록입니다([ASVS 5.0 V6](https://github.com/OWASP/ASVS/blob/master/5.0/en/0x15-V6-Authentication.md)). 값 자체의 엔트로피는 쟁점이 아닙니다 — `token_urlsafe(24)` 기반 39자입니다. 발급 경로가 admin bearer 단독(`POST /admin/console/users`, `POST /admin/console/users/{username}/reset`)이라, MVP에서는 만료 강제 대신 **관리자 리셋**으로 대응합니다 |
 
 `X-Forwarded-For`는 **의도적으로 신뢰하지 않습니다**. uvicorn이 리버스 프록시 없이 TLS를 직접 종단하므로 그 헤더는 공격자가 자유롭게 설정할 수 있고, 신뢰하면 카운터 버킷을 무한히 새로 만들 수 있어 락아웃이 무력화됩니다.
-- Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
+- Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일(admin 발급 시 기간 지정 가능 — 범위는 [API 요약](#api-요약))이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
 - MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.

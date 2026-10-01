@@ -11,7 +11,10 @@ from redis.exceptions import WatchError
 from llm_auth_gateway.secrets import SecretParts, secret_hmac
 
 
-DEFAULT_SECRET_TTL_SECONDS = 30 * 24 * 60 * 60
+SECONDS_PER_DAY = 24 * 60 * 60
+DEFAULT_SECRET_TTL_SECONDS = 30 * SECONDS_PER_DAY
+# Upper bound on an admin-chosen lifetime (#60). The console path never chooses one.
+MAX_SECRET_TTL_DAYS = 365
 CANONICAL_EMPTY_PROJECT = ""
 
 
@@ -72,6 +75,11 @@ class SecretRecord:
     @property
     def scope_tuple(self) -> tuple[str, str, str]:
         return (self.owner, self.team, self.project_key)
+
+    def lifetime_seconds(self) -> int:
+        """The lifetime this key was issued with, which a reissue carries over by default."""
+        issued = datetime.fromisoformat(self.created_at)
+        return int((datetime.fromisoformat(self.expires_at) - issued).total_seconds())
 
     def effective_status(self, *, at: datetime | None = None) -> SecretStatus:
         now = at or datetime.now(UTC)
@@ -244,8 +252,10 @@ class RedisVault:
         kid: str,
         parts: SecretParts,
         pepper: str,
-        ttl_seconds: int = DEFAULT_SECRET_TTL_SECONDS,
+        ttl_seconds: int | None = None,
     ) -> ReissueSecretResult:
+        # None carries the replaced key's lifetime over. A 30-day default here would silently
+        # shorten a key that was issued for longer, the moment it is rotated (#60).
         while True:
             async with self._redis.pipeline(transaction=True) as pipe:
                 try:
@@ -275,7 +285,9 @@ class RedisVault:
                         team=old_record.team,
                         project_key=old_record.project_key,
                         label=old_record.label,
-                        ttl_seconds=ttl_seconds,
+                        ttl_seconds=(
+                            old_record.lifetime_seconds() if ttl_seconds is None else ttl_seconds
+                        ),
                         supersedes_kid=old_record.kid,
                     )
                     superseded_at = datetime.now(UTC).isoformat()
