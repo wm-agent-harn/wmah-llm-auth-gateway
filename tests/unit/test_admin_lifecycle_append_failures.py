@@ -106,7 +106,7 @@ class InMemoryVault:
         kid: str,
         parts,
         pepper: str,
-        ttl_seconds: int = DEFAULT_SECRET_TTL_SECONDS,
+        ttl_seconds: int | None = None,
     ) -> ReissueSecretResult:
         del pepper
         record = self.records.get(kid)
@@ -137,7 +137,8 @@ class InMemoryVault:
             team=record.team,
             project=record.project,
             label=record.label,
-            ttl_seconds=ttl_seconds,
+            # Same contract as RedisVault: None carries the replaced key's lifetime over.
+            ttl_seconds=record.lifetime_seconds() if ttl_seconds is None else ttl_seconds,
             supersedes_kid=record.kid,
         )
         self.records[record.kid] = updated_old

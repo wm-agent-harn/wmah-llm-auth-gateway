@@ -13,12 +13,14 @@ from llm_auth_gateway.schemas import (
     SecretIssueResponse,
     SecretListResponse,
     SecretMetadataResponse,
+    SecretReissueRequest,
     UsageListResponse,
 )
 from llm_auth_gateway.secrets import generate_gateway_secret
 from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
 from llm_auth_gateway.vault import (
     DEFAULT_SECRET_TTL_SECONDS,
+    SECONDS_PER_DAY,
     DuplicateActiveSecretError,
     RedisVault,
     ReissueSecretResult,
@@ -36,8 +38,10 @@ def _error_response(status_code: int, error: str) -> HTTPException:
     return HTTPException(status_code=status_code, detail={"error": error})
 
 
-def _secret_ttl_seconds() -> int:
-    return DEFAULT_SECRET_TTL_SECONDS
+def _requested_ttl_seconds(ttl_days: int | None) -> int | None:
+    # None means the caller did not ask: issue falls back to the default, reissue carries the
+    # replaced key's lifetime over (`RedisVault.reissue_secret_record`).
+    return None if ttl_days is None else ttl_days * SECONDS_PER_DAY
 
 
 def _secret_metadata(record: SecretRecord) -> dict[str, Any]:
@@ -87,6 +91,7 @@ async def issue_secret(
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
     parts = generate_gateway_secret()
+    requested_ttl = _requested_ttl_seconds(payload.ttl_days)
     try:
         record = await vault.create_secret_record(
             parts=parts,
@@ -95,7 +100,7 @@ async def issue_secret(
             team=payload.team,
             project=payload.project,
             label=payload.label,
-            ttl_seconds=_secret_ttl_seconds(),
+            ttl_seconds=DEFAULT_SECRET_TTL_SECONDS if requested_ttl is None else requested_ttl,
         )
     except DuplicateActiveSecretError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, "active_secret_exists") from exc
@@ -157,6 +162,7 @@ async def reissue_secret(
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     settings: Annotated[Settings, Depends(get_settings)],
+    payload: SecretReissueRequest | None = None,
 ) -> dict[str, Any]:
     parts = generate_gateway_secret()
     try:
@@ -164,7 +170,7 @@ async def reissue_secret(
             kid=kid,
             parts=parts,
             pepper=settings.secret_pepper,
-            ttl_seconds=_secret_ttl_seconds(),
+            ttl_seconds=_requested_ttl_seconds(payload.ttl_days if payload is not None else None),
         )
     except SecretNotFoundError as exc:
         raise _error_response(status.HTTP_404_NOT_FOUND, "secret_not_found") from exc

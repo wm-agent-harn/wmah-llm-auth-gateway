@@ -4,6 +4,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from llm_auth_gateway.vault import MAX_SECRET_TTL_DAYS
+
 
 SecretStatus = Literal["active", "revoked", "expired", "superseded"]
 AdminLifecycleAction = Literal["issue", "revoke", "supersede"]
@@ -16,6 +18,14 @@ class SecretCreateRequest(BaseModel):
     team: str = Field(min_length=1)
     project: str | None = Field(default=None, max_length=200)
     label: str | None = Field(default=None, max_length=200)
+    # Omitted means the 30-day default. Admin-only: the console request model has no such
+    # field and forbids extras, so a self-issued key cannot choose its own lifetime.
+    ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS)
+
+
+class SecretReissueRequest(BaseModel):
+    # Omitted (or no body at all) carries the replaced key's lifetime over.
+    ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS)
 
 
 class SecretMetadataResponse(BaseModel):
