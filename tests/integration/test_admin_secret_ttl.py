@@ -57,7 +57,7 @@ def test_the_upper_bound_itself_is_accepted(app_client) -> None:
     assert _lifetime(issued.json()) == timedelta(days=MAX_SECRET_TTL_DAYS)
 
 
-@pytest.mark.parametrize("ttl_days", [0, -1, MAX_SECRET_TTL_DAYS + 1, 90.5, "ninety"])
+@pytest.mark.parametrize("ttl_days", [0, -1, MAX_SECRET_TTL_DAYS + 1, 90.5, "ninety", "90", True])
 def test_an_invalid_lifetime_is_refused_and_creates_nothing(app_client, ttl_days) -> None:
     client, _upstream, _settings = app_client
 
@@ -128,12 +128,15 @@ def test_reissue_of_a_default_key_stays_at_the_default(app_client) -> None:
     assert _lifetime(reissued.json()) == DEFAULT_LIFETIME
 
 
-@pytest.mark.parametrize("ttl_days", [0, MAX_SECRET_TTL_DAYS + 1])
-def test_reissue_with_an_invalid_lifetime_leaves_the_old_key_active(app_client, ttl_days) -> None:
+@pytest.mark.parametrize(
+    "body", [{"ttl_days": 0}, {"ttl_days": MAX_SECRET_TTL_DAYS + 1}, {"ttl_days": True}, {"ttl": 7}]
+)
+def test_reissue_with_an_invalid_lifetime_leaves_the_old_key_active(app_client, body) -> None:
+    # `{"ttl": 7}` is the misspelling case: refused, not read as "not asked".
     client, _upstream, _settings = app_client
     old = _issue(client, ttl_days=90).json()
 
-    refused = _reissue(client, old["kid"], json={"ttl_days": ttl_days})
+    refused = _reissue(client, old["kid"], json=body)
 
     assert refused.status_code == 422, refused.text
     records = client.get("/admin/secrets", headers=admin_headers()).json()["secrets"]

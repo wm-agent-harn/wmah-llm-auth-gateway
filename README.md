@@ -220,7 +220,7 @@ MVP에서 아래 네 가지는 **알고 받아들인 잔여 위험**입니다. �
 | **임시 비밀번호 수명주기 없음** | 관리자가 발급/리셋한 임시 비밀번호(`lag_tp_*`)에 **TTL도 최초 로그인 강제 변경도 두지 않기로 결정**. 계정 레코드의 `password_changed_at`은 기록일 뿐 만료 게이트가 아닙니다 | OWASP ASVS 5.0 §6.4.1(L1)은 시스템이 생성한 최초 비밀번호가 "must not be permitted to become the long term password"라고 요구하므로, 이 칸은 **표준 미충족을 알고 수용**한다는 기록입니다([ASVS 5.0 V6](https://github.com/OWASP/ASVS/blob/master/5.0/en/0x15-V6-Authentication.md)). 값 자체의 엔트로피는 쟁점이 아닙니다 — `token_urlsafe(24)` 기반 39자입니다. 발급 경로가 admin bearer 단독(`POST /admin/console/users`, `POST /admin/console/users/{username}/reset`)이라, MVP에서는 만료 강제 대신 **관리자 리셋**으로 대응합니다 |
 
 `X-Forwarded-For`는 **의도적으로 신뢰하지 않습니다**. uvicorn이 리버스 프록시 없이 TLS를 직접 종단하므로 그 헤더는 공격자가 자유롭게 설정할 수 있고, 신뢰하면 카운터 버킷을 무한히 새로 만들 수 있어 락아웃이 무력화됩니다.
-- Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일(admin 발급 시 1~365일 지정 가능)이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
+- Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일(admin 발급 시 기간 지정 가능 — 범위는 [API 요약](#api-요약))이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
 - MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.

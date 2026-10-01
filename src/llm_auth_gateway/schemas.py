@@ -19,13 +19,18 @@ class SecretCreateRequest(BaseModel):
     project: str | None = Field(default=None, max_length=200)
     label: str | None = Field(default=None, max_length=200)
     # Omitted means the 30-day default. Admin-only: the console request model has no such
-    # field and forbids extras, so a self-issued key cannot choose its own lifetime.
-    ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS)
+    # field and forbids extras, so a self-issued key cannot choose its own lifetime. Strict, so
+    # JSON `true` is a 422 rather than a one-day key.
+    ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS, strict=True)
 
 
 class SecretReissueRequest(BaseModel):
+    # New with #60, so it can refuse unknown fields: a misspelt `ttl` would otherwise read as
+    # "not asked" and silently carry the old lifetime over.
+    model_config = ConfigDict(extra="forbid")
+
     # Omitted (or no body at all) carries the replaced key's lifetime over.
-    ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS)
+    ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS, strict=True)
 
 
 class SecretMetadataResponse(BaseModel):
