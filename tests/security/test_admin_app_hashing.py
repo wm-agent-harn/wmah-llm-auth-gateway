@@ -1,8 +1,10 @@
 """The admin app runs scrypt off the event loop (plan B1, the property F14 holds for the
 gateway's console admin router in test_console_admin_auth.py).
 
-Asserted on the source: hashing on the loop changes no response, only how long every other
-request waits, so no HTTP assertion tells the two apart. Read as a syntax tree, so a comment
+Asserted on the source: hashing on the loop changes no response body, only how long every
+other request waits. That wait is visible over HTTP, but only with a stand-in hash that blocks
+or a timing comparison, and this suite uses neither: a stand-in hash is mocking, and a timing
+ratio moves with machine load. Read as a syntax tree, so a comment
 or docstring naming a function is not a use of it. A reference is resolved to the object it
 names in the module, not matched by spelling, so an `as` alias or `console_accounts.
 hash_password` is the same use as the bare name.
