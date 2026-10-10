@@ -54,22 +54,37 @@ class ConsoleSession:
     username: str
     auth_epoch: str
     created_at: str
+    # Only the admin app's sessions carry one (#64). A console session stays the three
+    # fields it always was; its CSRF defence is the Origin check, not a token.
+    csrf_token: str | None = None
 
 
 class RedisConsoleSessionStore:
-    def __init__(self, redis: Redis, key_prefix: str, *, ttl_seconds: int) -> None:
+    """Server-side sessions under `{prefix}:{namespace}:session:*`.
+
+    The namespace keeps the admin app's sessions (#64, `"admin"`) apart from the developer
+    console's (`"console"`): a console user and an operator may share a name, and neither
+    may ever resolve the other's session.
+    """
+
+    def __init__(
+        self, redis: Redis, key_prefix: str, *, ttl_seconds: int, namespace: str = "console"
+    ) -> None:
         self._redis = redis
         self._prefix = key_prefix
         self._ttl_seconds = ttl_seconds
+        self._namespace = namespace
 
     @property
     def ttl_seconds(self) -> int:
         return self._ttl_seconds
 
     def session_key(self, session_id: str) -> str:
-        return f"{self._prefix}:console:session:{_key_part(session_id)}"
+        return f"{self._prefix}:{self._namespace}:session:{_key_part(session_id)}"
 
-    async def create(self, *, username: str, auth_epoch: str) -> str:
+    async def create(
+        self, *, username: str, auth_epoch: str, csrf_token: str | None = None
+    ) -> str:
         """Mint a session. Uses a real Redis EXPIRE, unlike the secret records in vault.py.
 
         Secret records use a logical TTL because an expired record is still audit evidence
@@ -78,15 +93,15 @@ class RedisConsoleSessionStore:
         logical-expiry comparison would fail open. Real EXPIRE fails closed.
         """
         session_id = generate_session_id()
+        mapping = {
+            "username": username,
+            "auth_epoch": auth_epoch,
+            "created_at": _now(),
+        }
+        if csrf_token is not None:
+            mapping["csrf_token"] = csrf_token
         async with self._redis.pipeline(transaction=True) as pipe:
-            pipe.hset(
-                self.session_key(session_id),
-                mapping={
-                    "username": username,
-                    "auth_epoch": auth_epoch,
-                    "created_at": _now(),
-                },
-            )
+            pipe.hset(self.session_key(session_id), mapping=mapping)
             pipe.expire(self.session_key(session_id), self._ttl_seconds)
             await pipe.execute()
         return session_id
@@ -101,6 +116,7 @@ class RedisConsoleSessionStore:
             username=data["username"],
             auth_epoch=data["auth_epoch"],
             created_at=data["created_at"],
+            csrf_token=data.get("csrf_token"),
         )
 
     async def delete(self, session_id: str) -> None:
@@ -169,3 +185,47 @@ class RedisLoginLockout:
         resetting it on every success would hand a distributed attacker a fresh budget each
         time the legitimate owner logs in."""
         await self._redis.delete(self.primary_key(username, ip_hash))
+
+
+class RedisUserLockout:
+    """One fixed-window failure counter per username, and nothing else (#64).
+
+    The admin app's only lockout axis. It has no per-address counter because no real
+    client address reaches it: the front host forwards with SNAT, so every external caller
+    arrives as one address, and a counter keyed on it would be one bucket for the whole
+    internet. It has no all-accounts counter for the same reason -- one stranger could lock
+    every operator at once. What is left can lock a known operator name, which is inherent
+    to locking by name; the recovery path is the bearer `/admin/*` API.
+
+    Same rules as the console's secondary counter: the window is anchored to the first
+    failure, a locked attempt is not counted, and a success clears nothing.
+    """
+
+    def __init__(
+        self,
+        redis: Redis,
+        key_prefix: str,
+        *,
+        namespace: str,
+        threshold: int,
+        window_seconds: int,
+    ) -> None:
+        self._redis = redis
+        self._prefix = key_prefix
+        self._namespace = namespace
+        self._threshold = threshold
+        self._window_seconds = window_seconds
+
+    def key(self, username: str) -> str:
+        return f"{self._prefix}:{self._namespace}:lock:u:{_key_part(username)}"
+
+    async def is_locked(self, username: str) -> bool:
+        """Checked before any hashing. Callers must NOT register a failure when this is True."""
+        return int(await self._redis.get(self.key(username)) or 0) >= self._threshold
+
+    async def register_failure(self, username: str) -> None:
+        key = self.key(username)
+        async with self._redis.pipeline(transaction=True) as pipe:
+            pipe.incr(key)
+            pipe.expire(key, self._window_seconds, nx=True)
+            await pipe.execute()

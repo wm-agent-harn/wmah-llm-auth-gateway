@@ -1,0 +1,771 @@
+"""The admin app's HTTP surface (#64).
+
+Request path, outermost first:
+
+  _SecurityHeaders  every response refuses framing; /api and /auth responses are no-store
+  _HostAllowlist    Host must be this app's own loopback address -- what nginx rewrites to
+  _SessionGate      every /api and /auth route needs a live session, and every state-changing
+                    one that session's CSRF token -- except sign-in itself
+  routes            the shared admin operations, as {kind: admin_ui, id: <operator>} on the
+                    app's own paths
+
+No decision here uses the client address. The front host forwards with SNAT, so every
+external caller arrives as one address; the app is also started without proxy-header
+trust (`main.py`), so a forwarded header cannot stand in for one either.
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import math
+import secrets
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Annotated, Any, Literal, cast
+
+import psycopg
+import redis.asyncio as redis
+from fastapi import FastAPI, Query, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import ReadOnlyError
+from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from llm_auth_gateway import admin_ops
+from llm_auth_gateway.admin_app.audit_pg import (
+    SEARCH_DEFAULT_LIMIT,
+    SEARCH_MAX_LIMIT,
+    AuditCursor,
+    AuditReader,
+    AuditSearch,
+)
+from llm_auth_gateway.admin_app.operators import (
+    Operator,
+    find_operator,
+    verify_password,
+)
+from llm_auth_gateway.admin_app.settings import AdminAppSettings
+from llm_auth_gateway.console_accounts import (
+    ConsoleAccountNotFoundError,
+    DuplicateConsoleAccountError,
+    HashSlots,
+    RedisConsoleAccountStore,
+    generate_temporary_password,
+    hash_password,
+)
+from llm_auth_gateway.console_sessions import (
+    ConsoleSession,
+    RedisConsoleSessionStore,
+    RedisUserLockout,
+)
+from llm_auth_gateway.logging import configure_logging
+from llm_auth_gateway.redis_master import (
+    MasterAwareRedis,
+    NoRedisMasterError,
+    default_redis_client_factory,
+)
+from llm_auth_gateway.schemas import (
+    CONSOLE_USERNAME_PATTERN,
+    SecretReissueRequest,
+)
+from llm_auth_gateway.usage import RedisUsageStore
+from llm_auth_gateway.vault import (
+    MAX_SECRET_TTL_DAYS,
+    SECONDS_PER_DAY,
+    DuplicateActiveSecretError,
+    RedisVault,
+    SecretLifecycleConflictError,
+    SecretNotFoundError,
+    SecretRecord,
+    SecretStatus,
+)
+
+ADMIN_ACTOR_KIND = "admin_ui"
+# `__Host-`: Secure, Path=/ and no Domain, so a subdomain cannot plant or overwrite it. It
+# does nothing against the sibling HTTPS ports on this host (RFC 6265 §8.5) -- that is what
+# the server-side session is for: it can be ended at once.
+SESSION_COOKIE_NAME = "__Host-lag_admin_session"
+SESSION_NAMESPACE = "admin"
+CSRF_HEADER_NAME = "x-csrf-token"
+CSRF_TOKEN_BYTES = 32
+API_PREFIX = "/api"
+AUTH_PREFIX = "/auth"
+LOGIN_PATH = f"{AUTH_PREFIX}/login"
+SESSION_PATH = f"{AUTH_PREFIX}/session"
+LOGOUT_PATH = f"{AUTH_PREFIX}/logout"
+JSON_MEDIA_TYPE = "application/json"
+# Logged in place of a sign-in name that is not an operator's. What arrives in that field
+# can be a password typed one box early, and log extras are not redacted (logging.py).
+UNKNOWN_OPERATOR = "unknown"
+
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+_LOGGER = logging.getLogger("llm_auth_gateway.audit")
+
+
+def _error(status: int, code: str, **extra: Any) -> JSONResponse:
+    return JSONResponse({"error": code, **extra}, status_code=status)
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, code: str) -> None:
+        super().__init__(code)
+        self.status = status
+        self.code = code
+
+
+# --- middleware -------------------------------------------------------------------------
+
+
+def _governed(path: str) -> bool:
+    return any(
+        path == prefix or path.startswith(f"{prefix}/") for prefix in (API_PREFIX, AUTH_PREFIX)
+    )
+
+
+class _SecurityHeaders:
+    """Framing is refused on every response, the static UI included. Anything under /api or
+    /auth -- raw keys and temporary passwords among it -- is also never stored."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        no_store = _governed(scope["path"])
+
+        async def send_with_headers(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() not in (b"content-security-policy", b"x-frame-options")
+                ]
+                headers.append((b"content-security-policy", b"frame-ancestors 'none'"))
+                headers.append((b"x-frame-options", b"DENY"))
+                if no_store:
+                    headers = [(n, v) for n, v in headers if n.lower() != b"cache-control"]
+                    headers.append((b"cache-control", b"no-store"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_headers)
+
+
+class _HostAllowlist:
+    """Answer only to this app's own loopback address, the Host nginx rewrites every request to.
+
+    A page that rebinds a name to 127.0.0.1 still sends its own name as Host, and a request
+    that reached the port some other way names something else. host:port is compared, not
+    the hostname alone: nothing legitimate arrives with another port.
+    """
+
+    def __init__(self, app: ASGIApp, *, allowed_hosts: frozenset[str]) -> None:
+        self.app = app
+        self._allowed = allowed_hosts
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        hosts = [value for name, value in scope["headers"] if name == b"host"]
+        if len(hosts) != 1 or hosts[0].decode("latin-1").strip().lower() not in self._allowed:
+            _LOGGER.warning("lag_admin_host_rejected", extra={"lag_route": scope.get("path")})
+            await _error(400, "host_not_allowed")(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+class _SessionGate:
+    """One choke point for sign-in state and CSRF on every /api and /auth route.
+
+    A middleware rather than a per-route dependency, so a route added later is covered
+    without opting in, and so a request without a session is refused before FastAPI reads
+    its body. The operator is re-read from the settings on every request: the session only
+    proves it was opened, and an operator removed from the list -- or whose entry changed --
+    must lose it at the next restart even though the record is still in Redis.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        path = scope["path"] if scope["type"] == "http" else ""
+        if not _governed(path) or path == LOGIN_PATH:
+            await self.app(scope, receive, send)
+            return
+        request = Request(scope)
+        state = request.app.state
+        try:
+            refusal = await _check_session(request, state.sessions, state.settings)
+        except (ReadOnlyError, RedisConnectionError):
+            await _reselect(state)
+            refusal = _error(503, "redis_unavailable")
+        if refusal is not None:
+            await refusal(scope, receive, send)
+            return
+        await self.app(scope, receive, send)
+
+
+async def _check_session(
+    request: Request, sessions: RedisConsoleSessionStore, settings: AdminAppSettings
+) -> JSONResponse | None:
+    session_id = request.cookies.get(SESSION_COOKIE_NAME)
+    session = await sessions.get(session_id) if session_id else None
+    if session is None or session_id is None:
+        return _error(401, "unauthenticated")
+    operator = find_operator(settings.operator_list, session.username)
+    if operator is None or operator.auth_epoch != session.auth_epoch:
+        await sessions.delete(session_id)
+        _LOGGER.warning("lag_admin_session_retired", extra={"lag_admin_user": session.username})
+        return _error(401, "unauthenticated")
+    if request.method not in _SAFE_METHODS and not _csrf_matches(
+        session, request.headers.get(CSRF_HEADER_NAME)
+    ):
+        _LOGGER.warning(
+            "lag_admin_csrf_rejected",
+            extra={"lag_admin_user": session.username, "lag_route": request.url.path},
+        )
+        return _error(403, "csrf_token_invalid")
+    # The name the session was opened under; the check above made it a current operator.
+    request.state.admin_operator = session.username
+    request.state.admin_session_id = session_id
+    request.state.admin_csrf_token = session.csrf_token
+    return None
+
+
+def _csrf_matches(session: ConsoleSession, presented: str | None) -> bool:
+    if not session.csrf_token or not presented:
+        return False
+    return hmac.compare_digest(presented.encode("utf-8"), session.csrf_token.encode("utf-8"))
+
+
+async def _reselect(state: Any) -> None:
+    try:
+        await state.redis.reselect()
+    except NoRedisMasterError:
+        # No master reachable yet; the next failing request retries.
+        _LOGGER.warning(
+            "redis_master_reselect_failed", extra={"lag_redis_reselect_reason": "admin"}
+        )
+
+
+# --- request bodies -------------------------------------------------------------------------
+
+
+class LoginRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=1024, repr=False)
+
+
+class KeyIssueRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    owner: str = Field(min_length=1, max_length=200)
+    team: str = Field(min_length=1, max_length=200)
+    project: str | None = Field(default=None, max_length=200)
+    label: str | None = Field(default=None, max_length=200)
+    ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS, strict=True)
+
+
+class AccountCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str = Field(pattern=CONSOLE_USERNAME_PATTERN)
+    team: str = Field(min_length=1, max_length=200)
+
+
+# --- the app --------------------------------------------------------------------------------
+
+
+def create_app(settings: AdminAppSettings) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
+        configure_logging(
+            secrets=[
+                settings.secret_pepper,
+                settings.database_url,
+                *settings.redis_candidate_list,
+            ]
+        )
+        redis_client = MasterAwareRedis(
+            settings.redis_candidate_list, factory=default_redis_client_factory
+        )
+        try:
+            await redis_client.start()
+            store_redis = cast("redis.Redis", redis_client)
+            prefix = settings.redis_key_prefix
+            app.state.settings = settings
+            app.state.redis = redis_client
+            app.state.vault = RedisVault(store_redis, prefix)
+            app.state.accounts = RedisConsoleAccountStore(store_redis, prefix)
+            app.state.usage_store = RedisUsageStore(store_redis, prefix)
+            app.state.sessions = RedisConsoleSessionStore(
+                store_redis,
+                prefix,
+                ttl_seconds=settings.session_ttl_seconds,
+                namespace=SESSION_NAMESPACE,
+            )
+            app.state.lockout = RedisUserLockout(
+                store_redis,
+                prefix,
+                namespace=SESSION_NAMESPACE,
+                threshold=settings.lockout_threshold,
+                window_seconds=settings.lockout_window_seconds,
+            )
+            # Built here, not at module level: a loop-bound primitive would leak between the
+            # apps a test process builds (the same reason as the gateway's).
+            app.state.hash_slots = HashSlots(settings.hash_slots)
+            app.state.audit = AuditReader(settings.database_url)
+            yield
+        finally:
+            await redis_client.aclose()
+
+    app = FastAPI(
+        title="LAG admin",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+        exception_handlers={
+            RequestValidationError: _validation_error,
+            ApiError: _api_error,
+            ReadOnlyError: _redis_unavailable,
+            RedisConnectionError: _redis_unavailable,
+            psycopg.OperationalError: _audit_database_unavailable,
+        },
+    )
+    # Starlette runs the last-added middleware first, so this list reads innermost-first.
+    app.add_middleware(_SessionGate)
+    app.add_middleware(_HostAllowlist, allowed_hosts=settings.allowed_hosts)
+    app.add_middleware(_SecurityHeaders)
+
+    _add_auth_routes(app)
+    _add_key_routes(app)
+    _add_account_routes(app)
+    _add_audit_routes(app)
+    app.mount("/", StaticFiles(directory=settings.ui_dist, html=True), name="ui")
+    return app
+
+
+def _actor(request: Request) -> dict[str, str]:
+    return {"kind": ADMIN_ACTOR_KIND, "id": request.state.admin_operator}
+
+
+# --- auth -----------------------------------------------------------------------------------
+
+
+def _log_login(result: str, operator: Operator | None) -> None:
+    _LOGGER.info(
+        "lag_admin_login",
+        extra={
+            "lag_admin_login_result": result,
+            "lag_admin_user": operator.user if operator is not None else UNKNOWN_OPERATOR,
+        },
+    )
+
+
+def _session_body(username: str, csrf_token: str | None) -> dict[str, Any]:
+    return {"username": username, "csrf_token": csrf_token}
+
+
+def _set_session_cookie(response: Response, value: str, *, max_age: int) -> None:
+    response.set_cookie(
+        SESSION_COOKIE_NAME,
+        value,
+        max_age=max_age,
+        path="/",
+        secure=True,
+        httponly=True,
+        samesite="strict",
+    )
+
+
+def _add_auth_routes(app: FastAPI) -> None:
+    @app.post(LOGIN_PATH)
+    async def login(request: Request) -> JSONResponse:
+        """The normative order. Reordering it changes what a caller can learn or spend.
+
+        1. JSON only -- not a CORS-safelisted type, so a cross-site page cannot send a
+           sign-in without a preflight this app never answers, and cannot drive the lockout
+           from an operator's browser. 2. Parse. 3. Lockout, before any hashing: a locked
+           attempt takes no slot and is not counted. 4. Slot, then verify -- for a name that
+           is not an operator too, against a dummy entry. 5. A failure is counted for every
+           name alike, so the lockout does not say which names exist.
+        """
+        state = request.app.state
+        content_type = request.headers.get("content-type", "")
+        if content_type.split(";", 1)[0].strip().lower() != JSON_MEDIA_TYPE:
+            return _error(415, "json_required")
+        try:
+            payload = LoginRequest.model_validate_json(await request.body())
+        except ValidationError:
+            return _error(422, "invalid_request")
+
+        operator = find_operator(state.settings.operator_list, payload.username)
+        lockout: RedisUserLockout = state.lockout
+        if await lockout.is_locked(payload.username):
+            _log_login("locked", operator)
+            return _error(429, "locked")
+
+        slots: HashSlots = state.hash_slots
+        if not slots.try_acquire():
+            _log_login("busy", operator)
+            return _error(503, "busy")
+        try:
+            verified = await run_in_threadpool(verify_password, operator, payload.password)
+        finally:
+            slots.release()
+
+        if not verified or operator is None:
+            await lockout.register_failure(payload.username)
+            _log_login("failure", operator)
+            return _error(401, "invalid_credentials")
+
+        csrf_token = secrets.token_urlsafe(CSRF_TOKEN_BYTES)
+        sessions: RedisConsoleSessionStore = state.sessions
+        session_id = await sessions.create(
+            username=operator.user, auth_epoch=operator.auth_epoch, csrf_token=csrf_token
+        )
+        _log_login("success", operator)
+        response = JSONResponse(_session_body(operator.user, csrf_token))
+        _set_session_cookie(response, session_id, max_age=sessions.ttl_seconds)
+        return response
+
+    @app.get(SESSION_PATH)
+    async def current_session(request: Request) -> dict[str, Any]:
+        return _session_body(request.state.admin_operator, request.state.admin_csrf_token)
+
+    @app.post(LOGOUT_PATH)
+    async def logout(request: Request) -> Response:
+        await request.app.state.sessions.delete(request.state.admin_session_id)
+        response = Response(status_code=204)
+        _set_session_cookie(response, "", max_age=0)
+        return response
+
+
+# --- keys -----------------------------------------------------------------------------------
+
+
+def _remaining_days(record: SecretRecord, now: datetime) -> int | None:
+    if record.effective_status(at=now) is not SecretStatus.ACTIVE:
+        return None
+    expires_at = datetime.fromisoformat(record.expires_at)
+    return max(0, math.ceil((expires_at - now).total_seconds() / SECONDS_PER_DAY))
+
+
+def _key(record: SecretRecord, now: datetime) -> dict[str, Any]:
+    return {
+        "kid": record.kid,
+        "owner": record.owner,
+        "team": record.team,
+        "project": record.project,
+        "label": record.label,
+        "status": record.effective_status(at=now).value,
+        "created_at": record.created_at,
+        "expires_at": record.expires_at,
+        "remaining_days": _remaining_days(record, now),
+        "revoked_at": record.revoked_at,
+        "superseded_at": record.superseded_at,
+        "superseded_by_kid": record.superseded_by_kid,
+        "supersedes_kid": record.supersedes_kid,
+    }
+
+
+def _ttl_seconds(ttl_days: int | None) -> int | None:
+    return None if ttl_days is None else ttl_days * SECONDS_PER_DAY
+
+
+def _add_key_routes(app: FastAPI) -> None:
+    @app.get(f"{API_PREFIX}/keys")
+    async def list_keys(
+        request: Request,
+        owner: Annotated[str | None, Query(min_length=1)] = None,
+        team: Annotated[str | None, Query(min_length=1)] = None,
+        status: Annotated[
+            Literal["active", "revoked", "expired", "superseded"] | None, Query()
+        ] = None,
+    ) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        records = await request.app.state.vault.list_secret_records()
+        keys = [
+            _key(record, now)
+            for record in records
+            if (owner is None or record.owner == owner)
+            and (team is None or record.team == team)
+            and (status is None or record.effective_status(at=now).value == status)
+        ]
+        keys.sort(key=lambda key: key["created_at"], reverse=True)
+        return {"keys": keys}
+
+    @app.post(f"{API_PREFIX}/keys", status_code=201)
+    async def issue_key(request: Request, payload: KeyIssueRequest) -> dict[str, Any]:
+        state = request.app.state
+        try:
+            record, raw_secret = await admin_ops.issue_secret(
+                vault=state.vault,
+                usage_store=state.usage_store,
+                pepper=state.settings.secret_pepper,
+                actor=_actor(request),
+                route=f"{API_PREFIX}/keys",
+                owner=payload.owner,
+                team=payload.team,
+                project=payload.project,
+                label=payload.label,
+                ttl_seconds=_ttl_seconds(payload.ttl_days),
+            )
+        except DuplicateActiveSecretError:
+            raise ApiError(409, "active_secret_exists") from None
+        return {**_key(record, datetime.now(UTC)), "secret": raw_secret}
+
+    @app.post(f"{API_PREFIX}/keys/{{kid}}/reissue")
+    async def reissue_key(
+        request: Request, kid: str, payload: SecretReissueRequest | None = None
+    ) -> dict[str, Any]:
+        state = request.app.state
+        try:
+            result, raw_secret = await admin_ops.reissue_secret(
+                vault=state.vault,
+                usage_store=state.usage_store,
+                pepper=state.settings.secret_pepper,
+                actor=_actor(request),
+                route=f"{API_PREFIX}/keys/{kid}/reissue",
+                kid=kid,
+                ttl_seconds=_ttl_seconds(payload.ttl_days if payload is not None else None),
+            )
+        except SecretNotFoundError:
+            raise ApiError(404, "key_not_found") from None
+        except SecretLifecycleConflictError as exc:
+            raise ApiError(409, f"{exc.status.value}_key") from None
+        except DuplicateActiveSecretError:
+            raise ApiError(409, "active_secret_exists") from None
+        return {**_key(result.new_record, datetime.now(UTC)), "secret": raw_secret}
+
+    @app.post(f"{API_PREFIX}/keys/{{kid}}/revoke")
+    async def revoke_key(request: Request, kid: str) -> dict[str, Any]:
+        state = request.app.state
+        record = await admin_ops.revoke_secret(
+            vault=state.vault,
+            usage_store=state.usage_store,
+            actor=_actor(request),
+            route=f"{API_PREFIX}/keys/{kid}/revoke",
+            kid=kid,
+        )
+        if record is None:
+            raise ApiError(404, "key_not_found")
+        return _key(record, datetime.now(UTC))
+
+
+# --- console accounts ---------------------------------------------------------------------
+
+
+async def _hash_under_slot(slots: HashSlots, password: str) -> tuple[str, str]:
+    """scrypt off the event loop, and only while a slot is free -- the same bound the gateway
+    puts on its own hashing. The slot covers the CPU work only."""
+    if not slots.try_acquire():
+        raise ApiError(503, "busy")
+    try:
+        return await run_in_threadpool(hash_password, password)
+    finally:
+        slots.release()
+
+
+def _add_account_routes(app: FastAPI) -> None:
+    @app.get(f"{API_PREFIX}/accounts")
+    async def list_accounts(request: Request) -> dict[str, Any]:
+        accounts = await request.app.state.accounts.list()
+        return {"accounts": [account.public_dict() for account in accounts]}
+
+    @app.post(f"{API_PREFIX}/accounts", status_code=201)
+    async def create_account(request: Request, payload: AccountCreateRequest) -> dict[str, Any]:
+        state = request.app.state
+        temporary_password = generate_temporary_password()
+        password_hash, password_salt = await _hash_under_slot(
+            state.hash_slots, temporary_password
+        )
+        try:
+            account = await admin_ops.create_console_account(
+                accounts=state.accounts,
+                usage_store=state.usage_store,
+                actor=_actor(request),
+                route=f"{API_PREFIX}/accounts",
+                username=payload.username,
+                team=payload.team,
+                password_hash=password_hash,
+                password_salt=password_salt,
+            )
+        except DuplicateConsoleAccountError:
+            raise ApiError(409, "account_exists") from None
+        return {**account.public_dict(), "temporary_password": temporary_password}
+
+    @app.post(f"{API_PREFIX}/accounts/{{username}}/reset")
+    async def reset_password(request: Request, username: str) -> dict[str, Any]:
+        state = request.app.state
+        if await state.accounts.get(username) is None:
+            raise ApiError(404, "account_not_found")
+        temporary_password = generate_temporary_password()
+        password_hash, password_salt = await _hash_under_slot(
+            state.hash_slots, temporary_password
+        )
+        try:
+            account = await admin_ops.reset_console_password(
+                accounts=state.accounts,
+                usage_store=state.usage_store,
+                actor=_actor(request),
+                route=f"{API_PREFIX}/accounts/{username}/reset",
+                username=username,
+                password_hash=password_hash,
+                password_salt=password_salt,
+            )
+        except ConsoleAccountNotFoundError:
+            raise ApiError(404, "account_not_found") from None
+        return {**account.public_dict(), "temporary_password": temporary_password}
+
+    @app.delete(f"{API_PREFIX}/accounts/{{username}}", status_code=204)
+    async def delete_account(request: Request, username: str) -> Response:
+        state = request.app.state
+        deleted = await admin_ops.delete_console_account(
+            accounts=state.accounts,
+            usage_store=state.usage_store,
+            actor=_actor(request),
+            route=f"{API_PREFIX}/accounts/{username}",
+            username=username,
+        )
+        if not deleted:
+            raise ApiError(404, "account_not_found")
+        return Response(status_code=204)
+
+    @app.post(f"{API_PREFIX}/accounts/{{username}}/offboard")
+    async def offboard_account(request: Request, username: str) -> JSONResponse:
+        state = request.app.state
+        try:
+            result = await admin_ops.offboard_console_account(
+                accounts=state.accounts,
+                vault=state.vault,
+                usage_store=state.usage_store,
+                actor=_actor(request),
+                route=f"{API_PREFIX}/accounts/{username}/offboard",
+                username=username,
+            )
+        except ConsoleAccountNotFoundError:
+            raise ApiError(404, "account_not_found") from None
+        except admin_ops.OffboardIncompleteError as exc:
+            # Names what went and what did not; `account_deleted` says whether to retry or
+            # to finish the named keys by hand.
+            return _error(
+                500,
+                "offboard_incomplete",
+                revoked_kids=exc.revoked,
+                remaining_kids=exc.remaining,
+                account_deleted=exc.account_deleted,
+            )
+        return JSONResponse(
+            {
+                "username": result.username,
+                "team": result.team,
+                "revoked_kids": result.revoked_kids,
+            }
+        )
+
+
+# --- audit (PostgreSQL) -------------------------------------------------------------------
+
+
+def _period(since: datetime, until: datetime) -> tuple[datetime, datetime]:
+    if since.tzinfo is None or until.tzinfo is None:
+        raise ApiError(400, "period_needs_utc_offset")
+    if since >= until:
+        raise ApiError(400, "period_empty")
+    return since, until
+
+
+def _add_audit_routes(app: FastAPI) -> None:
+    @app.get(f"{API_PREFIX}/audit")
+    async def audit_search(
+        request: Request,
+        since: datetime,
+        until: datetime,
+        limit: Annotated[int, Query(ge=1, le=SEARCH_MAX_LIMIT)] = SEARCH_DEFAULT_LIMIT,
+        event_kind: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+        action: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+        kid: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+        owner: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+        team: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+        actor_kind: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
+        actor_id: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+        cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
+    ) -> dict[str, Any]:
+        since, until = _period(since, until)
+        filters = (event_kind, action, kid, owner, team, actor_kind, actor_id)
+        if any("\x00" in value for value in filters if value is not None):
+            raise ApiError(400, "invalid_filter")
+        try:
+            position = AuditCursor.decode(cursor) if cursor is not None else None
+        except ValueError:
+            raise ApiError(400, "invalid_cursor") from None
+        return await request.app.state.audit.search(
+            AuditSearch(
+                since=since,
+                until=until,
+                limit=limit,
+                event_kind=event_kind,
+                action=action,
+                kid=kid,
+                owner=owner,
+                team=team,
+                actor_kind=actor_kind,
+                actor_id=actor_id,
+                cursor=position,
+            )
+        )
+
+    @app.get(f"{API_PREFIX}/usage/summary")
+    async def usage_summary(
+        request: Request,
+        since: datetime,
+        until: datetime,
+        by: Literal["kid", "owner"] = "kid",
+    ) -> dict[str, Any]:
+        since, until = _period(since, until)
+        return await request.app.state.audit.summary(by=by, since=since, until=until)
+
+
+# --- error handlers -------------------------------------------------------------------------
+
+
+async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
+    # FastAPI's own handler echoes each error's `input`, which for a body is what was
+    # submitted. Only the type, location and fixed message are returned here.
+    errors = cast(RequestValidationError, exc).errors()
+    detail = [
+        {"type": error.get("type"), "loc": list(error.get("loc", ())), "msg": error.get("msg")}
+        for error in errors
+    ]
+    return _error(422, "invalid_request", detail=detail)
+
+
+async def _api_error(_request: Request, exc: Exception) -> JSONResponse:
+    error = cast(ApiError, exc)
+    return _error(error.status, error.code)
+
+
+async def _redis_unavailable(request: Request, _exc: Exception) -> JSONResponse:
+    await _reselect(request.app.state)
+    return _error(503, "redis_unavailable")
+
+
+async def _audit_database_unavailable(_request: Request, exc: Exception) -> JSONResponse:
+    _LOGGER.warning(
+        "lag_admin_audit_database_unavailable", extra={"lag_error_class": type(exc).__name__}
+    )
+    return _error(503, "audit_database_unavailable")
+

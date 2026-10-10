@@ -118,6 +118,7 @@ def test_reissue_records_both_halves_with_the_given_actor_and_route(app_client) 
         client, event_kind="admin_lifecycle", action="issue", kid=result.new_record.kid
     )
     assert_attributed(supersede + reissued, route, 2)
+    assert supersede[0]["correlation_id"] == reissued[0]["correlation_id"]
 
 
 def test_account_create_reset_and_delete_record_the_given_actor_and_route(app_client) -> None:
