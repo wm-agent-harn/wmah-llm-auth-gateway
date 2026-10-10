@@ -12,8 +12,14 @@ dependencies = [
     "uvicorn>=0.32.0",
 ]
 
+[project.optional-dependencies]
+admin = [
+    "psycopg[binary]>=3.3.6",
+]
+
 [dependency-groups]
 dev = [
+    "psycopg[binary]>=3.3.6",
     "pytest>=8.3.0",
     "testcontainers>=4.9.0",
 ]

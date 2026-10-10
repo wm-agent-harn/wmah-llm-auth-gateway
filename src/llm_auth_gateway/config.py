@@ -12,6 +12,45 @@ def _validate_redis_url(value: str) -> None:
         raise ValueError("redis URL must be an absolute redis(s) URL")
 
 
+def resolve_redis_candidates(candidates: str, url: str) -> tuple[str, ...]:
+    """Ordered, de-duplicated Redis candidates to probe for the master.
+
+    The candidate list (whitespace-separated) wins; otherwise the single URL. Split on
+    whitespace, never comma: a redis URL password may legally contain a comma but never
+    unencoded whitespace -- the same convention the vault uses for
+    WM_RUNTIME_VAULT_REDIS_URL, the value that injects this list. Shared with the admin
+    app (#64), which reaches the same Redis.
+    """
+    raw = candidates.split()
+    if not raw and url:
+        raw = [url]
+    seen: set[str] = set()
+    ordered: list[str] = []
+    for candidate in raw:
+        if candidate not in seen:
+            seen.add(candidate)
+            ordered.append(candidate)
+    return tuple(ordered)
+
+
+def validate_redis_target(
+    candidates: tuple[str, ...], *, candidates_env: str, url_env: str
+) -> None:
+    if not candidates:
+        raise ValueError(
+            f"a Redis target is required: set {candidates_env} "
+            f"(whitespace-separated redis URLs) or {url_env}"
+        )
+    for url in candidates:
+        _validate_redis_url(url)
+
+
+def validate_key_prefix(value: str) -> str:
+    if any(char.isspace() for char in value) or ":" in value:
+        raise ValueError("redis_key_prefix must not contain whitespace or ':'")
+    return value
+
+
 class Settings(BaseSettings):
     """Environment-only runtime settings.
 
@@ -66,35 +105,21 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_redis_target(self) -> "Settings":
-        candidates = self.redis_candidate_list
-        if not candidates:
-            raise ValueError(
-                "a Redis target is required: set LAG_REDIS_CANDIDATES "
-                "(whitespace-separated redis URLs) or LAG_REDIS_URL"
-            )
-        for url in candidates:
-            _validate_redis_url(url)
+        validate_redis_target(
+            self.redis_candidate_list,
+            candidates_env="LAG_REDIS_CANDIDATES",
+            url_env="LAG_REDIS_URL",
+        )
         return self
 
     @property
     def redis_candidate_list(self) -> tuple[str, ...]:
         """Ordered, de-duplicated Redis candidates the app probes for the master.
 
-        LAG_REDIS_CANDIDATES (whitespace-separated) wins; otherwise the single
-        LAG_REDIS_URL. Split on whitespace, never comma: a redis URL password may legally
-        contain a comma but never unencoded whitespace — the same convention the vault uses
-        for WM_RUNTIME_VAULT_REDIS_URL, the value that injects this list.
+        LAG_REDIS_CANDIDATES wins; otherwise the single LAG_REDIS_URL. See
+        resolve_redis_candidates.
         """
-        raw = self.redis_candidates.split()
-        if not raw and self.redis_url:
-            raw = [self.redis_url]
-        seen: set[str] = set()
-        ordered: list[str] = []
-        for url in raw:
-            if url not in seen:
-                seen.add(url)
-                ordered.append(url)
-        return tuple(ordered)
+        return resolve_redis_candidates(self.redis_candidates, self.redis_url)
 
     @field_validator("console_allowed_origins")
     @classmethod
@@ -137,9 +162,7 @@ class Settings(BaseSettings):
     @field_validator("redis_key_prefix")
     @classmethod
     def validate_key_prefix(cls, value: str) -> str:
-        if any(char.isspace() for char in value) or ":" in value:
-            raise ValueError("redis_key_prefix must not contain whitespace or ':'")
-        return value
+        return validate_key_prefix(value)
 
 
 def load_settings() -> Settings:
