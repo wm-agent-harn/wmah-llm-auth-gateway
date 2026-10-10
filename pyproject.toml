@@ -12,6 +12,11 @@ dependencies = [
     "uvicorn>=0.32.0",
 ]
 
+[project.scripts]
+# The admin app (#64). It needs the `admin` extra; the credential tool needs nothing extra.
+wmah-lag-admin = "llm_auth_gateway.admin_app.main:main"
+wmah-lag-admin-credential = "llm_auth_gateway.admin_app.credential:main"
+
 [project.optional-dependencies]
 admin = [
     "psycopg[binary]>=3.3.6",
