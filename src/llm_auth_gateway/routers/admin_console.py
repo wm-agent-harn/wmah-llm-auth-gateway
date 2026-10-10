@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import logging
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
@@ -14,18 +13,15 @@ from llm_auth_gateway.console_accounts import (
     generate_temporary_password,
     hash_password,
 )
-from llm_auth_gateway.audit import (
-    append_console_lifecycle_event,
-    append_lifecycle_event,
-)
+from llm_auth_gateway import admin_ops
 from llm_auth_gateway.dependencies import (
     get_console_accounts,
     get_hash_slots,
     get_usage_store,
     get_vault,
 )
-from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
-from llm_auth_gateway.vault import RedisVault, SecretStatus
+from llm_auth_gateway.usage import RedisUsageStore
+from llm_auth_gateway.vault import RedisVault
 from llm_auth_gateway.routers.admin import require_admin
 from llm_auth_gateway.schemas import (
     ConsoleUserCreatedResponse,
@@ -37,8 +33,6 @@ from llm_auth_gateway.schemas import (
 
 
 router = APIRouter(prefix="/admin/console", tags=["admin-console"])
-
-_LOGGER = logging.getLogger("llm_auth_gateway.audit")
 
 
 def _error_response(status_code: int, error: str) -> HTTPException:
@@ -76,7 +70,11 @@ async def create_console_user(
     password_hash, password_salt = await _hash_under_slot(slots, temporary_password)
 
     try:
-        account = await accounts.create(
+        account = await admin_ops.create_console_account(
+            accounts=accounts,
+            usage_store=usage_store,
+            actor=admin_actor,
+            route="/admin/console/users",
             username=payload.username,
             team=payload.team,
             password_hash=password_hash,
@@ -84,16 +82,6 @@ async def create_console_user(
         )
     except DuplicateConsoleAccountError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, "console_user_exists") from exc
-
-    await append_console_lifecycle_event(
-        usage_store,
-        actor=admin_actor,
-        action="create",
-        route="/admin/console/users",
-        correlation_id=new_correlation_id(),
-        username=account.username,
-        team=account.team,
-    )
 
     response = account.public_dict()
     response["temporary_password"] = temporary_password
@@ -135,21 +123,17 @@ async def reset_console_user_password(
     password_hash, password_salt = await _hash_under_slot(slots, temporary_password)
 
     try:
-        account = await accounts.set_password(
-            username, password_hash=password_hash, password_salt=password_salt
+        account = await admin_ops.reset_console_password(
+            accounts=accounts,
+            usage_store=usage_store,
+            actor=admin_actor,
+            route=f"/admin/console/users/{username}/reset",
+            username=username,
+            password_hash=password_hash,
+            password_salt=password_salt,
         )
     except ConsoleAccountNotFoundError as exc:
         raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found") from exc
-
-    await append_console_lifecycle_event(
-        usage_store,
-        actor=admin_actor,
-        action="reset",
-        route=f"/admin/console/users/{username}/reset",
-        correlation_id=new_correlation_id(),
-        username=account.username,
-        team=account.team,
-    )
 
     response = account.public_dict()
     response["temporary_password"] = temporary_password
@@ -163,23 +147,15 @@ async def delete_console_user(
     accounts: Annotated[RedisConsoleAccountStore, Depends(get_console_accounts)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
 ) -> None:
-    # Read first only to carry the team onto the audit event. The delete's own return value
-    # stays the authority on the 404, so an account that disappears in between is still
-    # reported missing rather than recorded as removed -- and the event then carries a null
-    # team rather than a guessed one.
-    account = await accounts.get(username)
-    if not await accounts.delete(username):
-        raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found")
-
-    await append_console_lifecycle_event(
-        usage_store,
+    deleted = await admin_ops.delete_console_account(
+        accounts=accounts,
+        usage_store=usage_store,
         actor=admin_actor,
-        action="delete",
         route=f"/admin/console/users/{username}",
-        correlation_id=new_correlation_id(),
         username=username,
-        team=account.team if account is not None else None,
     )
+    if not deleted:
+        raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found")
 
 
 def _offboard_incomplete(
@@ -200,54 +176,6 @@ def _offboard_incomplete(
             "account_deleted": account_deleted,
         },
     )
-
-
-async def _revoke_active_keys_of(
-    username: str,
-    *,
-    vault: RedisVault,
-    usage_store: RedisUsageStore,
-    admin_actor: dict[str, str],
-    route: str,
-    correlation_id: str,
-) -> tuple[list[str], list[str]]:
-    """Revoke this owner's active keys once. Returns (revoked kids, kids still live).
-
-    Read owner-wide rather than through the per-subject (team, owner) index. A key issued
-    while this person sat in another team is still theirs, and the index would not return it
-    -- "every active key" has to mean every one.
-    """
-    revoked: list[str] = []
-    remaining: list[str] = []
-    records = [
-        record
-        for record in await vault.list_secret_records()
-        if record.owner == username and record.effective_status() is SecretStatus.ACTIVE
-    ]
-    for record in records:
-        try:
-            result = await vault.revoke_secret(record.kid)
-        except Exception:
-            _LOGGER.exception(
-                "lag_console_offboard_revoke_failed",
-                extra={"lag_correlation_id": correlation_id, "lag_kid": record.kid},
-            )
-            remaining.append(record.kid)
-            continue
-        if result is None:
-            # Disappeared between the listing and the revoke. Nothing is left to revoke, so
-            # it is not a key still live -- but it was not this call that ended it either.
-            continue
-        revoked.append(result.kid)
-        await append_lifecycle_event(
-            usage_store,
-            actor=admin_actor,
-            action="revoke",
-            route=route,
-            correlation_id=correlation_id,
-            record=result,
-        )
-    return revoked, remaining
 
 
 @router.post(
@@ -273,85 +201,27 @@ async def offboard_console_user(
     account renamed by delete-and-recreate lose its holder's working keys, and the two
     intentions are indistinguishable at the endpoint. Here the intention is the call.
 
-    The second sweep is the part that is easy to leave out, and leaving it out is a defect
-    rather than an omission. The first sweep runs while the account is still alive, and every
-    `await` in it is a real yield point -- so its holder, who is the one person with a motive
-    to act during an offboarding, can sign in and issue another key. The scope key is
-    (owner, team, project), so a different project does not even collide. The account is
-    removed first so that no further key can be created, and only then is the list read a
-    second time; that pass is bounded because nothing can add to it.
-
-    Failing loudly is preferred to both. A key that cannot be revoked leaves the account in
-    place on the first pass, and on the second pass says so with the account already gone --
-    either way the kid is named, because the operator has to finish by hand.
+    The order of the work -- sweep, remove the account, sweep again -- and why the second
+    sweep exists are in `admin_ops.offboard_console_account`, which every admin surface shares.
     """
-    account = await accounts.get(username)
-    if account is None:
-        raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found")
-
-    correlation_id = new_correlation_id()
-    route = f"/admin/console/users/{username}/offboard"
-
-    revoked, remaining = await _revoke_active_keys_of(
-        username,
-        vault=vault,
-        usage_store=usage_store,
-        admin_actor=admin_actor,
-        route=route,
-        correlation_id=correlation_id,
-    )
-    if remaining:
-        # The account stays, which keeps the safe failure: an account that still exists whose
-        # keys are already dead. Naming the kids is the point -- the operator has to finish by
-        # hand and cannot do that from a bare 500.
-        raise _offboard_incomplete(revoked, remaining, account_deleted=False)
-
-    if not await accounts.delete(username):
-        raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found")
-
-    late_revoked, late_remaining = await _revoke_active_keys_of(
-        username,
-        vault=vault,
-        usage_store=usage_store,
-        admin_actor=admin_actor,
-        route=route,
-        correlation_id=correlation_id,
-    )
-    revoked.extend(late_revoked)
-    if late_remaining:
-        # This is the one shape that cannot be made safe by ordering: the account is already
-        # gone and a key of theirs is still live. It is reported rather than hidden, and
-        # `account_deleted` tells the operator not to retry the whole call.
-        raise _offboard_incomplete(revoked, late_remaining, account_deleted=True)
-
-    # Emitted only once the account is really gone, and for everyone -- including someone who
-    # held no keys, whose offboarding leaves no per-key lifecycle event at all. Written before
-    # the deletion it would assert an offboarding that the 404 path never performed.
-    _LOGGER.info(
-        "lag_console_account_offboarded",
-        extra={
-            "lag_correlation_id": correlation_id,
-            "lag_route": route,
-            "lag_revoked_count": len(revoked),
-        },
-    )
-
-    # The ledger event, sharing the correlation id with the per-key revoke events above so
-    # the whole offboarding reads as one act. It is what makes an offboarding visible for
-    # someone who held no keys at all -- that case produces no revoke event, and used to
-    # leave the ledger with nothing.
-    await append_console_lifecycle_event(
-        usage_store,
-        actor=admin_actor,
-        action="offboard",
-        route=route,
-        correlation_id=correlation_id,
-        username=account.username,
-        team=account.team,
-    )
+    try:
+        result = await admin_ops.offboard_console_account(
+            accounts=accounts,
+            vault=vault,
+            usage_store=usage_store,
+            actor=admin_actor,
+            route=f"/admin/console/users/{username}/offboard",
+            username=username,
+        )
+    except ConsoleAccountNotFoundError as exc:
+        raise _error_response(status.HTTP_404_NOT_FOUND, "console_user_not_found") from exc
+    except admin_ops.OffboardIncompleteError as exc:
+        raise _offboard_incomplete(
+            exc.revoked, exc.remaining, account_deleted=exc.account_deleted
+        ) from exc
 
     return {
-        "username": account.username,
-        "team": account.team,
-        "revoked_kids": revoked,
+        "username": result.username,
+        "team": result.team,
+        "revoked_kids": result.revoked_kids,
     }
