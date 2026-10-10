@@ -60,7 +60,9 @@ class AuditActor(BaseModel):
     # Both defaults stay as they were so every existing construction site and the
     # bootstrap-actor assertions in the test suite keep passing unchanged. `id` widens to
     # str because the console path records a real username rather than a fixed principal.
-    kind: Literal["bootstrap_admin_bearer", "console_user"] = "bootstrap_admin_bearer"
+    # `admin_ui` is the admin app's operator (#62); like `console_user` it carries a real
+    # name, and downstream reads the kind as an opaque string (usage-stream-contract.md).
+    kind: Literal["bootstrap_admin_bearer", "console_user", "admin_ui"] = "bootstrap_admin_bearer"
     id: str = "bootstrap_admin"
 
 
