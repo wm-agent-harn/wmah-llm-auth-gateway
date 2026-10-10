@@ -43,7 +43,7 @@
 | `error_category` | proxy | 실패 분류 |
 | `provider_status_code` | proxy | provider 응답 상태 코드 |
 | `provider_usage` | proxy(성공) | provider 토큰 사용량 dict의 JSON 문자열 |
-| `actor` | lifecycle | 수행 주체 dict의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`) |
+| `actor` | lifecycle | 수행 주체 dict `{kind, id}`의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`). `kind`: `bootstrap_admin_bearer`(`/admin/*` bearer, id 고정 `bootstrap_admin`) \| `console_user`(개발자 콘솔, id=username) \| `admin_ui`(관리 앱 운영자, id=운영자명 — #62). 값 추가 근거는 아래 「actor.kind 값 추가」 |
 | `action` | lifecycle·proxy | 행위 (`issue`/`revoke`/`supersede`/`responses` 등; lifecycle 필수) |
 | `status_after` | lifecycle | 행위 이후 키 상태 (lifecycle 필수) |
 | `label` | lifecycle | 키 라벨 |
@@ -139,6 +139,18 @@ append 가 실패한 이벤트는 stream 에 없으므로 PG 에도 없다. 그 
 | Grafana / sql_exporter | 무영향 | `lag_audit.usage_events`를 읽는 커밋된 대시보드·컬렉터가 0건 |
 | **`raw` 전용 신규 필드** | 무영향 | 승격 컬럼이 아니므로 sink 의 INSERT 목록이 바뀌지 않고, `raw` jsonb 가 그대로 담는다. 소비자는 `raw->>'…'` 로 읽는다 |
 | **이 레포** | **깨진다 → 같이 넓힐 것** | `schemas.py`의 `UsageEventKind` Literal·`UsageEventResponse` union, `routers/admin.py`의 쿼리 필터 Literal, `usage.py`의 `UsageEventKind` StrEnum. `_normalize_event`는 새 kind 가 **lifecycle 필드의 부분집합일 때만** 안 고쳐도 된다(`console_lifecycle`이 그 경우). 자기 필드를 가진 kind 는 자기 분기가 필요하다(`ledger_gap`이 그 경우). 🔴 **그 면제는 이벤트 응답 모델이 pydantic 기본 `extra="ignore"` 라서 성립한다** — 정규화가 얹어 보내는 남는 키를 모델이 무시해 주기 때문이다. 지금 `extra="forbid"` 는 콘솔 **요청** 모델 4곳(`schemas.py`)에만 걸려 있는데, 누가 이벤트 응답 모델에도 걸면 면제가 사라지고 `console_lifecycle` 이 `/admin/usage` **응답 전체**를 깨뜨린다 |
+
+### actor.kind 값 추가 (`admin_ui`, 2026-10-10 실측, #63)
+
+`actor`는 승격 컬럼이지만 **값은 열어 둔 JSON**이라, kind 값 추가는 discriminator 값 추가보다 영향 면이 좁다. 아래 축을 origin/dev(wmah-data `3987cd3` · wmah-ops-console `bf25bb6` · wmah-infra `f936df2`)에서 쟀다. 다음 값을 넣을 사람은 다시 재라.
+
+| 축 | 결과 | 근거 |
+|---|---|---|
+| wmah-data sink | 무영향 | `actor`는 `_PROMOTED_JSON_FIELDS`(`src/lag_usage_sink.py:95`)로 dict 그대로 승격, kind 화이트리스트 없음 |
+| PG `lag_audit.usage_events` | 무영향 | `actor jsonb`(`migration/V003__lag_audit_schema.sql:35`), CHECK 는 `stream_entry_id`·`event_kind` 공백 금지뿐 |
+| ops-console read-model | 표시만 | `actor->>'kind'` 를 그대로 라벨로 쓴다(`vite.config.ts:456,529`). 같은 철자 상수 `VA_ADMIN_PROVENANCE='admin_ui'`(`:643`)는 `vault_audit.audit_events` 질의에만 쓰여 이 표와 섞이지 않는다 |
+| Grafana / sql_exporter | 무영향 | `wmah-infra/observability` 에 actor 참조 0건 |
+| **이 레포** | **깨진다 → 같이 넓힐 것** | `schemas.py` `AuditActor.kind` Literal. 안 넓히면 그 행 하나가 `/admin/usage` 응답 전체를 검증 실패로 깨뜨린다 |
 
 **`admin_lifecycle`을 넓히지 않은 이유**: 계정 사건을 그 종류에 넣으려면 `record`·`status_after`가 optional이 되어야 하는데, 그건 위 표에서 「의미 변경 = 파괴적」에 해당하고, 무엇보다 키 이벤트가 **언제나 키 상태를 명명한다**는 불변식(`usage.py`의 lifecycle 필수 필드 검사)을 잃는다. 계정 사건을 위해 키 원장의 완전성을 내주는 거래다.
 

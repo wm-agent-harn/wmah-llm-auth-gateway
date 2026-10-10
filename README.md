@@ -298,7 +298,7 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 - **audit append가 실패하면 요청은 성공하고 그 이벤트는 유실됩니다**(`#1`이 그 반대를 결함으로 판정). 유실은 프로세스 내에서 세어지고, 다음으로 성공한 append 직후 `ledger_gap` 행으로 원장에 신고됩니다 — **재시도는 하지 않습니다**. 정책 전문과 남는 구멍(복구 전 프로세스 사망)은 [stream 계약](docs/operations/usage-stream-contract.md)의 「append 실패 시 무슨 일이 벌어지는가」 절에 있습니다.
 - **콘솔 계정 수명주기**(`console_lifecycle`)의 actor도 같은 공유 bootstrap admin principal입니다 — 「누가 이 계정을 지웠는가」는 현재 "어떤 bootstrap admin이" 수준까지만 답합니다.
 - **`/admin/*` 경로**의 admin lifecycle event actor는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 따라서 그 경로의 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
-- **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user`이며 두 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
+- **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user` | `admin_ui`(관리 앱 운영자 — #62, 앱은 아직 없음)이며 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
 - 따라서 `/admin/usage`는 두 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.
 - `/admin/*` 경로의 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 여전히 후속 보안 작업입니다.
 - usage stream은 `wmah-data`의 sink가 커밋 후 7일 마진 `XTRIM`으로 캡합니다([stream 계약](docs/operations/usage-stream-contract.md)). `/admin/usage`는 stream 전체 스캔 구현이므로(#4) 조회 창도 최근 retention 창(기본 7일)으로 물리적으로 줄어들며, 그 이전 이력은 PG `lag_audit.usage_events`/Grafana에서 조회합니다.

@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
-from llm_auth_gateway.audit import append_lifecycle_event
+from llm_auth_gateway import admin_ops
 from llm_auth_gateway.auth import AdminAuthFailure, verify_admin_bearer
 from llm_auth_gateway.config import Settings
 from llm_auth_gateway.dependencies import get_settings, get_usage_store, get_vault
@@ -16,14 +16,11 @@ from llm_auth_gateway.schemas import (
     SecretReissueRequest,
     UsageListResponse,
 )
-from llm_auth_gateway.secrets import generate_gateway_secret
-from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
+from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import (
-    DEFAULT_SECRET_TTL_SECONDS,
     SECONDS_PER_DAY,
     DuplicateActiveSecretError,
     RedisVault,
-    ReissueSecretResult,
     SecretLifecycleConflictError,
     SecretNotFoundError,
     SecretRecord,
@@ -90,30 +87,22 @@ async def issue_secret(
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, Any]:
-    parts = generate_gateway_secret()
-    requested_ttl = _requested_ttl_seconds(payload.ttl_days)
     try:
-        record = await vault.create_secret_record(
-            parts=parts,
+        record, raw_secret = await admin_ops.issue_secret(
+            vault=vault,
+            usage_store=usage_store,
             pepper=settings.secret_pepper,
+            actor=admin_actor,
+            route="/admin/secrets",
             owner=payload.owner,
             team=payload.team,
             project=payload.project,
             label=payload.label,
-            ttl_seconds=DEFAULT_SECRET_TTL_SECONDS if requested_ttl is None else requested_ttl,
+            ttl_seconds=_requested_ttl_seconds(payload.ttl_days),
         )
     except DuplicateActiveSecretError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, "active_secret_exists") from exc
-
-    await append_lifecycle_event(
-        usage_store,
-        actor=admin_actor,
-        action="issue",
-        route="/admin/secrets",
-        correlation_id=new_correlation_id(),
-        record=record,
-    )
-    return _secret_issue_response(record, parts.raw_secret)
+    return _secret_issue_response(record, raw_secret)
 
 
 @router.get(
@@ -138,17 +127,15 @@ async def revoke_secret(
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
 ) -> dict[str, Any]:
-    record = await vault.revoke_secret(kid)
+    record = await admin_ops.revoke_secret(
+        vault=vault,
+        usage_store=usage_store,
+        actor=admin_actor,
+        route=f"/admin/secrets/{kid}/revoke",
+        kid=kid,
+    )
     if record is None:
         raise _error_response(status.HTTP_404_NOT_FOUND, "secret_not_found")
-    await append_lifecycle_event(
-        usage_store,
-        actor=admin_actor,
-        action="revoke",
-        route=f"/admin/secrets/{kid}/revoke",
-        correlation_id=new_correlation_id(),
-        record=record,
-    )
     return _secret_metadata(record)
 
 
@@ -164,12 +151,14 @@ async def reissue_secret(
     settings: Annotated[Settings, Depends(get_settings)],
     payload: SecretReissueRequest | None = None,
 ) -> dict[str, Any]:
-    parts = generate_gateway_secret()
     try:
-        result: ReissueSecretResult = await vault.reissue_secret_record(
-            kid=kid,
-            parts=parts,
+        result, raw_secret = await admin_ops.reissue_secret(
+            vault=vault,
+            usage_store=usage_store,
             pepper=settings.secret_pepper,
+            actor=admin_actor,
+            route=f"/admin/secrets/{kid}/reissue",
+            kid=kid,
             ttl_seconds=_requested_ttl_seconds(payload.ttl_days if payload is not None else None),
         )
     except SecretNotFoundError as exc:
@@ -178,26 +167,7 @@ async def reissue_secret(
         raise _error_response(status.HTTP_409_CONFLICT, f"{exc.status.value}_secret") from exc
     except DuplicateActiveSecretError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, "active_secret_exists") from exc
-
-    correlation_id = new_correlation_id()
-    await append_lifecycle_event(
-        usage_store,
-        actor=admin_actor,
-        action="supersede",
-        route=f"/admin/secrets/{kid}/reissue",
-        correlation_id=correlation_id,
-        record=result.old_record,
-    )
-    await append_lifecycle_event(
-        usage_store,
-        actor=admin_actor,
-        action="issue",
-        route=f"/admin/secrets/{kid}/reissue",
-        correlation_id=correlation_id,
-        record=result.new_record,
-        replaces_kid=result.old_record.kid,
-    )
-    return _secret_issue_response(result.new_record, parts.raw_secret)
+    return _secret_issue_response(result.new_record, raw_secret)
 
 
 @router.get(
