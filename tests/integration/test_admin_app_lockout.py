@@ -126,7 +126,7 @@ def test_an_operator_and_a_console_user_with_the_same_name_lock_separately(
 
 
 def test_an_operator_and_a_console_user_with_the_same_name_hold_separate_sessions(
-    make_client, capture_upstream, make_admin_client
+    make_client, capture_upstream, make_admin_client, redis_url, redis_key_prefix
 ) -> None:
     gateway, _settings = make_client(provider_base_url=capture_upstream.base_url)
     console_password = create_account(gateway, username="alice")
@@ -140,6 +140,13 @@ def test_an_operator_and_a_console_user_with_the_same_name_hold_separate_session
     gateway.cookies.set("lag_console_session", admin_session_id, path="/console")
     assert gateway.get("/console/session").status_code == 401
     assert admin.get("/auth/session").json()["username"] == "alice"
+    # Refused above by the epoch check as well, so the namespace is pinned where it lives.
+    redis = Redis.from_url(redis_url, decode_responses=True)
+    try:
+        assert redis.exists(f"{redis_key_prefix}:admin:session:{admin_session_id}") == 1
+        assert redis.exists(f"{redis_key_prefix}:console:session:{admin_session_id}") == 0
+    finally:
+        redis.close()
 
 
 # --- §4 #8 (a) ------------------------------------------------------------------------------

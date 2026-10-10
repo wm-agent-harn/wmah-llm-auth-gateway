@@ -231,10 +231,11 @@ async def _check_session(
     ):
         _LOGGER.warning(
             "lag_admin_csrf_rejected",
-            extra={"lag_admin_user": operator.user, "lag_route": request.url.path},
+            extra={"lag_admin_user": session.username, "lag_route": request.url.path},
         )
         return _error(403, "csrf_token_invalid")
-    request.state.admin_operator = operator.user
+    # The name the session was opened under; the check above made it a current operator.
+    request.state.admin_operator = session.username
     request.state.admin_session_id = session_id
     request.state.admin_csrf_token = session.csrf_token
     return None

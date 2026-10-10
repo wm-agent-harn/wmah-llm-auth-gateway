@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import io
+import statistics
+import time
 from contextlib import redirect_stderr, redirect_stdout
 
 import pytest
@@ -55,6 +57,22 @@ def test_a_name_that_is_not_an_operator_never_verifies() -> None:
 
     assert find_operator(operators, "nobody") is None
     assert verify_password(None, OPS_CONSOLE_PASSWORD) is False
+
+
+def test_a_name_that_is_not_an_operator_costs_a_full_scrypt_run() -> None:
+    """The dummy entry is what keeps the two refusals the same length. Without it an unknown
+    name returns at once -- about forty milliseconds sooner than a wrong password."""
+    (operator,) = parse_operators(OPS_CONSOLE_LINE)
+
+    def median_seconds(target) -> float:
+        samples = []
+        for _ in range(5):
+            started = time.perf_counter()
+            verify_password(target, "not-the-password")
+            samples.append(time.perf_counter() - started)
+        return statistics.median(samples)
+
+    assert median_seconds(None) >= 0.3 * median_seconds(operator)
 
 
 def test_several_entries_separated_by_semicolons_or_newlines() -> None:
