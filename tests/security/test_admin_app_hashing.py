@@ -3,7 +3,13 @@ gateway's console admin router in test_console_admin_auth.py).
 
 Asserted on the source: hashing on the loop changes no response, only how long every other
 request waits, so no HTTP assertion tells the two apart. Read as a syntax tree, so a comment
-or docstring naming a function is not a use of it.
+or docstring naming a function is not a use of it. A reference is resolved to the object it
+names in the module, not matched by spelling, so an `as` alias or `console_accounts.
+hash_password` is the same use as the bare name.
+
+Not seen here: a hash reached through another module's code, or an import made inside a
+function body. That every route which hashes takes a slot is asserted by behaviour, route by
+route, in test_admin_app_operations.py.
 """
 
 from __future__ import annotations
@@ -11,21 +17,37 @@ from __future__ import annotations
 import ast
 import inspect
 
+from llm_auth_gateway import console_accounts
 from llm_auth_gateway.admin_app import app as admin_app
+from llm_auth_gateway.admin_app import operators
 
-BLOCKING_HASHES = {"hash_password", "verify_password"}
+BLOCKING_HASHES = (console_accounts.hash_password, operators.verify_password)
+# The one offload function, the gateway's own. asyncio.to_thread is off the loop as well and
+# is still reported here on purpose: a change of mechanism is a change to read, not to pass.
 OFFLOAD = "run_in_threadpool"
+
+
+def _bound_object(node: ast.AST, namespace: dict) -> object | None:
+    """What a bare name or a `module.attribute` reference is bound to in the module."""
+    if isinstance(node, ast.Name):
+        return namespace.get(node.id)
+    if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+        owner = namespace.get(node.value.id)
+        return getattr(owner, node.attr, None) if inspect.ismodule(owner) else None
+    return None
 
 
 def _blocking_hash_references(module) -> tuple[list[str], list[str]]:
     """Every reference to a blocking hash, split into those handed to the thread pool as
     its callable and all others (a direct call, an alias, a lambda wrapping one)."""
     tree = ast.parse(inspect.getsource(module))
+    namespace = vars(module)
     parents = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
     offloaded: list[str] = []
     elsewhere: list[str] = []
     for node in ast.walk(tree):
-        if not (isinstance(node, ast.Name) and node.id in BLOCKING_HASHES):
+        bound = _bound_object(node, namespace)
+        if not any(bound is blocking for blocking in BLOCKING_HASHES):
             continue
         parent = parents[node]
         handed_to_pool = (
@@ -35,7 +57,7 @@ def _blocking_hash_references(module) -> tuple[list[str], list[str]]:
             and bool(parent.args)
             and parent.args[0] is node
         )
-        (offloaded if handed_to_pool else elsewhere).append(node.id)
+        (offloaded if handed_to_pool else elsewhere).append(bound.__name__)
     return sorted(offloaded), sorted(elsewhere)
 
 

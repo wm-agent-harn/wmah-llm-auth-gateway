@@ -162,21 +162,39 @@ def test_the_temporary_password_is_one_the_console_accepts(apps) -> None:
     assert console_login(gateway, "carol", created["temporary_password"]).status_code == 200
 
 
-def test_hashing_a_temporary_password_waits_for_a_slot_and_creates_nothing_without_one(
-    make_admin_client,
+HASHING_REQUESTS = {
+    "create": ("/api/accounts", {"username": "carol", "team": "t"}),
+    "reset": ("/api/accounts/carol/reset", None),
+}
+
+
+def _stored_account(admin, username: str):
+    """The record as stored, read on the app's own loop where its Redis client lives."""
+    return admin.portal.call(admin.app.state.accounts.get, username)
+
+
+@pytest.mark.parametrize("operation", sorted(HASHING_REQUESTS))
+def test_hashing_a_temporary_password_waits_for_a_slot_and_changes_nothing_without_one(
+    make_admin_client, operation
 ) -> None:
+    # Every route that hashes, each on its own: one that skips the slot answers here instead
+    # of `busy`, however it spells the hash.
     admin, _settings = make_admin_client(hash_slots=1)
     token = sign_in(admin)
+    if operation == "reset":
+        _ok(admin.post("/api/accounts", json=HASHING_REQUESTS["create"][1], headers=csrf(token)), 201)
+    before = _stored_account(admin, "carol")
+    path, body = HASHING_REQUESTS[operation]
     slots = admin.app.state.hash_slots
     assert slots.try_acquire() is True
     try:
-        busy = admin.post("/api/accounts", json={"username": "carol", "team": "t"}, headers=csrf(token))
+        busy = admin.post(path, json=body, headers=csrf(token))
     finally:
         slots.release()
 
     assert busy.status_code == 503
     assert busy.json() == {"error": "busy"}
-    assert admin.get("/api/accounts").json() == {"accounts": []}
+    assert _stored_account(admin, "carol") == before
 
 
 def test_every_hash_gives_its_slot_back(make_admin_client) -> None:
