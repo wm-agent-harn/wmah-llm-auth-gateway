@@ -322,3 +322,17 @@ def test_api_and_auth_responses_are_never_stored(admin_client) -> None:
 def test_each_operator_signs_in_with_their_own_password_only(admin_client) -> None:
     assert login(admin_client, "bob", ALICE_PASSWORD).status_code == 401
     assert login(admin_client, "bob", BOB_PASSWORD).status_code == 200
+
+
+def test_an_unreachable_redis_is_a_503_on_every_path_not_a_500(make_admin_client) -> None:
+    """One candidate is not probed at start, so the app comes up and meets the outage on the
+    first request: in the session gate (a middleware, outside FastAPI's handlers) and in
+    sign-in (inside them)."""
+    client, _settings = make_admin_client(redis_url="redis://127.0.0.1:1/0")
+    client.cookies.set(SESSION_COOKIE_NAME, "lag_cs_" + "f" * 43)
+
+    gated = client.get("/api/keys")
+    signing_in = login(client, "alice", ALICE_PASSWORD)
+
+    for response in (gated, signing_in):
+        assert (response.status_code, response.json()) == (503, {"error": "redis_unavailable"})

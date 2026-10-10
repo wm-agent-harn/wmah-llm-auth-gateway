@@ -109,19 +109,28 @@ def test_the_default_threshold_is_fifty(make_admin_client) -> None:
 def test_an_operator_and_a_console_user_with_the_same_name_lock_separately(
     make_client, capture_upstream, make_admin_client
 ) -> None:
+    """Both directions, under the same name, with every threshold at 2.
+
+    The console's per-name counter is its secondary one and defaults to 50, so two admin
+    failures landing in it would go unnoticed. At 2 they lock the console, which is the
+    point: a shared counter has to show as a lock, not only as a key in Redis.
+    """
     gateway, _settings = make_client(
-        provider_base_url=capture_upstream.base_url, console_lockout_threshold=2
+        provider_base_url=capture_upstream.base_url,
+        console_lockout_threshold=2,
+        console_lockout_global_threshold=2,
     )
-    console_password = create_account(gateway, username="alice")
+    alice_console = create_account(gateway, username="alice")
+    bob_console = create_account(gateway, username="bob")
     admin, _settings = make_admin_client(lockout_threshold=2)
 
     _fail(admin, "alice", 2)
     assert login(admin, "alice", ALICE_PASSWORD).json() == LOCKED
-    assert console_login(gateway, "alice", console_password).status_code == 200
+    assert console_login(gateway, "alice", alice_console).status_code == 200
 
     for _ in range(2):
-        assert console_login(gateway, "alice", "wrong-console-password").status_code == 401
-    assert console_login(gateway, "alice", console_password).status_code == 401
+        assert console_login(gateway, "bob", "wrong-console-password").status_code == 401
+    assert console_login(gateway, "bob", bob_console).status_code == 401
     assert login(admin, "bob", BOB_PASSWORD).status_code == 200
 
 

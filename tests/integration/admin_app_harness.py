@@ -65,10 +65,12 @@ def make_admin_client(redis_url: str, redis_key_prefix: str, ui_dist: Path):
 
     def factory(*, app_wrapper=None, **overrides: Any) -> tuple[TestClient, AdminAppSettings]:
         settings = admin_settings(
-            redis_url=redis_url,
-            redis_key_prefix=redis_key_prefix,
-            ui_dist=ui_dist,
-            **overrides,
+            **{
+                "redis_url": redis_url,
+                "redis_key_prefix": redis_key_prefix,
+                "ui_dist": ui_dist,
+                **overrides,
+            }
         )
         app = create_app(settings)
         client = TestClient(app_wrapper(app) if app_wrapper else app, base_url=ADMIN_BASE_URL)
