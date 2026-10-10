@@ -12,7 +12,7 @@ import logging
 import pytest
 
 from tests.conftest import admin_headers, issue_gateway_secret, usage_events
-from tests.integration.admin_app_harness import csrf, sign_in
+from tests.integration.admin_app_harness import csrf, login, sign_in
 
 OPERATOR = {"kind": "admin_ui", "id": "alice"}
 BOOTSTRAP = {"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"}
@@ -177,6 +177,26 @@ def test_hashing_a_temporary_password_waits_for_a_slot_and_creates_nothing_witho
     assert busy.status_code == 503
     assert busy.json() == {"error": "busy"}
     assert admin.get("/api/accounts").json() == {"accounts": []}
+
+
+def test_every_hash_gives_its_slot_back(make_admin_client) -> None:
+    # One slot: each step needs the slot the step before it took, failures included.
+    admin, _settings = make_admin_client(hash_slots=1)
+    token = sign_in(admin)
+    body = {"username": "carol", "team": "t"}
+
+    steps = [
+        login(admin, "alice", "not-the-password").status_code,
+        admin.post("/api/accounts", json=body, headers=csrf(token)).status_code,
+        admin.post("/api/accounts", json=body, headers=csrf(token)).status_code,
+        admin.post("/api/accounts/carol/reset", headers=csrf(token)).status_code,
+        admin.post("/api/accounts", json={**body, "username": "dave"}, headers=csrf(token)).status_code,
+    ]
+
+    assert steps == [401, 201, 409, 200, 201]
+    slots = admin.app.state.hash_slots
+    assert slots.try_acquire() is True
+    slots.release()
 
 
 @pytest.mark.parametrize("ttl_days", [0, 366, True, "7", 1.5])
