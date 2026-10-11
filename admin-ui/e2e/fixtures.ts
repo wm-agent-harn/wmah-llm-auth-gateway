@@ -14,6 +14,7 @@ import {
 } from "../src/lib/constants.ts"
 import {
   laneState,
+  SCOPE_ACTIVE_KEY_PATTERN,
   SESSION_COOKIE_NAME,
   SESSION_KEY_PATTERN,
   SETTLE_MS,
@@ -35,7 +36,8 @@ function redisClient(url: string) {
 type RedisClient = ReturnType<typeof redisClient>
 
 /** The gateway's usage stream, where every admin operation is recorded — the judge of
- * every spec. Also the lane's hand on the admin sessions, which live in the same Redis. */
+ * every spec. Also the lane's hand on the admin sessions and the vault, which live in the
+ * same Redis. */
 export class Ledger {
   private readonly client: RedisClient
 
@@ -66,6 +68,24 @@ export class Ledger {
       if (keys.length > 0) removed += await this.client.del(keys)
     }
     return removed
+  }
+
+  /** Make the real vault fail to revoke this key: its scope's active-kid string becomes a
+   * list holding the same kid, so the revoke's GET of it fails with WRONGTYPE inside the
+   * backend. Returns the undo, which puts the string back. */
+  async jamRevokeOf(kid: string): Promise<() => Promise<void>> {
+    for await (const keys of this.client.scanIterator({
+      MATCH: SCOPE_ACTIVE_KEY_PATTERN,
+    })) {
+      for (const key of keys) {
+        if ((await this.client.get(key)) !== kid) continue
+        await this.client.multi().del(key).rPush(key, kid).exec()
+        return async () => {
+          await this.client.multi().del(key).set(key, kid).exec()
+        }
+      }
+    }
+    throw new Error(`no scope holds ${kid} as its active key`)
   }
 }
 
@@ -161,6 +181,11 @@ export async function apiPost<T>(
 /** A name no other spec (or earlier run against the same lane) uses. */
 export function uniqueName(label: string): string {
   return `e2e-${label}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
+/** A console username: the backend's pattern, lower case and at most 32 characters. */
+export function consoleName(label: string): string {
+  return uniqueName(label).toLowerCase().slice(0, 32)
 }
 
 // --- the UI ---------------------------------------------------------------------------------

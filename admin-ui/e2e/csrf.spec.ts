@@ -1,7 +1,8 @@
 import type { BrowserContext } from "@playwright/test"
 
-import type { IssuedKey } from "../src/lib/api-types.ts"
+import type { AccountWithPassword, IssuedKey } from "../src/lib/api-types.ts"
 import {
+  ACCOUNTS_PATH,
   CSRF_HEADER_NAME,
   JSON_MEDIA_TYPE,
   KEYS_PATH,
@@ -12,6 +13,7 @@ import { SESSION_COOKIE_NAME, type LaneState } from "./lane.ts"
 import {
   apiPost,
   apiSignIn,
+  consoleName,
   expect,
   expectAdminEvent,
   settle,
@@ -153,5 +155,89 @@ test("a stale CSRF token on a confirmed revoke keeps the confirmation open with 
     operator: "alice",
     route: `${KEYS_PATH}/${key.kid}/revoke`,
     action: "revoke",
+  })
+})
+
+test("a stale CSRF token on a confirmed account delete keeps the confirmation open with the refusal", async ({
+  page,
+  context,
+  lane,
+  ledger,
+}) => {
+  const username = consoleName("csrf-delete")
+  const bob = await apiSignIn(lane, "bob")
+  await apiPost<AccountWithPassword>(bob, ACCOUNTS_PATH, {
+    username,
+    team: "e2e-team",
+  })
+  await signIn(page, lane, "alice", "#/accounts")
+  const row = page.locator(`tr[data-username="${username}"]`)
+  await expect(row).toHaveCount(1)
+  await signInAgainInAnotherTab(context, lane)
+
+  const mark = await ledger.mark()
+  await page.getByRole("button", { name: `${username} 삭제` }).click()
+  const confirm = page.getByRole("alertdialog", { name: "계정 삭제" })
+  await confirm.getByRole("button", { name: "삭제 확인" }).click()
+  await expect(
+    confirm.locator('[data-error-code="csrf_token_invalid"]')
+  ).toContainText("다시 시도")
+  await settle(page)
+  await expect(confirm).toBeVisible()
+  expect(await ledger.since(mark)).toEqual([])
+
+  await confirm.getByRole("button", { name: "삭제 확인" }).click()
+  await expect(confirm).toBeHidden()
+  await expect(row).toHaveCount(0)
+  const events = await ledger.since(mark)
+  expect(events.map((event) => event.fields.action)).toEqual(["delete"])
+  expectAdminEvent(events[0], {
+    operator: "alice",
+    route: `${ACCOUNTS_PATH}/${username}`,
+    action: "delete",
+  })
+})
+
+test("a stale CSRF token on a confirmed offboarding keeps the confirmation open with the refusal", async ({
+  page,
+  context,
+  lane,
+  ledger,
+}) => {
+  const username = consoleName("csrf-offboard")
+  const bob = await apiSignIn(lane, "bob")
+  await apiPost<AccountWithPassword>(bob, ACCOUNTS_PATH, {
+    username,
+    team: "e2e-team",
+  })
+  await signIn(page, lane, "alice", "#/accounts")
+  const row = page.locator(`tr[data-username="${username}"]`)
+  await expect(row).toHaveCount(1)
+  await signInAgainInAnotherTab(context, lane)
+
+  const mark = await ledger.mark()
+  await page.getByRole("button", { name: `${username} 오프보딩` }).click()
+  const confirm = page.getByRole("alertdialog", { name: "오프보딩" })
+  await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+  await expect(
+    confirm.locator('[data-error-code="csrf_token_invalid"]')
+  ).toContainText("다시 시도")
+  await settle(page)
+  await expect(confirm).toBeVisible()
+  await expect(page.getByTestId("offboard-result")).toHaveCount(0)
+  expect(await ledger.since(mark)).toEqual([])
+
+  await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+  await expect(confirm).toBeHidden()
+  await expect(page.getByTestId("offboard-result")).toContainText(
+    `${username} 오프보딩 완료`
+  )
+  await expect(row).toHaveCount(0)
+  const events = await ledger.since(mark)
+  expect(events.map((event) => event.fields.action)).toEqual(["offboard"])
+  expectAdminEvent(events[0], {
+    operator: "alice",
+    route: `${ACCOUNTS_PATH}/${username}/offboard`,
+    action: "offboard",
   })
 })
