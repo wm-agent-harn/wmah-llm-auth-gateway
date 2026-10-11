@@ -1,0 +1,142 @@
+// The PostgreSQL audit rows the lane starts with, and what the specs expect of them.
+//
+// Nothing copies the Redis stream into PostgreSQL during the lane (that is wmah-data's
+// sink, not part of this app), so the audit and usage screens read exactly these rows — the
+// same approach as the backend's test_admin_app_audit_pg.py. Times are relative to the
+// INSERT's now(), so every figure for "the last 24 hours" is fixed.
+
+export const SEED = {
+  owner: "seed-owner",
+  otherOwner: "seed-other",
+  kid: "k-seed-1",
+  otherKid: "k-seed-2",
+  // proxy_usage outcomes inside the last 24 hours, per owner.
+  requests24h: { "seed-owner": 4, "seed-other": 1 },
+  successes24h: { "seed-owner": 3, "seed-other": 1 },
+  tokens24h: { "seed-owner": 300, "seed-other": 50 },
+  // admin_ui events by alice inside the last 24 hours.
+  aliceAdminEvents24h: 2,
+} as const
+
+type Row = {
+  id: string
+  kind: string
+  agoMinutes: number
+  route: string
+  kid: string | null
+  owner: string | null
+  team: string | null
+  phase?: string
+  action?: string
+  actor?: { kind: string; id: string }
+  result?: string
+  tokens?: number
+  statusAfter?: string
+}
+
+const { owner, otherOwner, kid, otherKid } = SEED
+const ALICE = { kind: "admin_ui", id: "alice" }
+const BEARER = { kind: "bootstrap_admin_bearer", id: "bootstrap_admin" }
+
+const proxy = (
+  id: string,
+  agoMinutes: number,
+  rowKid: string,
+  rowOwner: string,
+  result: string,
+  tokens: number
+): Row => ({
+  id,
+  kind: "proxy_usage",
+  agoMinutes,
+  route: "/v1/chat/completions",
+  kid: rowKid,
+  owner: rowOwner,
+  team: "seed-team",
+  phase: "outcome",
+  result,
+  tokens,
+})
+
+const ROWS: Row[] = [
+  {
+    id: "s-issue-1",
+    kind: "admin_lifecycle",
+    agoMinutes: 50,
+    route: "/api/keys",
+    kid,
+    owner,
+    team: "seed-team",
+    action: "issue",
+    actor: ALICE,
+    statusAfter: "active",
+  },
+  {
+    id: "s-create-1",
+    kind: "console_lifecycle",
+    agoMinutes: 55,
+    route: "/api/accounts",
+    kid: null,
+    owner,
+    team: "seed-team",
+    action: "create",
+    actor: ALICE,
+  },
+  {
+    id: "s-revoke-bearer",
+    kind: "admin_lifecycle",
+    agoMinutes: 60,
+    route: `/admin/secrets/${otherKid}/revoke`,
+    kid: otherKid,
+    owner: otherOwner,
+    team: "seed-team",
+    action: "revoke",
+    actor: BEARER,
+    statusAfter: "revoked",
+  },
+  proxy("s-proxy-1", 10, kid, owner, "success", 100),
+  proxy("s-proxy-2", 20, kid, owner, "success", 100),
+  proxy("s-proxy-3", 30, kid, owner, "success", 100),
+  proxy("s-proxy-4", 40, kid, owner, "provider_error", 0),
+  proxy("s-proxy-5", 45, otherKid, otherOwner, "success", 50),
+  // Outside the last 24 hours: counted by a wider period only.
+  proxy("s-proxy-old", 3 * 24 * 60, kid, owner, "success", 1000),
+]
+
+function quote(value: string | null | undefined): string {
+  return value === null || value === undefined
+    ? "null"
+    : `'${value.replaceAll("'", "''")}'`
+}
+
+function json(value: unknown): string {
+  return value === undefined ? "null" : `${quote(JSON.stringify(value))}::jsonb`
+}
+
+function rowSql(row: Row): string {
+  return `(${[
+    quote(row.id),
+    quote(row.kind),
+    quote(row.phase),
+    `now() - interval '${row.agoMinutes} minutes'`,
+    quote(row.route),
+    quote(row.kid),
+    quote(row.owner),
+    quote(row.team),
+    quote(row.action),
+    json(row.actor),
+    quote(row.result),
+    json(row.tokens === undefined ? undefined : { total_tokens: row.tokens }),
+    quote(row.statusAfter),
+    "'{}'::jsonb",
+  ].join(", ")})`
+}
+
+/** One statement, so every row shares one now(). */
+export function seedSql(): string {
+  return (
+    "insert into lag_audit.usage_events (stream_entry_id, event_kind, phase, occurred_at, " +
+    "route, kid, owner, team, action, actor, result, provider_usage, status_after, raw) " +
+    `values ${ROWS.map(rowSql).join(", ")};`
+  )
+}
