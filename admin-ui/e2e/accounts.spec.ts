@@ -7,21 +7,16 @@ import type {
 import {
   apiPost,
   apiSignIn,
+  consoleName,
   expect,
   expectAdminEvent,
   settle,
   signIn,
   test,
   traces,
-  uniqueName,
 } from "./fixtures.ts"
 
 const TEAM = "e2e-team"
-
-/** A console username: the backend's pattern, lower case and at most 32 characters. */
-function consoleName(label: string): string {
-  return uniqueName(label).toLowerCase().slice(0, 32)
-}
 
 test("create → offboard: the temporary password shown once, the person's keys revoked with the account", async ({
   page,
@@ -170,4 +165,56 @@ test("reset shows a new temporary password once; delete needs the confirmation a
     route: `${ACCOUNTS_PATH}/${username}`,
     action: "delete",
   })
+})
+
+test("an offboarding the vault cannot finish keeps the confirmation open, names the key left, and the retry finishes it", async ({
+  page,
+  lane,
+  ledger,
+}) => {
+  const username = consoleName("incomplete")
+  const bob = await apiSignIn(lane, "bob")
+  await apiPost<AccountWithPassword>(bob, ACCOUNTS_PATH, {
+    username,
+    team: TEAM,
+  })
+  const held = await apiPost<IssuedKey>(bob, KEYS_PATH, {
+    owner: username,
+    team: TEAM,
+  })
+  await signIn(page, lane, "alice", "#/accounts")
+  const row = page.locator(`tr[data-username="${username}"]`)
+  await expect(row).toHaveCount(1)
+
+  const mark = await ledger.mark()
+  const confirm = page.getByRole("alertdialog", { name: "오프보딩" })
+  const unjam = await ledger.jamRevokeOf(held.kid)
+  try {
+    await page.getByRole("button", { name: `${username} 오프보딩` }).click()
+    await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+    const refusal = confirm.locator('[data-error-code="offboard_incomplete"]')
+    await expect(refusal).toContainText("오프보딩이 끝나지 않았습니다")
+    await expect(refusal).toContainText(`남음: ${held.kid}`)
+    await expect(refusal).toContainText("계정은 남아 있습니다")
+    await settle(page)
+    await expect(confirm).toBeVisible()
+    await expect(page.getByTestId("offboard-result")).toHaveCount(0)
+    expect(await ledger.since(mark)).toEqual([])
+  } finally {
+    await unjam()
+  }
+
+  await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+  await expect(confirm).toBeHidden()
+  const result = page.getByTestId("offboard-result")
+  await expect(result).toContainText(`${username} 오프보딩 완료`)
+  await expect(result).toContainText(held.kid)
+  await expect(row).toHaveCount(0)
+  const events = await ledger.since(mark)
+  expect(
+    events.map((event) => [event.fields.action, event.fields.kid])
+  ).toEqual([
+    ["revoke", held.kid],
+    ["offboard", ""],
+  ])
 })

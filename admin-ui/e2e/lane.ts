@@ -36,6 +36,8 @@ export const KEY_PREFIX = "lage2e"
 export const STREAM_KEY = `${KEY_PREFIX}:usage:stream`
 // console_sessions.py, namespace "admin" (app.py SESSION_NAMESPACE).
 export const SESSION_KEY_PATTERN = `${KEY_PREFIX}:admin:session:*`
+// vault.py scope_active_key: each scope's active kid, held as a string.
+export const SCOPE_ACTIVE_KEY_PATTERN = `${KEY_PREFIX}:scope:*:active`
 // The backend's session cookie (app.py SESSION_COOKIE_NAME). The UI never reads it — it is
 // HttpOnly — so only the lane needs the name.
 export const SESSION_COOKIE_NAME = "__Host-lag_admin_session"
