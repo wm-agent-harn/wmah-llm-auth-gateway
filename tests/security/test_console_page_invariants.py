@@ -81,15 +81,17 @@ def test_page_sends_credentials_same_origin_only() -> None:
 
 
 def test_readme_separates_the_admin_ui_from_the_developer_console() -> None:
-    # AC-23. Without this, a reader hits "admin web UI/dashboard" in the out-of-scope list
-    # and concludes the console contradicts it.
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    # AC-23, revised by #62: the admin web UI left the out-of-scope list and became the
+    # separate admin app. A reader of that list has to find, on the very next line, where
+    # the admin screen went and that the developer console is a different screen again.
+    lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
 
-    assert "MVP 비범위" in readme
-    scope_line = next(line for line in readme.splitlines() if "MVP 비범위" in line)
-    assert "admin web UI" in scope_line
-    # The distinction has to be stated somewhere a reader of that line will find it.
-    assert "개발자 셀프서비스 콘솔" in readme
+    at = next(index for index, line in enumerate(lines) if "MVP 비범위" in line)
+    assert "admin web UI" not in lines[at]
+    assert "[관리 앱](#관리-앱)" in lines[at + 1]
+    assert "개발자 셀프서비스 콘솔" in lines[at + 1]
+    # The link has somewhere to land.
+    assert "## 관리 앱" in lines
 
 
 # --- WCAG 2.2 A+AA conformance (#36) --------------------------------------------------

@@ -132,7 +132,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 - **key 기간(`ttl_days`)**: 정수 일수 1~365, 생략하면 30일입니다. 범위를 벗어나면 `422`이고 key는 만들어지지 않습니다. 환경변수로 들고 다니는 서비스 key처럼 30일마다 교체하기 어려운 경우를 위한 것이며, 정해진 기간은 응답과 `GET /admin/secrets`의 `expires_at`으로 확인합니다. 재발급은 `ttl_days`를 주지 않으면 **기존 key의 기간(`expires_at − created_at`)을 그대로** 씁니다 — 90일 key를 재발급했는데 30일로 줄어드는 일이 없도록 하기 위함입니다. **개발자 콘솔(`POST /console/keys`)에서 직접 발급하는 key는 30일 고정**이며, 콘솔 요청에 `ttl_days`를 넣으면 `422`입니다. 기간은 관리자가 정합니다.
 - 기본 no-overlap 범위는 `(owner, team, project)`입니다. 동일 scope의 활성 key가 이미 있으면 revoke, expiry, explicit reissue 전까지 중복 발급하지 않습니다.
 - Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`가 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다.
-- Admin lifecycle audit의 `actor`는 이번 wave에서 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 후속 보안 과제입니다.
+- 위 `/admin/*`(bearer) 경로의 admin lifecycle audit `actor`는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 [관리 앱](#관리-앱)을 거친 조작에서 성립합니다 — 그 경로는 `admin_ui` + 운영자 이름을 기록합니다.
 - `/admin/usage` admin lifecycle event는 issue / revoke / supersede 행위를 같은 피드에서 노출하고, reissue는 old key의 supersede event와 new key의 issue event를 한 correlation으로 남깁니다.
 - `console_lifecycle` event는 콘솔 **계정**의 create / reset / delete / offboard를 남깁니다. 계정에는 키가 없으므로 `kid`가 비고 `status_after`가 발행되지 않습니다 — 키 이벤트와 형태가 다른 것이 의도이며 근거는 [stream 계약](docs/operations/usage-stream-contract.md)에 있습니다. 오프보딩은 계정 event 1건과 폐기된 키마다의 revoke event를 한 correlation으로 남기므로, **키를 0개 들고 있던 계정의 오프보딩도 원장에 남습니다**.
 ## Redis failover 시 클라이언트 동작
@@ -171,6 +171,46 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 **클라이언트 대응**: `503` + `condition: "temporary"`를 받으면 `Retry-After`만큼 기다린 뒤 한 번
 재시도하십시오. 그 시점에는 master 재판별이 끝나 있습니다. 재시도해도 같은 응답이 계속 오면
 일시적 failover가 아니라 Redis 쌍 전체가 도달 불가능한 상태이므로 운영 확인이 필요합니다.
+
+## 관리 앱
+
+관리자용 웹 화면입니다(#62). 게이트웨이와 **별도 프로세스**이며, `/admin/*` bearer 경로를 대체하지 않고 그 옆에 놓입니다.
+
+| 항목 | 내용 |
+|---|---|
+| 진입점 | `wmah-lag-admin`(extra `admin`: `uv run --extra admin wmah-lag-admin`). `admin-ui/` 빌드를 `LAG_ADMIN_UI_DIST`에서 읽어 같은 origin의 `/`로 서빙하고, API는 `/auth/*`·`/api/*`입니다 |
+| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록, 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수), 기간별 사용량 |
+| 위치 | `127.0.0.1`에만 바인드하며 설정으로 바꿀 수 없습니다(`admin_app/settings.py` `BIND_HOST`). 같은 호스트의 nginx가 유일한 입구이고, `Host`가 `127.0.0.1:<LAG_ADMIN_PORT>`가 아닌 요청은 거부합니다. 공개 포트·TLS는 `wmah-infra` 배포 런북 소관입니다 |
+| 인증 | 운영자 목록 `LAG_ADMIN_OPERATORS`(scrypt) · Redis 서버측 세션(`{prefix}:admin:session:*`, 기본 1시간, 쿠키 `__Host-lag_admin_session`) · 상태 변경 요청은 세션의 CSRF 토큰을 `x-csrf-token` 헤더로 보내야 합니다 · 로그인 실패는 **운영자별로만** 셉니다 |
+| 프록시 헤더 | `X-Forwarded-For`를 보지 않습니다. 진입점이 `proxy_headers=False`를 코드로 고정합니다(`admin_app/main.py`). 실제 클라이언트 주소가 이 호스트에 오지 않기 때문입니다 — [per-IP 락아웃 미성립](#개발자-콘솔의-의도적-트레이드오프) 참조 |
+| bearer 경로 | `/admin/*`(`curl` + `LAG_ADMIN_TOKEN`)는 그대로입니다. 자동화와 잠금 복구(아래)에 씁니다. 관리 앱은 `LAG_ADMIN_TOKEN`을 받지 않습니다 |
+
+### 관리 앱 환경 변수
+
+모두 `LAG_ADMIN_` 접두사입니다(`admin_app/settings.py`). 필수 값이 없거나 쓸 수 없으면 기동을 거부하며, 거부 메시지는 변수 이름만 말하고 값은 말하지 않습니다.
+
+| 변수 | 필수 | 기본값 | 설명 |
+|---|---|---|---|
+| `LAG_ADMIN_OPERATORS` | 필수 | — | 운영자 목록. `user:scrypt$N$r$p$salt$hash`를 `;` 또는 줄바꿈으로 구분합니다. `wmah-ops-console`·vault 관리 앱과 같은 형식입니다. 아래 「운영자 자격 발급」으로 만듭니다 |
+| `LAG_ADMIN_SECRET_PEPPER` | 필수 | — | 게이트웨이의 `LAG_SECRET_PEPPER`와 **같은 값**. 관리 앱도 키를 발급하기 때문입니다 |
+| `LAG_ADMIN_REDIS_URL` / `LAG_ADMIN_REDIS_CANDIDATES` | 둘 중 하나 | — | 게이트웨이와 같은 Redis 대상 |
+| `LAG_ADMIN_REDIS_KEY_PREFIX` | 선택 | `lag` | 게이트웨이의 key prefix와 같아야 같은 레코드를 읽고 씁니다 |
+| `LAG_ADMIN_DATABASE_URL` | 필수 | — | 감사 검색·사용량을 읽는 PostgreSQL(`lag_audit`) |
+| `LAG_ADMIN_UI_DIST` | 필수 | — | `admin-ui` 빌드 디렉터리(`index.html`이 있어야 함) |
+| `LAG_ADMIN_PORT` | 필수 | — | 루프백 포트. `Host` 허용 목록도 이 값으로 정해집니다 |
+| `LAG_ADMIN_SESSION_TTL_SECONDS` | 선택 | `3600` | 세션 수명 |
+| `LAG_ADMIN_LOCKOUT_THRESHOLD` | 선택 | `50` | 창 안의 로그인 실패 한도. 이 횟수째 실패로 잠기고, 다음 시도부터 `429 locked` |
+| `LAG_ADMIN_LOCKOUT_WINDOW_SECONDS` | 선택 | `900` | 잠금 창. 첫 실패에 고정되며, 잠긴 시도는 세지 않고, 성공해도 카운터를 지우지 않습니다 |
+| `LAG_ADMIN_HASH_SLOTS` | 선택 | `2` | 동시 scrypt 실행 수. 게이트웨이의 `LAG_CONSOLE_HASH_SLOTS`와 별개라 호스트 상한은 둘의 합입니다 |
+
+### 관리 앱 운영
+
+- **운영자 자격 발급**: `uv run --extra admin wmah-lag-admin-credential <운영자>`. stdout에 `LAG_ADMIN_OPERATORS` 항목 한 줄(vault 시크릿에 넣습니다), stderr에 생성된 비밀번호를 한 번 출력합니다. 비밀번호는 **생성값만** 씁니다 — 운영자 이름을 아는 사람은 누구나 그 이름에 잠금을 걸 수 있으므로, 추측에 대한 실제 방어선은 비밀번호입니다.
+- **운영자 이름은 비밀이 아닙니다.** 감사 원장에 `actor.id`로 기록되어 원장을 읽는 사람에게 보입니다.
+- **운영자 제거·비밀번호 교체 = 목록 수정 + 재기동.** 목록은 기동 때 한 번만 읽습니다. 세션은 열 때의 자격 항목 digest(`auth_epoch`)를 기록하므로, 재기동 뒤 제거·교체된 항목으로 연 세션은 다음 요청에서 `401`로 끝나고 세션 레코드도 지워집니다(`admin_app/app.py` `_check_session`).
+- **잠금 복구**: 운영자별 잠금에는 해제 버튼이 없습니다. 창이 끝나기를 기다리는 동안 업무는 bearer `/admin/*`로 계속합니다.
+- **오프보딩 뒤에는 대상 owner의 활성 키가 0개인지 확인하세요.** 오프보딩은 활성 키 폐기 → 계정 삭제 → 한 번 더 폐기 순서라, 첫 폐기 중에 본인이 로그인해 만든 키는 두 번째 폐기가 거둡니다. 그러나 두 번째 폐기가 목록을 읽은 뒤 **다른 운영자나 bearer**가 그 owner 앞으로 발급한 키는 살아남습니다 — 관리자 발급에는 콘솔 계정이 필요 없기 때문입니다. 화면도 오프보딩 결과에서 이 확인을 안내합니다.
+- **Redis failover**: 게이트웨이와 같이 master를 스스로 찾고, `ReadOnly`·연결 오류가 나면 재판별합니다([Redis failover](#redis-failover-시-클라이언트-동작)). 요청마다 `ROLE`을 확인하지는 않습니다. 그래서 **조회는 재판별을 일으키지 않습니다** — 강등된 노드도 읽기에는 응답하므로 목록은 복제 지연·재동기 창만큼 낡을 수 있습니다. 쓰기는 `ReadOnly`로 실패해 `503 redis_unavailable`을 내면서 재판별하므로, 다시 시도하면 새 master로 갑니다. 낡은 정도가 그 창에 묶인다는 판단은 강등된 노드가 새 master를 복제한다는 데 기대고 있습니다.
 
 ## 보안 경계
 
@@ -216,15 +256,15 @@ MVP에서 아래 네 가지는 **알고 받아들인 잔여 위험**입니다. �
 |---|---|---|
 | **CSRF 토큰 없음** | `SameSite=Strict` 쿠키 + 상태변경은 POST + `Content-Type: application/json` 강제로 갈음 | JSON 강제는 단순 폼 전송으로는 만족시킬 수 없고, 교차 사이트 요청은 preflight를 유발하는데 이 앱에는 CORS 미들웨어가 없어 응답하지 않습니다. 후속 하드닝 대상 |
 | **로그인 가용성 저하 가능** | scrypt 동시 실행을 `console_hash_slots`(환경 변수 **`LAG_CONSOLE_HASH_SLOTS`**, 기본 4)로 제한, 소진 시 `503 console_busy`. 대기열이 없어 초과분은 **즉시 거절**됩니다 — 실측 동시 로그인 4건은 전부 200, **5건부터 1건이 503**, 8건이면 4건, 20건이면 16건이 503입니다. 팀이 커져 동시 로그인이 4를 넘으면 `LAG_CONSOLE_HASH_SLOTS`를 올리세요 — 메모리·CPU 비용은 슬롯 수에 비례하므로 근거 칸의 계산을 함께 보세요 | 대안은 anyio 기본 40스레드가 동시에 해싱하는 것(≈1.25 GiB + CPU 포화)인데, 그러면 게이트웨이의 **본업인 프록시**가 무너집니다. 공유 VM에 상위 rate limiter가 없어 앱 계층에서 홍수 상황의 로그인 가용성은 방어 대상이 아닙니다 |
-| **per-IP 락아웃 미성립** | 카운터 키 모양은 유지하되 그 성질을 **주장하지 않음** | 이 배포는 ssh 터널로 외부에 노출되고 sshd가 uvicorn으로 자기 쪽에서 접속하므로 `request.client.host`가 모든 클라이언트에 대해 동일합니다. 결과적으로 1차 카운터는 per-username으로 동작하며, 추측 가능한 username은 window 동안 잠길 수 있습니다. 신뢰할 수 있는 forwarded 헤더를 세우는 프록시를 앞에 두면 해소됩니다 |
-| **임시 비밀번호 수명주기 없음** | 관리자가 발급/리셋한 임시 비밀번호(`lag_tp_*`)에 **TTL도 최초 로그인 강제 변경도 두지 않기로 결정**. 계정 레코드의 `password_changed_at`은 기록일 뿐 만료 게이트가 아닙니다 | OWASP ASVS 5.0 §6.4.1(L1)은 시스템이 생성한 최초 비밀번호가 "must not be permitted to become the long term password"라고 요구하므로, 이 칸은 **표준 미충족을 알고 수용**한다는 기록입니다([ASVS 5.0 V6](https://github.com/OWASP/ASVS/blob/master/5.0/en/0x15-V6-Authentication.md)). 값 자체의 엔트로피는 쟁점이 아닙니다 — `token_urlsafe(24)` 기반 39자입니다. 발급 경로가 admin bearer 단독(`POST /admin/console/users`, `POST /admin/console/users/{username}/reset`)이라, MVP에서는 만료 강제 대신 **관리자 리셋**으로 대응합니다 |
+| **per-IP 락아웃 미성립** | 카운터 키 모양은 유지하되 그 성질을 **주장하지 않음** | 앞단 호스트가 외부 포트를 이 호스트로 포워드하면서 **SNAT** 하므로, 앱이 보는 접속 주소(`request.client.host`, nginx의 `$remote_addr`)는 모든 외부 클라이언트에 대해 같은 내부 주소 하나입니다(2026-10-10 실측: nginx access log 최근 2000행 중 1997행이 그 주소, 나머지 3행은 루프백. 다른 공개 포트 두 곳의 ESTABLISHED 피어도 같은 주소). 결과적으로 1차 카운터는 per-username으로 동작하며, 추측 가능한 username은 window 동안 잠길 수 있습니다. 실제 클라이언트 주소는 이 호스트에 도달하지 않으므로 이 호스트 쪽 프록시로는 해소되지 않고, **앞단 호스트가 주소를 넘겨야**(PROXY protocol 또는 그 호스트가 세우는 forwarded 헤더) 해소됩니다. [관리 앱](#관리-앱)도 같은 조건이라 IP 축 카운터 없이 per-user 잠금만 둡니다 |
+| **임시 비밀번호 수명주기 없음** | 관리자가 발급/리셋한 임시 비밀번호(`lag_tp_*`)에 **TTL도 최초 로그인 강제 변경도 두지 않기로 결정**. 계정 레코드의 `password_changed_at`은 기록일 뿐 만료 게이트가 아닙니다 | OWASP ASVS 5.0 §6.4.1(L1)은 시스템이 생성한 최초 비밀번호가 "must not be permitted to become the long term password"라고 요구하므로, 이 칸은 **표준 미충족을 알고 수용**한다는 기록입니다([ASVS 5.0 V6](https://github.com/OWASP/ASVS/blob/master/5.0/en/0x15-V6-Authentication.md)). 값 자체의 엔트로피는 쟁점이 아닙니다 — `token_urlsafe(24)` 기반 39자입니다. 발급 경로가 관리자 전용(admin bearer `POST /admin/console/users`, `POST /admin/console/users/{username}/reset`, 또는 [관리 앱](#관리-앱)의 계정 생성·리셋)이라, MVP에서는 만료 강제 대신 **관리자 리셋**으로 대응합니다 |
 
 `X-Forwarded-For`는 **의도적으로 신뢰하지 않습니다**. uvicorn이 리버스 프록시 없이 TLS를 직접 종단하므로 그 헤더는 공격자가 자유롭게 설정할 수 있고, 신뢰하면 카운터 버킷을 무한히 새로 만들 수 있어 락아웃이 무력화됩니다.
 - Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일(admin 발급 시 기간 지정 가능 — 범위는 [API 요약](#api-요약))이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
-- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, admin web UI/dashboard, in-app sentinel logic.
-- 위 목록의 `admin web UI/dashboard`는 **관리자용** 화면을 가리키며 여전히 비범위입니다 — `/admin/*`는 계속 `curl` + `LAG_ADMIN_TOKEN` 전용입니다. **개발자 셀프서비스 콘솔**(`/console`)은 별개이며 범위 안입니다: 개발자가 자기 계정으로 로그인해 **자기 키만** 발급·폐기하는 화면이고, 관리자 기능은 노출하지 않습니다.
+- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, 운영 dashboard(Grafana·`wmah-ops-console` 소관), in-app sentinel logic.
+- **관리자용 웹 화면은 범위 안입니다**(#62 결정으로 이전의 비범위를 번복). 게이트웨이와 별도 프로세스인 [관리 앱](#관리-앱)이며, `/admin/*` bearer 경로(`curl` + `LAG_ADMIN_TOKEN`)도 그대로 둡니다. **개발자 셀프서비스 콘솔**(`/console`)은 또 다른 별개의 화면입니다: 개발자가 자기 계정으로 로그인해 **자기 키만** 발급·폐기하는 화면이고, 관리자 기능은 노출하지 않습니다.
 - 콘솔에는 **자기 비밀번호 변경 폼**도 있습니다(`POST /console/password`). 관리자가 발급한 임시 비밀번호를 받은 개발자가 `curl` 없이 화면에서 바로 바꿀 수 있습니다. 변경이 성공하면 `auth_epoch`가 재발급되어 **그 사용자의 모든 세션이 즉시 무효화**되므로(변경을 수행한 탭 포함), 화면은 로그인 폼으로 되돌아가 그 이유와 함께 새 비밀번호로 다시 로그인하도록 안내합니다. 비밀번호 정책(최소 12자·최대 1024자)은 `schemas.py`의 `CONSOLE_PASSWORD_MIN_LENGTH` / `CONSOLE_PASSWORD_MAX_LENGTH` 한 곳에서 나오며 폼도 같은 값을 렌더링하므로, 화면이 서버가 강제하지 않는 정책을 약속할 수 없습니다.
 - `/v1/responses` 요청 body는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
 - 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는 완료 보고와 별개로 유지합니다.
@@ -238,12 +278,21 @@ MVP에서 아래 네 가지는 **알고 받아들인 잔여 위험**입니다. �
 | Redis integration | `uv run pytest tests/integration -q` |
 | Security | `uv run pytest tests/security -q` |
 | Provider E2E | `uv run pytest tests/e2e -q` |
+| 관리 앱 감사(PG) | `LAG_ADMIN_REQUIRE_PG=1 uv run pytest tests/integration -q` |
+| 관리 앱 UI | `cd admin-ui && npm ci && npm run build && npm test` |
+| 관리 앱 브라우저 E2E | `cd admin-ui && LAG_ADMIN_REQUIRE_E2E=1 npm run e2e` |
 
 Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
 없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다.
 
+관리 앱의 감사 검색 테스트와 브라우저 E2E는 `wmah-data`의 `V003__lag_audit_schema.sql`을
+형제 체크아웃(`../wmah-data/migration`) 또는 `WMAH_DATA_MIGRATION_DIR`에서 읽습니다. 그 파일이나
+Docker·`uv`·Chromium이 없으면 **조용히 SKIP**합니다 — `LAG_ADMIN_REQUIRE_PG=1` /
+`LAG_ADMIN_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다. 브라우저 레인의 구성은
+[`admin-ui/README.md`](admin-ui/README.md)에 있습니다.
+
 실제 OpenAI 호환 Provider credential이 없으면 Provider E2E(AC-7)는 **BLOCKED**입니다.
-BLOCKED는 PASSED가 아니며, 이 README는 streaming, multi-provider, UI/dashboard,
+BLOCKED는 PASSED가 아니며, 이 README는 streaming, multi-provider, 운영 dashboard,
 in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니다.
 
 ## 개발자 콘솔 접근성
@@ -255,7 +304,7 @@ WCAG 2.2 §5.2.1은 적합성 레벨을 *"met in full"*로 규정하고 §5.2.2�
 | 항목 | 내용 |
 |---|---|
 | 대상 | `GET /console` 단일 페이지. 로그인 → 키 발급 → 폐기 → 비밀번호 변경 흐름이 이 한 페이지 안에서 닫히므로 §5.2.3(complete processes)상 자기완결적입니다 |
-| 범위 밖 | `/admin/*`는 `curl` 전용이라 UI가 없고, `wmah-ops-console`은 별도 제품입니다 |
+| 범위 밖 | `/admin/*`는 `curl` 전용이라 UI가 없습니다. [관리 앱](#관리-앱)(`admin-ui/`)은 별도 프로세스가 별도 origin에서 서빙하는 별개 페이지라 이 선언에 들지 않으며, **접근성 평가를 하지 않았습니다**. `wmah-ops-console`은 별도 제품입니다 |
 | 평가 방법 | Chromium 실측(대비·타깃 크기·포커스 표시·포커스 순서·reflow·텍스트 확대) + 마크업 검사(레이블·role·autocomplete·언어) + 해당없음 판정(미디어·다중 페이지 SC) |
 | 회귀 방지 | `tests/security/test_console_page_invariants.py` — **마크업만** 고정합니다. 아래 측정값은 렌더링 결과라 이 테스트가 지키지 못하므로, CSS를 바꾸면 다시 재야 합니다 |
 
@@ -296,10 +345,11 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 ## Admin audit 한계
 
 - **audit append가 실패하면 요청은 성공하고 그 이벤트는 유실됩니다**(`#1`이 그 반대를 결함으로 판정). 유실은 프로세스 내에서 세어지고, 다음으로 성공한 append 직후 `ledger_gap` 행으로 원장에 신고됩니다 — **재시도는 하지 않습니다**. 정책 전문과 남는 구멍(복구 전 프로세스 사망)은 [stream 계약](docs/operations/usage-stream-contract.md)의 「append 실패 시 무슨 일이 벌어지는가」 절에 있습니다.
-- **콘솔 계정 수명주기**(`console_lifecycle`)의 actor도 같은 공유 bootstrap admin principal입니다 — 「누가 이 계정을 지웠는가」는 현재 "어떤 bootstrap admin이" 수준까지만 답합니다.
+- **콘솔 계정 수명주기**(`console_lifecycle`)도 `/admin/*`로 수행하면 actor가 같은 공유 bootstrap admin principal입니다 — 그 경로로는 「누가 이 계정을 지웠는가」가 "어떤 bootstrap admin이" 수준까지만 답합니다. 관리 앱으로 수행하면 운영자 이름까지 답합니다(아래).
 - **`/admin/*` 경로**의 admin lifecycle event actor는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 따라서 그 경로의 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
-- **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user` | `admin_ui`(관리 앱 운영자 — #62, 앱은 아직 없음)이며 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
-- 따라서 `/admin/usage`는 두 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.
+- **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user` | `admin_ui`(관리 앱 운영자 — #62)이며 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
+- **[관리 앱](#관리-앱) 경로**도 사람 단위입니다. 키 발급·재발급·폐기와 콘솔 계정 생성·리셋·삭제·오프보딩 모두 actor `{"kind": "admin_ui", "id": <운영자 이름>}`과 관리 앱 자신의 route(`/api/...`)를 기록합니다.
+- 따라서 `/admin/usage`는 세 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.
 - `/admin/*` 경로의 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 여전히 후속 보안 작업입니다.
 - usage stream은 `wmah-data`의 sink가 커밋 후 7일 마진 `XTRIM`으로 캡합니다([stream 계약](docs/operations/usage-stream-contract.md)). `/admin/usage`는 stream 전체 스캔 구현이므로(#4) 조회 창도 최근 retention 창(기본 7일)으로 물리적으로 줄어들며, 그 이전 이력은 PG `lag_audit.usage_events`/Grafana에서 조회합니다.
 
