@@ -1,0 +1,247 @@
+// What every spec stands on: the lane, the usage stream read straight from Redis, the
+// browser's traffic, and helpers to sign in and to seed through the real API.
+
+import { test as base, expect, type Page } from "@playwright/test"
+import { createClient } from "redis"
+
+import {
+  ADMIN_ACTOR_KIND,
+  API_PREFIX,
+  AUTH_PREFIX,
+  CSRF_HEADER_NAME,
+  JSON_MEDIA_TYPE,
+  LOGIN_PATH,
+} from "../src/lib/constants.ts"
+import {
+  laneState,
+  SESSION_COOKIE_NAME,
+  SESSION_KEY_PATTERN,
+  SETTLE_MS,
+  STREAM_KEY,
+  type LaneState,
+  type OperatorName,
+} from "./lane.ts"
+
+export { expect }
+
+// --- the usage stream -------------------------------------------------------------------
+
+export type StreamEntry = { id: string; fields: Record<string, string> }
+
+function redisClient(url: string) {
+  return createClient({ url })
+}
+
+type RedisClient = ReturnType<typeof redisClient>
+
+/** The gateway's usage stream, where every admin operation is recorded — the judge of
+ * every spec. Also the lane's hand on the admin sessions, which live in the same Redis. */
+export class Ledger {
+  private readonly client: RedisClient
+
+  constructor(client: RedisClient) {
+    this.client = client
+  }
+
+  /** A position to read "everything after this" from. */
+  async mark(): Promise<string> {
+    const last = await this.client.xRevRange(STREAM_KEY, "+", "-", { COUNT: 1 })
+    return last === null || last.length === 0 ? "0-0" : last[0].id
+  }
+
+  async since(mark: string): Promise<StreamEntry[]> {
+    const entries = await this.client.xRange(STREAM_KEY, `(${mark}`, "+")
+    return (entries ?? []).map((entry) => ({
+      id: entry.id,
+      fields: { ...entry.message } as Record<string, string>,
+    }))
+  }
+
+  /** What the server does when a session's TTL runs out: the record is gone. */
+  async expireAdminSessions(): Promise<number> {
+    let removed = 0
+    for await (const keys of this.client.scanIterator({
+      MATCH: SESSION_KEY_PATTERN,
+    })) {
+      if (keys.length > 0) removed += await this.client.del(keys)
+    }
+    return removed
+  }
+}
+
+/** An event this UI caused: actor {kind: admin_ui, id: <operator>} and the app's own route. */
+export function expectAdminEvent(
+  entry: StreamEntry,
+  expected: { operator: OperatorName; route: string; action: string }
+) {
+  expect(
+    JSON.parse(entry.fields.actor ?? "null"),
+    `entry ${entry.id} actor`
+  ).toEqual({
+    kind: ADMIN_ACTOR_KIND,
+    id: expected.operator,
+  })
+  expect(entry.fields.route, `entry ${entry.id} route`).toBe(expected.route)
+  expect(entry.fields.action, `entry ${entry.id} action`).toBe(expected.action)
+}
+
+// --- the browser's traffic --------------------------------------------------------------------
+
+export type SentRequest = {
+  method: string
+  url: string
+  headers: Record<string, string>
+  at: number
+}
+
+export class Traffic {
+  readonly requests: SentRequest[] = []
+
+  apiRequests(since = 0): SentRequest[] {
+    return this.requests.filter((request) => {
+      const path = new URL(request.url).pathname
+      return (
+        request.at >= since &&
+        [API_PREFIX, AUTH_PREFIX].some(
+          (prefix) => path === prefix || path.startsWith(`${prefix}/`)
+        )
+      )
+    })
+  }
+}
+
+// --- seeding through the real API --------------------------------------------------------------
+
+/** A signed-in API caller outside the browser. Node's fetch keeps no cookies, and
+ * Playwright's request context drops a Secure cookie over the lane's plain-http loopback,
+ * so the session cookie is carried by hand. */
+export type ApiSession = { url: string; cookie: string; csrf: string }
+
+export async function apiSignIn(
+  lane: LaneState,
+  operator: OperatorName
+): Promise<ApiSession> {
+  const response = await fetch(`${lane.url}${LOGIN_PATH}`, {
+    method: "POST",
+    headers: { "content-type": JSON_MEDIA_TYPE },
+    body: JSON.stringify({
+      username: operator,
+      password: lane.passwords[operator],
+    }),
+  })
+  expect(response.status, await response.clone().text()).toBe(200)
+  const cookie = response.headers
+    .getSetCookie()
+    .map((header) => header.split(";", 1)[0])
+    .find((pair) => pair.startsWith(`${SESSION_COOKIE_NAME}=`))
+  if (cookie === undefined) throw new Error("sign-in set no session cookie")
+  const body = (await response.json()) as { csrf_token: string }
+  return { url: lane.url, cookie, csrf: body.csrf_token }
+}
+
+export async function apiPost<T>(
+  session: ApiSession,
+  path: string,
+  body?: unknown
+): Promise<T> {
+  const response = await fetch(`${session.url}${path}`, {
+    method: "POST",
+    headers: {
+      cookie: session.cookie,
+      [CSRF_HEADER_NAME]: session.csrf,
+      ...(body === undefined ? {} : { "content-type": JSON_MEDIA_TYPE }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  const text = await response.text()
+  expect(response.ok, `${path}: ${response.status} ${text}`).toBe(true)
+  return JSON.parse(text) as T
+}
+
+/** A name no other spec (or earlier run against the same lane) uses. */
+export function uniqueName(label: string): string {
+  return `e2e-${label}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
+}
+
+// --- the UI ---------------------------------------------------------------------------------
+
+export async function signIn(
+  page: Page,
+  lane: LaneState,
+  operator: OperatorName,
+  hash = ""
+) {
+  await page.goto(`${lane.url}/${hash}`)
+  await page.getByLabel("운영자").fill(operator)
+  await page.getByLabel("비밀번호").fill(lane.passwords[operator])
+  await page.getByRole("button", { name: "로그인" }).click()
+  await expect(page.getByTestId("signed-in-user")).toHaveText(operator)
+}
+
+/** Everywhere a browser could keep a value after the screen that showed it is gone. */
+export async function traces(page: Page): Promise<string> {
+  const stores = await page.evaluate(async () => ({
+    local: { ...localStorage },
+    session: { ...sessionStorage },
+    indexedDb: (await indexedDB.databases()).map((database) => database.name),
+    caches: await caches.keys(),
+    history: history.state,
+  }))
+  return [await page.content(), page.url(), JSON.stringify(stores)].join("\n")
+}
+
+/** Lets a request that should NOT have happened have the time to happen. */
+export async function settle(page: Page) {
+  await page.waitForTimeout(SETTLE_MS)
+}
+
+// --- the fixture -----------------------------------------------------------------------------
+
+type Fixtures = {
+  lane: LaneState
+  ledger: Ledger
+  traffic: Traffic
+}
+
+export const test = base.extend<Fixtures>({
+  lane: async ({}, use) => {
+    await use(laneState())
+  },
+  ledger: async ({ lane }, use) => {
+    const client = redisClient(lane.redisUrl)
+    await client.connect()
+    await use(new Ledger(client))
+    await client.close()
+  },
+  // Every test records what the browser sent, and ends on the rule that holds everywhere:
+  // every state change carries the CSRF token (sign-in excepted — it is how a token is
+  // obtained).
+  traffic: [
+    async ({ page }, use) => {
+      const traffic = new Traffic()
+      page.on("request", (request) => {
+        traffic.requests.push({
+          method: request.method(),
+          url: request.url(),
+          headers: request.headers(),
+          at: Date.now(),
+        })
+      })
+      await use(traffic)
+      const unprotected = traffic
+        .apiRequests()
+        .filter(
+          (request) =>
+            request.method !== "GET" &&
+            new URL(request.url).pathname !== LOGIN_PATH
+        )
+        .filter((request) => !request.headers[CSRF_HEADER_NAME])
+        .map((request) => `${request.method} ${new URL(request.url).pathname}`)
+      expect(
+        unprotected,
+        "state-changing requests without the CSRF header"
+      ).toEqual([])
+    },
+    { auto: true },
+  ],
+})
