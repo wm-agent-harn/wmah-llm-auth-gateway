@@ -96,4 +96,12 @@ def test_readme_records_the_console_trade_offs() -> None:
     assert "CSRF" in readme
     assert "SameSite=Strict" in readme
     assert "console_busy" in readme
-    assert "ssh" in readme.lower()
+    # The per-IP residual, with its measured cause (#66): the front host's SNAT, not the ssh
+    # tunnel this used to pin -- that cause was wrong, and pinning it kept the error in place.
+    # The trade-off table's own row: other sections link to it by the same words.
+    per_ip = next(
+        line
+        for line in readme.splitlines()
+        if line.startswith("| **per-IP 락아웃 미성립** |")
+    )
+    assert "SNAT" in per_ip
