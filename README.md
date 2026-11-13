@@ -29,7 +29,7 @@ export LAG_REDIS_URL="redis://:<password>@127.0.0.1:6379/0"   # 또는 LAG_REDIS
 uv run python main.py
 ```
 
-운영 배포에서는 이 값들을 셸 export가 아니라 `wm-secret-run -- <gateway command>` external
+운영 배포에서는 이 값들을 셸 export가 아니라 `wmah-secret-run -- <gateway command>` external
 bootstrap으로 주입합니다(아래 *Shared runtime-vault boundary*). 나머지 선택 변수와 기본값은
 다음 표에 있습니다.
 
@@ -111,9 +111,9 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 ## Shared runtime-vault boundary
 
 - Phase 1 runtime-vault owner는 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault) shared component입니다.
-- `wm-secret` / `wm-secret-run`은 그 shared component가 제공하며, LAG가 제공하지 않습니다.
+- `wmah-secret` / `wmah-secret-run`은 그 shared component가 제공하며, LAG가 제공하지 않습니다.
 - LAG는 `/runtime-vault/*` route family, runtime-vault UI, runtime-vault auth surface, startup bootstrap을 호스팅하지 않습니다.
-- gateway deployment가 runtime-vault-managed secret을 쓰더라도, secret 주입은 `wm-secret-run -- <gateway command>` 형태의 external bootstrap으로만 일어납니다.
+- gateway deployment가 runtime-vault-managed secret을 쓰더라도, secret 주입은 `wmah-secret-run -- <gateway command>` 형태의 external bootstrap으로만 일어납니다.
 
 
 ## API 요약
@@ -363,5 +363,5 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 |---|---|
 | [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis registry, external runtime-vault bootstrap 경계 |
 | [`docs/operations/usage-stream-contract.md`](docs/operations/usage-stream-contract.md) | usage 이벤트 Redis Stream 포맷 계약 — 필드 25종 전수, alias·직렬화 규칙, 호환성 등급, retention/trim 소유권(wmah-data sink) |
-| [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault) | shared runtime-vault owner와 `wm-secret` / `wm-secret-run` bootstrap 경계 |
+| [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault) | shared runtime-vault owner와 `wmah-secret` / `wmah-secret-run` bootstrap 경계 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 이 저장소의 공통 이슈/브랜치/PR 규칙 |

@@ -6,7 +6,7 @@
 
 - 패턴: `{redis_key_prefix}:usage:stream` (`usage.py:146-147`)
 - `redis_key_prefix`는 env `LAG_REDIS_KEY_PREFIX` (`config.py:21`, 기본값 `lag`) → 실키 **`lag:usage:stream`**
-- **prefix 구분 주의**: systemd 유닛(`wmah-lag.service`)의 `wm-secret-run … --redis-key-prefix wmah`는 **vault 부트스트랩**(runtime_vault) 네임스페이스 인자로 이 prefix와 무관하다. `LAG_REDIS_KEY_PREFIX`는 현재 어떤 배포 표면에도 바인딩되어 있지 않아(manifest는 비밀 4종만 바인딩, 유닛 `Environment=`에도 없음) 기본값 `lag`가 적용 중이다.
+- **prefix 구분 주의**: systemd 유닛(`wmah-lag.service`)의 `wmah-secret-run … --redis-key-prefix wmah`는 **vault 부트스트랩**(runtime_vault) 네임스페이스 인자로 이 prefix와 무관하다. `LAG_REDIS_KEY_PREFIX`는 현재 어떤 배포 표면에도 바인딩되어 있지 않아(manifest는 비밀 4종만 바인딩, 유닛 `Environment=`에도 없음) 기본값 `lag`가 적용 중이다.
 
 ## 필드 전수 (27종)
 
