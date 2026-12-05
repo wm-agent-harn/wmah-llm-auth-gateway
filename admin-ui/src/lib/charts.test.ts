@@ -17,6 +17,7 @@ import {
   narrowPeriod,
   niceCeiling,
   periodHours,
+  requestsByStart,
   seriesLabel,
   seriesTone,
   successRatePercent,
@@ -222,6 +223,37 @@ describe("per-key series", () => {
   it("names a kid by itself and the rest by how many it folded", () => {
     expect(seriesLabel(leader("k-1"))).toBe("k-1")
     expect(seriesLabel(other)).toBe("기타 4개")
+  })
+
+  it("reads a series by bucket start: one a bucket short neither throws nor shifts", () => {
+    const at = (start: string, requests: number) => ({
+      start,
+      requests,
+      successes: 0,
+      total_tokens: 0,
+    })
+    const axis = [
+      "2026-12-03T09:00:00+09:00",
+      "2026-12-03T10:00:00+09:00",
+      "2026-12-03T11:00:00+09:00",
+    ].map((start) => new Date(start))
+    const short: UsageSeries = {
+      key: "a",
+      other: false,
+      points: [
+        at("2026-12-03T09:00:00+09:00", 2),
+        at("2026-12-03T11:00:00+09:00", 5),
+      ],
+    }
+    expect(requestsByStart(short, axis)).toEqual([2, 0, 5])
+    // The same instant written with another offset is the same bucket.
+    const inUtc: UsageSeries = {
+      key: null,
+      other: true,
+      folded: 2,
+      points: [at("2026-12-03T01:00:00+00:00", 7)],
+    }
+    expect(requestsByStart(inUtc, axis)).toEqual([0, 7, 0])
   })
 })
 

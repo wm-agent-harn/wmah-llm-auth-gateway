@@ -12,6 +12,7 @@ import {
   labelledIndexes,
   linePath,
   niceCeiling,
+  requestsByStart,
   seriesLabel,
   seriesTone,
   type KeyTone,
@@ -114,7 +115,7 @@ export function KeyTrends({
     label: seriesLabel(item),
     tone: seriesTone(item, tones),
     key: item.key ?? "other",
-    values: item.points.map((point) => point.requests),
+    values: requestsByStart(item, starts),
   }))
   const max = niceCeiling(Math.max(0, ...lines.flatMap((line) => line.values)))
   const base = CHART_HEIGHT - X_AXIS_HEIGHT_PX
@@ -327,6 +328,8 @@ const KeyTrendTable = React.memo(function KeyTrendTable({
   tz: string
 }) {
   const points = series[0]?.points ?? []
+  const starts = points.map((point) => new Date(point.start))
+  const columns = series.map((item) => requestsByStart(item, starts))
   return (
     <details className="text-sm">
       <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
@@ -358,12 +361,12 @@ const KeyTrendTable = React.memo(function KeyTrendTable({
                 <td className="px-3 py-1.5">
                   {bucketRangeLabel(new Date(point.start), bucket, tz)}
                 </td>
-                {series.map((item) => (
+                {series.map((item, column) => (
                   <td
                     key={item.key ?? "other"}
                     className="px-3 py-1.5 text-right"
                   >
-                    {formatCount(item.points[index].requests)}
+                    {formatCount(columns[column][index])}
                   </td>
                 ))}
               </tr>

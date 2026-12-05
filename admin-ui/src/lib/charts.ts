@@ -166,6 +166,19 @@ export function seriesLabel(series: UsageSeries): string {
   return series.other ? `기타 ${series.folded}개` : series.key
 }
 
+/** A per-key series' requests at each of `starts`, looked up by the bucket's start (as an
+ * instant) rather than by position: a start the series lacks reads as 0, so a series a
+ * bucket short of the axis can neither throw nor shift its line by a bucket. */
+export function requestsByStart(
+  series: UsageSeries,
+  starts: readonly Date[]
+): number[] {
+  const byStart = new Map(
+    series.points.map((point) => [Date.parse(point.start), point.requests])
+  )
+  return starts.map((start) => byStart.get(start.getTime()) ?? 0)
+}
+
 /** An SVG polyline through the points that lifts its pen over the gaps (null values). */
 export function linePath(xs: number[], ys: (number | null)[]): string {
   let path = ""
