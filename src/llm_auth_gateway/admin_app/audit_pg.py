@@ -28,7 +28,7 @@ import json
 from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal, get_args
 from zoneinfo import ZoneInfo, available_timezones
 
@@ -124,22 +124,42 @@ class PeriodOutOfRangeError(ValueError):
     datetime holds (1 to 9999): a `since` near year 1 or an `until` near year 9999."""
 
 
+# The zone names taken without an Area/ part. PostgreSQL reads a bare name as a time zone
+# abbreviation before it looks in its tz database, and CET, EET, MET and WET are both: as
+# abbreviations they keep one offset all year where the zones keep DST, so a day bucket would
+# start an hour off the axis computed here. UTC reads the same either way.
+ZONES_WITHOUT_AREA = frozenset({"UTC"})
+
+
 @functools.cache
 def _known_time_zones() -> frozenset[str]:
     return frozenset(available_timezones())
 
 
 def resolve_time_zone(name: str) -> ZoneInfo:
-    """An IANA zone of this host's tz database, by its exact name. Anything else -- a path,
-    `localtime`, a typo -- is refused, so the zone the SQL is given is always a real one."""
-    if name not in _known_time_zones():
+    """An IANA zone of this host's tz database, by its exact Area/Location name (Etc/GMT-9
+    among them), or UTC. Anything else -- a path, `localtime`, a typo, a bare name such as
+    CET -- is refused, so the zone the SQL is given is always a real one, read alike there."""
+    if name not in _known_time_zones() or (
+        "/" not in name and name not in ZONES_WITHOUT_AREA
+    ):
         raise ValueError("unknown time zone")
     return ZoneInfo(name)
 
 
+def _day_start(day: date, zone: ZoneInfo) -> datetime:
+    """`day`'s 00:00 in `zone`, read as date_trunc reads it when a DST change makes it
+    ambiguous: a midnight a fall-back repeats is its later reading, after the change
+    (fold=1); one a spring-forward skips keeps the offset from before it (fold=0, as built)."""
+    midnight = datetime.combine(day, time(0), tzinfo=zone)
+    later = midnight.replace(fold=1)
+    # Only a repeated time has a second reading that is a later instant.
+    return later if later.astimezone(UTC) > midnight.astimezone(UTC) else midnight
+
+
 def local_midnight(instant: datetime, zone: ZoneInfo) -> datetime:
     """The start of `instant`'s day in `zone`: the origin of the 6-hour buckets."""
-    return datetime.combine(instant.astimezone(zone).date(), time(0), tzinfo=zone)
+    return _day_start(instant.astimezone(zone).date(), zone)
 
 
 def bucket_floor(bucket: str, instant: datetime, zone: ZoneInfo, origin: datetime) -> datetime:
@@ -156,7 +176,7 @@ def bucket_floor(bucket: str, instant: datetime, zone: ZoneInfo, origin: datetim
 
 def _next_start(bucket: str, start: datetime, zone: ZoneInfo) -> datetime:
     if bucket == "day":
-        return datetime.combine(start.date() + timedelta(days=1), time(0), tzinfo=zone)
+        return _day_start(start.date() + timedelta(days=1), zone)
     # Fixed steps are counted in absolute time, as date_trunc and date_bin do; adding a
     # timedelta to a zoned datetime would count wall-clock time instead.
     return (start.astimezone(UTC) + _STEP[bucket]).astimezone(zone)
@@ -207,9 +227,11 @@ def fold_series(
     zone: ZoneInfo,
 ) -> list[dict[str, Any]]:
     """Per-key series from (key, bucket start, counts) rows: the `top` keys with the most
-    requests over the whole period (ties by key, as summary() orders them), each its own
-    series in that order, then one "other" series summing every remaining key -- with how
-    many keys it folded -- when there is any. Every series is zero-filled like the rest."""
+    requests over the whole period (ties by key in code-point order; summary() orders its ties
+    in SQL, by the database's collation, so on a tie at the top-N edge the two can differ),
+    each its own series in that order, then one "other" series summing every remaining key --
+    with how many keys it folded -- when there is any. Every series is zero-filled like the
+    rest, over one axis, so all have the same starts."""
     rows = list(rows)
     totals: dict[str, int] = {}
     for key, _start, counts in rows:
@@ -223,8 +245,11 @@ def fold_series(
         merged = series.setdefault(start.astimezone(UTC), dict(zero))
         for name in zero:
             merged[name] += counts[name]
+    # The predicted starts and every start any series found: a bucket the axis did not
+    # predict, which fill_buckets keeps, is then a zero in every series that lacks it.
+    axis = [*starts, *(start for series in found.values() for start in series)]
     result: list[dict[str, Any]] = [
-        {"key": key, "other": False, "points": fill_buckets(starts, found[key], zero, zone)}
+        {"key": key, "other": False, "points": fill_buckets(axis, found[key], zero, zone)}
         for key in leaders
     ]
     if folded:
@@ -233,7 +258,7 @@ def fold_series(
                 "key": None,
                 "other": True,
                 "folded": len(folded),
-                "points": fill_buckets(starts, found[None], zero, zone),
+                "points": fill_buckets(axis, found[None], zero, zone),
             }
         )
     return result
@@ -399,10 +424,15 @@ limit %(limit)s
         """The bucket starts of the period and the query's rows: one per bucket, or per
         bucket and `group` value (as `key`) when a group column is given."""
         # Computed before any connection: a period too long for its bucket, or one whose
-        # buckets reach past the years a datetime holds, costs no query.
+        # buckets reach past the years a datetime holds, costs no query. The starts are kept
+        # as the UTC instants the buckets are keyed by, so a start that has none (the first
+        # local day of year 1 east of UTC begins in year 0 there) is refused here too.
         try:
             origin = local_midnight(since, zone)
-            starts = bucket_starts(bucket, since, until, zone, origin)
+            starts = [
+                start.astimezone(UTC)
+                for start in bucket_starts(bucket, since, until, zone, origin)
+            ]
         except OverflowError:
             raise PeriodOutOfRangeError(bucket) from None
         conditions = ["occurred_at >= %(since)s", "occurred_at < %(until)s", *where]

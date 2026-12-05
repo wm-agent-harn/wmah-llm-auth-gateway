@@ -18,23 +18,27 @@ from fastapi.routing import APIRoute
 from llm_auth_gateway.admin_app.app import API_PREFIX, create_app
 from llm_auth_gateway.admin_app.audit_pg import (
     BUCKET_SQL,
+    FILTER_NAMES,
     HISTOGRAM_BUCKETS,
     MAX_BUCKETS,
     USAGE_BUCKETS,
     AuditReader,
     BucketLimitError,
     PeriodOutOfRangeError,
+    _known_time_zones,
     bucket_starts,
     fill_buckets,
     fold_series,
     local_midnight,
     resolve_time_zone,
 )
-from llm_auth_gateway.admin_app.operators import format_operator
 from llm_auth_gateway.admin_app.settings import AdminAppSettings
+from tests.conftest import SENTINEL_PEPPER
+from tests.integration.admin_app_harness import ADMIN_PORT, ALICE, UNUSED_DSN
 
 SEOUL = ZoneInfo("Asia/Seoul")
 NEW_YORK = ZoneInfo("America/New_York")
+TOKYO = ZoneInfo("Asia/Tokyo")
 
 
 def _starts(bucket: str, since: datetime, until: datetime, zone: ZoneInfo) -> list[str]:
@@ -42,7 +46,8 @@ def _starts(bucket: str, since: datetime, until: datetime, zone: ZoneInfo) -> li
     return [start.isoformat() for start in bucket_starts(bucket, since, until, zone, origin)]
 
 
-@pytest.mark.parametrize("name", ["Asia/Seoul", "UTC", "America/New_York"])
+# UTC, an Area/Location name, and the Etc/GMT±H zone the UI sends for a whole-hour offset.
+@pytest.mark.parametrize("name", ["Asia/Seoul", "UTC", "America/New_York", "Etc/GMT-9"])
 def test_a_zone_of_the_tz_database_is_taken_by_its_name(name: str) -> None:
     assert resolve_time_zone(name).key == name
 
@@ -52,6 +57,17 @@ def test_a_zone_of_the_tz_database_is_taken_by_its_name(name: str) -> None:
     ["", "Seoul", "Asia", "localtime", "../../etc/passwd", "/usr/share/zoneinfo/UTC", "asia/seoul"],
 )
 def test_anything_else_is_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="unknown time zone"):
+        resolve_time_zone(name)
+
+
+# Zones of this host's tz database that are not Area/Location names. PostgreSQL reads CET,
+# EET, MET and WET as abbreviations first -- a fixed offset, where the zone keeps DST -- so a
+# summer day bucket would start an hour off the axis; the rest are refused by the same rule.
+@pytest.mark.parametrize("name", ["CET", "EET", "MET", "WET", "EST5EDT", "GMT", "Japan"])
+def test_a_bare_zone_name_other_than_utc_is_refused_like_an_unknown_one(name: str) -> None:
+    assert name in _known_time_zones()
+
     with pytest.raises(ValueError, match="unknown time zone"):
         resolve_time_zone(name)
 
@@ -116,6 +132,44 @@ def test_a_dst_change_keeps_every_hour_and_gives_the_long_day_one_bucket() -> No
     ]
 
 
+@pytest.mark.parametrize(
+    ("zone", "since", "until", "days"),
+    [
+        # A fall-back at 01:00 repeats the hour after midnight, so midnight happens twice;
+        # date_trunc takes the later one, after the change (fold=1).
+        (
+            ZoneInfo("Atlantic/Azores"),
+            datetime(2026, 10, 24, 12, tzinfo=UTC),
+            datetime(2026, 10, 26, 12, tzinfo=UTC),
+            ["2026-10-24T00:00:00+00:00", "2026-10-25T00:00:00-01:00", "2026-10-26T00:00:00-01:00"],
+        ),
+        (
+            ZoneInfo("America/Havana"),
+            datetime(2026, 10, 31, 12, tzinfo=UTC),
+            datetime(2026, 11, 2, 12, tzinfo=UTC),
+            ["2026-10-31T00:00:00-04:00", "2026-11-01T00:00:00-05:00", "2026-11-02T00:00:00-05:00"],
+        ),
+        # A spring-forward at midnight skips it; date_trunc keeps the offset from before the
+        # change (fold=0), so 00:00-03:00 is 01:00 on the clocks of that day.
+        (
+            ZoneInfo("America/Sao_Paulo"),
+            datetime(2018, 11, 3, 12, tzinfo=UTC),
+            datetime(2018, 11, 5, 12, tzinfo=UTC),
+            ["2018-11-03T00:00:00-03:00", "2018-11-04T00:00:00-03:00", "2018-11-05T00:00:00-02:00"],
+        ),
+    ],
+    ids=["azores-fall-back", "havana-fall-back", "sao-paulo-spring-forward"],
+)
+def test_a_midnight_a_dst_change_repeats_or_skips_is_read_as_postgresql_reads_it(
+    zone: ZoneInfo, since: datetime, until: datetime, days: list[str]
+) -> None:
+    # The first is local_midnight's (the floor of `since`), the others _next_start's.
+    assert _starts("day", since, until, zone) == days
+    # Directly too: the floor of the change's own day, which origins the 6-hour buckets.
+    change_day = until - timedelta(days=1)
+    assert local_midnight(change_day, zone).isoformat() == days[1]
+
+
 def test_more_buckets_than_the_cap_are_refused_and_the_cap_itself_is_served() -> None:
     since = datetime(2026, 11, 1, tzinfo=SEOUL)
 
@@ -127,6 +181,8 @@ def test_more_buckets_than_the_cap_are_refused_and_the_cap_itself_is_served() ->
 # Year 1 in UTC is year 0 in New York; the last day of 9999 in UTC reaches 10000 in Seoul.
 FIRST_DAY = (datetime(1, 1, 1, tzinfo=UTC), datetime(1, 1, 2, tzinfo=UTC), NEW_YORK)
 LAST_DAY = (datetime(9999, 12, 31, tzinfo=UTC), datetime(9999, 12, 31, 23, 59, tzinfo=UTC), SEOUL)
+# Year 1 in Tokyo, but its first local midnight is still year 0 in UTC.
+FIRST_DAY_EAST = (datetime(1, 1, 1, tzinfo=UTC), datetime(1, 1, 2, tzinfo=UTC), TOKYO)
 # Never connected to: the refusal comes before any connection is opened.
 UNREACHABLE_DSN = "postgresql://nobody@127.0.0.1:1/none"
 
@@ -144,7 +200,9 @@ def _chart_reads(bucket: str, since: datetime, until: datetime, zone: ZoneInfo):
     return reads
 
 
-@pytest.mark.parametrize("period", [FIRST_DAY, LAST_DAY], ids=["year-1", "year-9999"])
+@pytest.mark.parametrize(
+    "period", [FIRST_DAY, FIRST_DAY_EAST, LAST_DAY], ids=["year-1", "year-1-east", "year-9999"]
+)
 @pytest.mark.parametrize("bucket", HISTOGRAM_BUCKETS)
 def test_a_bucket_past_the_years_a_datetime_holds_is_refused_before_any_query(
     bucket: str, period: tuple[datetime, datetime, ZoneInfo]
@@ -220,13 +278,16 @@ def test_the_keys_with_most_requests_lead_in_order_and_the_rest_fold_into_other(
     ]
 
 
-def test_a_tie_in_requests_is_ordered_by_key_as_the_summary_orders_it() -> None:
+def test_a_tie_in_requests_is_ordered_by_key_in_code_point_order() -> None:
     rows = [_row("zeta", 9, 2), _row("alpha", 9, 2), _row("mid", 9, 1)]
 
     series = fold_series(_hours(1), rows, 2, ZERO, SEOUL)
 
     assert [item["key"] for item in series] == ["alpha", "zeta", None]
     assert series[-1]["folded"] == 1
+    # Code points, not a collation: "B" (U+0042) comes before "a" (U+0061).
+    mixed = fold_series(_hours(1), [_row("ka", 9, 2), _row("kB", 9, 2)], 2, ZERO, SEOUL)
+    assert [item["key"] for item in mixed] == ["kB", "ka"]
 
 
 def test_no_other_series_when_every_key_leads_and_none_at_all_without_rows() -> None:
@@ -249,23 +310,56 @@ def test_every_series_has_every_bucket_and_they_add_up_to_the_rows() -> None:
     assert total == sum(counts["requests"] for _key, _start, counts in rows)
 
 
+def test_a_start_only_one_key_has_is_in_every_series_so_all_share_one_axis() -> None:
+    # 09:30 starts no hour: a bucket the query found that the axis did not predict.
+    stray = datetime(2026, 12, 3, 9, 30, tzinfo=SEOUL).astimezone(UTC)
+    rows = [
+        _row("a", 9, 3), ("a", stray, {"requests": 1, "successes": 0}),  # 4
+        _row("b", 10, 2),  # 2
+        _row("c", 9, 1),  # 1, folded
+    ]
+
+    series = fold_series(_hours(2), rows, 2, ZERO, SEOUL)
+
+    assert [item["key"] for item in series] == ["a", "b", None]
+    for item in series:
+        assert [point["start"] for point in item["points"]] == [
+            "2026-12-03T09:00:00+09:00",
+            "2026-12-03T09:30:00+09:00",
+            "2026-12-03T10:00:00+09:00",
+        ], item["key"]
+    assert [[point["requests"] for point in item["points"]] for item in series] == [
+        [3, 1, 0],
+        [0, 0, 2],
+        [1, 0, 0],
+    ]
+
+
 # --- the bucket sets: one source each -------------------------------------------------------
+
+
+# Never connected to: the app is built for its routes and never started.
+UNUSED_REDIS_URL = "redis://127.0.0.1:1/0"
+
+
+def _route(ui_dist: Path, path: str) -> APIRoute:
+    app = create_app(
+        AdminAppSettings(
+            operators=ALICE,
+            secret_pepper=SENTINEL_PEPPER,
+            redis_url=UNUSED_REDIS_URL,
+            database_url=UNUSED_DSN,
+            ui_dist=ui_dist,
+            port=ADMIN_PORT,
+        )
+    )
+    (route,) = [r for r in app.routes if isinstance(r, APIRoute) and r.path == path]
+    return route
 
 
 def _bucket_values(ui_dist: Path, path: str) -> set[str]:
     """The values the route's `bucket` query parameter is typed to take."""
-    app = create_app(
-        AdminAppSettings(
-            operators=format_operator("alice", "alice-password-long"),
-            secret_pepper="pepper-sentinel-value-for-hmac",
-            redis_url="redis://127.0.0.1:6379/0",
-            database_url="postgresql://wm_user:x@127.0.0.1:5432/wm_db",
-            ui_dist=ui_dist,
-            port=18006,
-        )
-    )
-    (route,) = [r for r in app.routes if isinstance(r, APIRoute) and r.path == path]
-    (field,) = [f for f in route.dependant.query_params if f.name == "bucket"]
+    (field,) = [f for f in _route(ui_dist, path).dependant.query_params if f.name == "bucket"]
     return set(get_args(field.field_info.annotation))
 
 
@@ -283,6 +377,25 @@ def test_each_chart_route_takes_exactly_its_bucket_set(
 
     assert buckets
     assert _bucket_values(tmp_path, path) == set(buckets)
+
+
+# What each of the two audit reads takes besides the search filters.
+AUDIT_SEARCH_OWN_PARAMS = {"since", "until", "limit", "cursor"}
+AUDIT_HISTOGRAM_OWN_PARAMS = {"since", "until", "bucket", "tz"}
+
+
+def test_the_histogram_takes_exactly_the_searchs_filters(tmp_path: Path) -> None:
+    # A filter the search gains and the histogram lacks would be dropped without an error:
+    # the histogram reads its filters with .get().
+    (tmp_path / "index.html").write_text("<!doctype html>")
+
+    def query_names(path: str) -> set[str]:
+        return {field.name for field in _route(tmp_path, path).dependant.query_params}
+
+    search = query_names(f"{API_PREFIX}/audit") - AUDIT_SEARCH_OWN_PARAMS
+    histogram = query_names(f"{API_PREFIX}/audit/histogram") - AUDIT_HISTOGRAM_OWN_PARAMS
+
+    assert search == histogram == set(FILTER_NAMES)
 
 
 def test_every_bucket_has_its_sql_and_no_sql_lacks_a_bucket() -> None:
