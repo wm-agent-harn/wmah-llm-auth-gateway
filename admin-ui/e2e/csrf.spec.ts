@@ -136,9 +136,13 @@ test("a stale CSRF token on a confirmed revoke keeps the confirmation open with 
   await signInAgainInAnotherTab(context, lane)
 
   const mark = await ledger.mark()
-  await page.getByRole("button", { name: `${key.kid} 폐기` }).click()
+  await page.getByRole("button", { name: `${key.kid} 상세` }).click()
+  await page
+    .getByTestId("key-drawer")
+    .getByRole("button", { name: `${key.kid} 폐기` })
+    .click()
   const confirm = page.getByRole("alertdialog", { name: "키 폐기" })
-  await confirm.getByRole("button", { name: "폐기 확인" }).click()
+  await confirm.getByRole("button", { name: "키 폐기", exact: true }).click()
   await expect(
     confirm.locator('[data-error-code="csrf_token_invalid"]')
   ).toContainText("다시 시도")
@@ -146,7 +150,7 @@ test("a stale CSRF token on a confirmed revoke keeps the confirmation open with 
   await expect(confirm).toBeVisible()
   expect(await ledger.since(mark)).toEqual([])
 
-  await confirm.getByRole("button", { name: "폐기 확인" }).click()
+  await confirm.getByRole("button", { name: "키 폐기", exact: true }).click()
   await expect(confirm).toBeHidden()
   await expect(row).toHaveAttribute("data-status", "revoked")
   const events = await ledger.since(mark)
@@ -178,7 +182,7 @@ test("a stale CSRF token on a confirmed account delete keeps the confirmation op
   const mark = await ledger.mark()
   await page.getByRole("button", { name: `${username} 삭제` }).click()
   const confirm = page.getByRole("alertdialog", { name: "계정 삭제" })
-  await confirm.getByRole("button", { name: "삭제 확인" }).click()
+  await confirm.getByRole("button", { name: "계정 삭제", exact: true }).click()
   await expect(
     confirm.locator('[data-error-code="csrf_token_invalid"]')
   ).toContainText("다시 시도")
@@ -186,7 +190,7 @@ test("a stale CSRF token on a confirmed account delete keeps the confirmation op
   await expect(confirm).toBeVisible()
   expect(await ledger.since(mark)).toEqual([])
 
-  await confirm.getByRole("button", { name: "삭제 확인" }).click()
+  await confirm.getByRole("button", { name: "계정 삭제", exact: true }).click()
   await expect(confirm).toBeHidden()
   await expect(row).toHaveCount(0)
   const events = await ledger.since(mark)
@@ -218,7 +222,8 @@ test("a stale CSRF token on a confirmed offboarding keeps the confirmation open 
   const mark = await ledger.mark()
   await page.getByRole("button", { name: `${username} 오프보딩` }).click()
   const confirm = page.getByRole("alertdialog", { name: "오프보딩" })
-  await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+  await confirm.getByRole("textbox").fill(username)
+  await confirm.getByRole("button", { name: "오프보딩", exact: true }).click()
   await expect(
     confirm.locator('[data-error-code="csrf_token_invalid"]')
   ).toContainText("다시 시도")
@@ -227,7 +232,7 @@ test("a stale CSRF token on a confirmed offboarding keeps the confirmation open 
   await expect(page.getByTestId("offboard-result")).toHaveCount(0)
   expect(await ledger.since(mark)).toEqual([])
 
-  await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+  await confirm.getByRole("button", { name: "오프보딩", exact: true }).click()
   await expect(confirm).toBeHidden()
   await expect(page.getByTestId("offboard-result")).toContainText(
     `${username} 오프보딩 완료`

@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
+import { toast } from "@/components/ui/toast"
 import type { AccountWithPassword } from "@/lib/api-types"
 import { CONSOLE_USERNAME_PATTERN } from "@/lib/constants"
 import { queryKeys } from "@/lib/query"
@@ -56,7 +57,10 @@ export function CreateAccountDialog({
     setPending(true)
     setError(null)
     try {
-      setCreated(await api.createAccount(username, team))
+      const result = await api.createAccount(username, team)
+      setCreated(result)
+      // Announced by username only; the temporary password is on screen, never announced.
+      toast.add({ title: `${result.username} 생성됨`, type: "success" })
       setUsername("")
       setTeam("")
       await queryClient.invalidateQueries({ queryKey: queryKeys.accounts })

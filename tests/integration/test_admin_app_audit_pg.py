@@ -12,18 +12,31 @@ proven below comes from the read-only transaction alone, not from a missing priv
 from __future__ import annotations
 
 import asyncio
+import importlib.resources
+import logging
 import os
 import time
+import zoneinfo
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 import psycopg
 import pytest
+from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
-from llm_auth_gateway.admin_app.audit_pg import AuditReader
+from llm_auth_gateway.admin_app.audit_pg import (
+    HISTOGRAM_BUCKETS,
+    PG_STATEMENT_TIMEOUT_SECONDS,
+    USAGE_BUCKETS,
+    AuditReader,
+    _known_time_zones,
+    local_midnight,
+    resolve_time_zone,
+)
 from tests.integration.admin_app_harness import sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
@@ -315,3 +328,481 @@ def test_an_unreachable_audit_database_is_a_503_not_a_500(make_admin_client) -> 
     response = client.get("/api/audit", params=_period())
 
     assert (response.status_code, response.json()) == (503, {"error": "audit_database_unavailable"})
+
+
+# --- chart reads: buckets in the operator's zone --------------------------------------------
+
+SEOUL = ZoneInfo("Asia/Seoul")
+
+
+def _seoul(day: int, hour: int, minute: int = 0) -> datetime:
+    return datetime(2026, 10, day, hour, minute, tzinfo=SEOUL)
+
+
+def _outcome(id_: str, at: datetime, kid: str, owner: str, result: str, tokens: Any) -> dict:
+    return {"id": id_, "event_kind": "proxy_usage", "phase": "outcome", "kid": kid,
+            "owner": owner, "result": result, "occurred_at": at,
+            "provider_usage": None if tokens is None else {"total_tokens": tokens}}
+
+
+def test_the_timeseries_counts_outcomes_per_local_hour_and_fills_the_empty_ones(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(
+        lag_audit_dsn,
+        [
+            _outcome("1-0", _seoul(1, 9, 10), "k1", "dan", "success", 10),
+            _outcome("2-0", _seoul(1, 9, 50), "k1", "dan", "provider_error", None),
+            _outcome("3-0", _seoul(1, 11, 5), "k2", "erin", "success", 7),
+            # Not proxy outcomes, and outside the period: none of them counts.
+            {"id": "4-0", "event_kind": "proxy_usage", "phase": "attempt", "kid": "k1",
+             "owner": "dan", "occurred_at": _seoul(1, 9, 20)},
+            {"id": "5-0", "event_kind": "admin_lifecycle", "occurred_at": _seoul(1, 10),
+             "action": "issue", "actor": ALICE},
+            _outcome("6-0", _seoul(1, 12, 0), "k1", "dan", "success", 1000),
+        ],
+    )
+    period = {"since": _seoul(1, 9).isoformat(), "until": _seoul(1, 12).isoformat(),
+              "bucket": "hour", "tz": "Asia/Seoul"}
+
+    def points(**filters: Any) -> list[dict[str, Any]]:
+        response = audit_admin.get("/api/usage/timeseries", params={**period, **filters})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["bucket"], body["tz"]) == ("hour", "Asia/Seoul")
+        return body["points"]
+
+    assert points() == [
+        {"start": "2026-10-01T09:00:00+09:00", "requests": 2, "successes": 1, "total_tokens": 10},
+        {"start": "2026-10-01T10:00:00+09:00", "requests": 0, "successes": 0, "total_tokens": 0},
+        {"start": "2026-10-01T11:00:00+09:00", "requests": 1, "successes": 1, "total_tokens": 7},
+    ]
+    assert [p["requests"] for p in points(kid="k1")] == [2, 0, 0]
+    assert [p["requests"] for p in points(owner="erin")] == [0, 0, 1]
+
+
+def test_the_timeseries_by_kid_gives_the_leading_keys_and_folds_the_rest(
+    audit_admin, lag_audit_dsn
+) -> None:
+    rows = []
+    # k1 4 requests, k2 3, k3 2, k4 and k5 1 each; one outcome without a kid.
+    for index, (kid, hour) in enumerate(
+        [("k1", 9), ("k1", 9), ("k1", 10), ("k1", 11), ("k2", 9), ("k2", 11), ("k2", 11),
+         ("k3", 10), ("k3", 10), ("k4", 9), ("k5", 11)]
+    ):
+        rows.append(_outcome(f"{index}-0", _seoul(1, hour, 5), kid, "dan", "success", 1))
+    rows.append({"id": "x-0", "event_kind": "proxy_usage", "phase": "outcome",
+                 "occurred_at": _seoul(1, 9, 30), "result": "auth_error"})
+    _seed(lag_audit_dsn, rows)
+    period = {"since": _seoul(1, 9).isoformat(), "until": _seoul(1, 12).isoformat(),
+              "bucket": "hour", "tz": "Asia/Seoul", "group_by": "kid"}
+
+    def series(**params: Any) -> list[tuple[Any, ...]]:
+        response = audit_admin.get("/api/usage/timeseries", params={**period, **params})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert (body["bucket"], body["tz"], body["group_by"]) == ("hour", "Asia/Seoul", "kid")
+        return [
+            (item["key"], item["other"], item.get("folded"),
+             [point["requests"] for point in item["points"]])
+            for item in body["series"]
+        ]
+
+    assert series() == [
+        ("k1", False, None, [2, 1, 1]),
+        ("k2", False, None, [1, 0, 2]),
+        ("k3", False, None, [0, 2, 0]),
+        (None, True, 2, [1, 0, 1]),
+    ]
+    assert series(top=1) == [("k1", False, None, [2, 1, 1]), (None, True, 4, [2, 2, 3])]
+    assert series(top=10)[-1] == ("k5", False, None, [0, 0, 1])
+    # The ungrouped form still counts the outcome without a kid; the grouped one, like the
+    # summary, does not.
+    ungrouped = audit_admin.get(
+        "/api/usage/timeseries", params={k: v for k, v in period.items() if k != "group_by"}
+    ).json()
+    assert [point["requests"] for point in ungrouped["points"]] == [5, 3, 4]
+    for refused in ({"top": 0}, {"top": 99}, {"group_by": "owner"}):
+        assert audit_admin.get(
+            "/api/usage/timeseries", params={**period, **refused}
+        ).status_code == 422
+
+
+def test_a_day_is_the_operators_day_not_utcs(audit_admin, lag_audit_dsn) -> None:
+    # 23:30 on 1 Oct and 08:00 on 2 Oct in Seoul are both 1 Oct in UTC.
+    _seed(
+        lag_audit_dsn,
+        [
+            _outcome("1-0", _seoul(1, 23, 30), "k1", "dan", "success", 1),
+            _outcome("2-0", _seoul(2, 8, 0), "k1", "dan", "success", 1),
+        ],
+    )
+    period = {"since": _seoul(1, 0).isoformat(), "until": _seoul(3, 0).isoformat(),
+              "bucket": "day"}
+
+    seoul = audit_admin.get("/api/usage/timeseries", params={**period, "tz": "Asia/Seoul"})
+    utc = audit_admin.get("/api/usage/timeseries", params={**period, "tz": "UTC"})
+
+    assert [(p["start"], p["requests"]) for p in seoul.json()["points"]] == [
+        ("2026-10-01T00:00:00+09:00", 1),
+        ("2026-10-02T00:00:00+09:00", 1),
+    ]
+    assert [(p["start"], p["requests"]) for p in utc.json()["points"]] == [
+        ("2026-09-30T00:00:00+00:00", 0),
+        ("2026-10-01T00:00:00+00:00", 2),
+        ("2026-10-02T00:00:00+00:00", 0),
+    ]
+
+
+def test_the_histogram_counts_six_hour_buckets_under_the_searchs_own_filters(
+    audit_admin, lag_audit_dsn
+) -> None:
+    def admin_event(id_: str, at: datetime, actor: dict[str, str]) -> dict[str, Any]:
+        return {"id": id_, "event_kind": "admin_lifecycle", "occurred_at": at,
+                "action": "issue", "kid": "k1", "actor": actor}
+
+    _seed(
+        lag_audit_dsn,
+        [
+            admin_event("1-0", _seoul(1, 1), ALICE),  # before the period
+            admin_event("2-0", _seoul(1, 5, 59), ALICE),
+            admin_event("3-0", _seoul(1, 6), BOOTSTRAP),
+            admin_event("4-0", _seoul(1, 13), ALICE),
+            admin_event("5-0", _seoul(1, 13, 30), BOOTSTRAP),
+        ],
+    )
+    period = {"since": _seoul(1, 3).isoformat(), "until": _seoul(1, 19).isoformat()}
+
+    def histogram(**filters: Any) -> list[tuple[str, int]]:
+        response = audit_admin.get(
+            "/api/audit/histogram",
+            params={**period, "bucket": "6h", "tz": "Asia/Seoul", **filters},
+        )
+        assert response.status_code == 200, response.text
+        return [(p["start"], p["count"]) for p in response.json()["points"]]
+
+    assert histogram() == [
+        ("2026-10-01T00:00:00+09:00", 1),
+        ("2026-10-01T06:00:00+09:00", 1),
+        ("2026-10-01T12:00:00+09:00", 2),
+        ("2026-10-01T18:00:00+09:00", 0),
+    ]
+    alice = {"actor_kind": "admin_ui", "actor_id": "alice"}
+    assert [count for _start, count in histogram(**alice)] == [1, 0, 1, 0]
+    # The same filters, the same events: the histogram adds up to what the search lists.
+    listed = audit_admin.get("/api/audit", params={**period, **alice}).json()["events"]
+    assert len(listed) == 2
+
+
+# Three events alike, and two that differ from them in the one field filtered on.
+HISTOGRAM_FILTER_MATCH = {"event_kind": "admin_lifecycle", "action": "issue", "kid": "k1",
+                          "owner": "dan", "team": "a"}
+HISTOGRAM_FILTER_OTHER = {"event_kind": "console_lifecycle", "action": "revoke", "kid": "k2",
+                          "owner": "erin", "team": "b"}
+
+
+@pytest.mark.parametrize("field", sorted(HISTOGRAM_FILTER_MATCH))
+def test_the_histogram_adds_up_to_what_the_search_lists_under_each_filter(
+    audit_admin, lag_audit_dsn, field: str
+) -> None:
+    _seed(
+        lag_audit_dsn,
+        [{"id": f"{n}-0", "occurred_at": _at(10 + n), **HISTOGRAM_FILTER_MATCH} for n in range(3)]
+        + [
+            {"id": f"{n}-0", "occurred_at": _at(10 + n), **HISTOGRAM_FILTER_MATCH,
+             field: HISTOGRAM_FILTER_OTHER[field]}
+            for n in range(3, 5)
+        ],
+    )
+    params = _period(**{field: HISTOGRAM_FILTER_MATCH[field]})
+
+    histogram = audit_admin.get(
+        "/api/audit/histogram", params={**params, "bucket": "hour", "tz": "UTC"}
+    )
+    listed = audit_admin.get("/api/audit", params=params)
+
+    assert histogram.status_code == listed.status_code == 200, (histogram.text, listed.text)
+    total = sum(point["count"] for point in histogram.json()["points"])
+    assert total == len(listed.json()["events"]) == 3
+
+
+def _ledger_rows(dsn: str) -> int:
+    with psycopg.connect(dsn) as connection:
+        row = connection.execute("select count(*) from lag_audit.usage_events").fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_the_chart_reads_write_nothing_and_log_no_filter_value(
+    audit_admin, lag_audit_dsn, caplog
+) -> None:
+    owner = "owner-sentinel-not-to-be-logged"
+    _seed(
+        lag_audit_dsn,
+        [
+            _outcome("1-0", _at(10), "k1", owner, "success", 1),
+            {"id": "2-0", "event_kind": "admin_lifecycle", "occurred_at": _at(20),
+             "action": "issue", "kid": "k1", "owner": owner, "actor": ALICE},
+        ],
+    )
+    before = _ledger_rows(lag_audit_dsn)
+    chart = _period(bucket="hour", tz="UTC", owner=owner)
+
+    with caplog.at_level(logging.DEBUG):
+        usage = audit_admin.get("/api/usage/timeseries", params=chart)
+        by_kid = audit_admin.get("/api/usage/timeseries", params={**chart, "group_by": "kid"})
+        histogram = audit_admin.get("/api/audit/histogram", params=chart)
+
+    # Each read was served, and counted what was seeded.
+    assert sum(point["requests"] for point in usage.json()["points"]) == 1
+    (series,) = by_kid.json()["series"]
+    assert sum(point["requests"] for point in series["points"]) == 1
+    assert sum(point["count"] for point in histogram.json()["points"]) == 2
+    assert _ledger_rows(lag_audit_dsn) == before == 2
+    # The test's own client (httpx) logs every URL it sends, the filter included: proof that
+    # the capture saw these reads. Every other record is the app's, and none carries it.
+    client = [record for record in caplog.records if record.name == "httpx"]
+    app = [record for record in caplog.records if record.name != "httpx"]
+    assert any(owner in record.getMessage() for record in client)
+    assert owner not in " ".join(str(record.__dict__) for record in app)
+
+
+def test_the_chart_reads_refuse_an_unknown_zone_a_bucket_they_lack_and_too_many_buckets(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    day = {"since": _seoul(1, 0).isoformat(), "until": _seoul(2, 0).isoformat()}
+    long = {"since": _seoul(1, 0).isoformat(),
+            "until": (_seoul(1, 0) + timedelta(days=40)).isoformat()}
+
+    for path, bucket in (("/api/usage/timeseries", "hour"), ("/api/audit/histogram", "6h")):
+        unknown = audit_admin.get(path, params={**day, "bucket": bucket, "tz": "Mars/Olympus"})
+        relative = audit_admin.get(path, params={**day, "bucket": bucket, "tz": "../UTC"})
+        too_long = audit_admin.get(path, params={**long, "bucket": "hour", "tz": "UTC"})
+        naive = audit_admin.get(
+            path,
+            params={"since": "2026-10-01T00:00:00", "until": "2026-10-02T00:00:00",
+                    "bucket": "day", "tz": "UTC"},
+        )
+        assert (unknown.status_code, unknown.json()) == (400, {"error": "invalid_timezone"})
+        assert (relative.status_code, relative.json()) == (400, {"error": "invalid_timezone"})
+        assert (too_long.status_code, too_long.json()) == (
+            400, {"error": "period_too_long_for_bucket"}
+        )
+        assert (naive.status_code, naive.json()) == (400, {"error": "period_needs_utc_offset"})
+        assert audit_admin.get(path, params={**day, "tz": "UTC"}).status_code == 422
+    assert audit_admin.get(
+        "/api/usage/timeseries", params={**day, "bucket": "6h", "tz": "UTC"}
+    ).status_code == 422
+    # A day bucket over the same long period is fine.
+    assert audit_admin.get(
+        "/api/usage/timeseries", params={**long, "bucket": "day", "tz": "UTC"}
+    ).status_code == 200
+
+
+def test_a_nul_in_a_chart_reads_filter_is_refused_before_postgresql_sees_it(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    period = {"since": _seoul(1, 0).isoformat(), "until": _seoul(2, 0).isoformat(),
+              "bucket": "hour", "tz": "Asia/Seoul"}
+
+    for path, name in (
+        ("/api/usage/timeseries", "kid"),
+        ("/api/usage/timeseries", "owner"),
+        ("/api/audit/histogram", "kid"),
+        ("/api/audit/histogram", "actor_id"),
+    ):
+        response = audit_admin.get(path, params={**period, name: "a\x00b"})
+        assert (response.status_code, response.json()) == (
+            400, {"error": "invalid_filter"}
+        ), (path, name)
+
+
+def test_a_zone_postgresql_reads_as_a_fixed_offset_abbreviation_is_refused(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # Why: this PostgreSQL reads CET as the abbreviation (+01:00 all year), the tz database
+    # as a zone with DST -- a summer day would start an hour apart on the two sides.
+    summer = datetime(2026, 7, 1, 12, tzinfo=UTC)
+    with psycopg.connect(lag_audit_dsn) as connection:
+        row = connection.execute(
+            "select date_trunc('day', %s::timestamptz, 'CET')", (summer,)
+        ).fetchone()
+    assert row is not None
+    assert row[0] != local_midnight(summer, ZoneInfo("CET"))
+    _seed(lag_audit_dsn, [_outcome("1-0", summer, "k1", "dan", "success", 1)])
+    day = {"since": "2026-07-01T00:00:00+02:00", "until": "2026-07-02T00:00:00+02:00",
+           "bucket": "day", "tz": "CET"}
+
+    for path in ("/api/usage/timeseries", "/api/audit/histogram"):
+        response = audit_admin.get(path, params=day)
+        assert (response.status_code, response.json()) == (
+            400, {"error": "invalid_timezone"}
+        ), path
+
+
+AZORES = "Atlantic/Azores"
+
+
+def _azores(day: int, hour: int, minute: int = 0, *, fold: int = 0) -> datetime:
+    return datetime(2026, 10, day, hour, minute, fold=fold, tzinfo=ZoneInfo(AZORES))
+
+
+def test_a_day_whose_midnight_a_dst_change_repeats_is_one_bucket(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # 25 Oct 2026, the Azores fall back at 01:00 (+00:00) to 00:00 (-01:00): midnight
+    # happens twice, and date_trunc starts the day at the second.
+    _seed(
+        lag_audit_dsn,
+        [
+            _outcome("1-0", _azores(24, 12), "k1", "dan", "success", 1),
+            _outcome("2-0", _azores(25, 0, 30), "k1", "dan", "success", 1),  # first 00:30
+            _outcome("3-0", _azores(25, 0, 30, fold=1), "k1", "dan", "success", 1),  # second
+            _outcome("4-0", _azores(25, 12), "k1", "dan", "success", 1),
+            _outcome("5-0", _azores(26, 12), "k1", "dan", "success", 1),
+        ],
+    )
+    period = {"since": _azores(24, 0).isoformat(), "until": _azores(27, 0).isoformat(),
+              "bucket": "day", "tz": AZORES}
+    days = ["2026-10-24T00:00:00+00:00", "2026-10-25T00:00:00-01:00",
+            "2026-10-26T00:00:00-01:00"]
+
+    usage = audit_admin.get("/api/usage/timeseries", params=period)
+    by_kid = audit_admin.get("/api/usage/timeseries", params={**period, "group_by": "kid"})
+    histogram = audit_admin.get("/api/audit/histogram", params=period)
+
+    assert [(p["start"], p["requests"]) for p in usage.json()["points"]] == list(
+        zip(days, [1, 3, 1], strict=True)
+    )
+    (series,) = by_kid.json()["series"]
+    assert [(p["start"], p["requests"]) for p in series["points"]] == list(
+        zip(days, [1, 3, 1], strict=True)
+    )
+    assert [(p["start"], p["count"]) for p in histogram.json()["points"]] == list(
+        zip(days, [1, 3, 1], strict=True)
+    )
+
+
+def test_a_period_whose_buckets_leave_the_years_a_datetime_holds_is_a_400_not_a_500(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    # Year 1 in UTC is year 0 in New York; the last day of 9999 in UTC reaches 10000 in Seoul;
+    # year 1 in Tokyo starts its first local day in year 0 in UTC.
+    first = {"since": "0001-01-01T00:00:00Z", "until": "0001-01-02T00:00:00Z"}
+    last = {"since": "9999-12-31T00:00:00Z", "until": "9999-12-31T23:59:00Z"}
+    reads = [
+        ("/api/audit/histogram", bucket, {}) for bucket in HISTOGRAM_BUCKETS
+    ] + [
+        ("/api/usage/timeseries", bucket, extra)
+        for bucket in USAGE_BUCKETS
+        for extra in ({}, {"group_by": "kid"})
+    ]
+
+    for path, bucket, extra in reads:
+        for period, tz in (
+            (first, "America/New_York"), (last, "Asia/Seoul"), (first, "Asia/Tokyo")
+        ):
+            response = audit_admin.get(
+                path, params={**period, **extra, "bucket": bucket, "tz": tz}
+            )
+            assert (response.status_code, response.json()) == (
+                400, {"error": "period_out_of_range"}
+            ), (path, bucket, extra, period, tz)
+        # The same first day, in UTC, stays inside the years and is served.
+        served = audit_admin.get(
+            path, params={**first, **extra, "bucket": bucket, "tz": "UTC"}
+        )
+        assert served.status_code == 200, (path, bucket, extra, served.text)
+
+
+# A real zone's TZif file, copied under a name no tz database carries: Python's check then
+# takes the name while PostgreSQL's own tz database does not know it.
+FAKE_ZONE = "Lag/Test_Zone"
+FAKE_ZONE_SOURCE = "Asia/Seoul"
+
+
+def _tzif(name: str) -> bytes:
+    """`name`'s TZif file: from the first zoneinfo.TZPATH entry holding it, else tzdata."""
+    for directory in zoneinfo.TZPATH:
+        candidate = Path(directory, *name.split("/"))
+        if candidate.is_file():
+            return candidate.read_bytes()
+    try:
+        package = importlib.resources.files("tzdata.zoneinfo")
+    except ModuleNotFoundError:
+        pytest.fail(
+            f"no TZif file for {name}: none under zoneinfo.TZPATH {zoneinfo.TZPATH}, "
+            "and the tzdata package is not importable"
+        )
+    return package.joinpath(*name.split("/")).read_bytes()
+
+
+def test_a_zone_python_knows_and_postgresql_lacks_is_a_400_not_a_500(
+    audit_admin, lag_audit_dsn, tmp_path
+) -> None:
+    fake = tmp_path.joinpath(*FAKE_ZONE.split("/"))
+    fake.parent.mkdir(parents=True)
+    fake.write_bytes(_tzif(FAKE_ZONE_SOURCE))
+    # One row in the period: an empty scan never evaluates the zone.
+    _seed(lag_audit_dsn, [_outcome("1-0", _seoul(1, 9, 10), "k1", "dan", "success", 1)])
+    params = {"since": _seoul(1, 9).isoformat(), "until": _seoul(1, 12).isoformat(),
+              "bucket": "hour", "tz": FAKE_ZONE}
+
+    original = zoneinfo.TZPATH
+    zoneinfo.reset_tzpath(to=[str(tmp_path), *original])
+    _known_time_zones.cache_clear()
+    try:
+        # Python's check lets it through, so a refusal can only come from PostgreSQL.
+        assert resolve_time_zone(FAKE_ZONE).key == FAKE_ZONE
+        responses = {
+            path: audit_admin.get(path, params=params)
+            for path in ("/api/usage/timeseries", "/api/audit/histogram")
+        }
+    finally:
+        zoneinfo.reset_tzpath(to=original)
+        _known_time_zones.cache_clear()
+        ZoneInfo.clear_cache(only_keys=[FAKE_ZONE])
+
+    # Restored: later tests see this host's tz database again.
+    with pytest.raises(ValueError, match="unknown time zone"):
+        resolve_time_zone(FAKE_ZONE)
+    for path, response in responses.items():
+        assert (response.status_code, response.json()) == (
+            400, {"error": "invalid_timezone"}
+        ), path
+
+
+# --- the statement timeout: local to each read's transaction --------------------------------
+
+
+async def _statement_timeouts(dsn: str) -> tuple[str, str, str]:
+    """statement_timeout inside a read, after that read's transaction commits on the same
+    connection, and on a fresh plain connection of the same role."""
+
+    async def show(connection: psycopg.AsyncConnection[Any]) -> str:
+        row = await (await connection.execute("show statement_timeout")).fetchone()
+        assert row is not None
+        return row["statement_timeout"]
+
+    async with AuditReader(dsn).read_only_connection() as connection:
+        inside = await show(connection)
+        # Nothing was written; a commit is the ending after which a session-level value
+        # would still be set (after a rollback even that one is gone).
+        await connection.commit()
+        after_commit = await show(connection)
+    async with await psycopg.AsyncConnection.connect(dsn, row_factory=dict_row) as fresh:
+        default = await show(fresh)
+    return inside, after_commit, default
+
+
+def test_a_reads_statement_timeout_ends_with_its_transaction_even_a_committed_one(
+    lag_audit_dsn,
+) -> None:
+    inside, after_commit, default = asyncio.run(_statement_timeouts(lag_audit_dsn))
+
+    assert inside == f"{PG_STATEMENT_TIMEOUT_SECONDS}s"
+    assert default != inside
+    assert after_commit == default

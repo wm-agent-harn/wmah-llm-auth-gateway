@@ -21,6 +21,7 @@ import {
 } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
+import { toast } from "@/components/ui/toast"
 import type { IssueKeyInput } from "@/lib/api"
 import type { IssuedKey } from "@/lib/api-types"
 import { DEFAULT_TTL_DAYS, MAX_TTL_DAYS, MIN_TTL_DAYS } from "@/lib/constants"
@@ -74,8 +75,11 @@ export function IssueKeyDialog({
     setPending(true)
     setError(null)
     try {
-      setIssued(await api.issueKey(input))
+      const result = await api.issueKey(input)
+      setIssued(result)
       setInput(EMPTY_INPUT)
+      // Announced by kid only; the raw key is on screen, never in the announcement.
+      toast.add({ title: `${result.kid} 발급됨`, type: "success" })
       await queryClient.invalidateQueries({ queryKey: queryKeys.keys })
     } catch (caught) {
       setError(caught)

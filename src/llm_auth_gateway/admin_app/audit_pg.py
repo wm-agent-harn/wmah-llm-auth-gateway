@@ -7,6 +7,11 @@ the sink promotes; empty values arrive as NULL.
 Every query is bounded by a period (`since` <= occurred_at < `until`), which the
 occurred_at indexes serve. A search by actor, owner or kind alone would scan the table.
 
+The chart reads (`timeseries`, `histogram`) put each row into a bucket aligned in the
+operator's time zone, and return every bucket of the period -- the empty ones as zeros, so
+an axis has no holes. The bucket starts are computed here (`bucket_starts`), from the same
+rule the SQL applies, which is also where a period too long for its bucket is refused.
+
 The DSN is the shared wm_user one. psycopg opens every transaction as `BEGIN READ ONLY`
 (read_only=True with autocommit off): pgbouncer does not forward startup `options`, so a
 default_transaction_read_only carried in the DSN would never reach the server. wm_user owns
@@ -18,17 +23,23 @@ from __future__ import annotations
 
 import base64
 import binascii
+import functools
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import datetime
-from typing import Any
+from datetime import UTC, date, datetime, time, timedelta
+from typing import Any, Literal, get_args
+from zoneinfo import ZoneInfo, available_timezones
 
 import psycopg
 from psycopg.rows import dict_row
 
 PG_CONNECT_TIMEOUT_SECONDS = 5
+# How long one statement of a read may run before PostgreSQL cancels it (QueryCanceled, an
+# OperationalError: the same 503 as an unreachable database). The database is shared with
+# wmah-data, and a day-bucket chart may span MAX_BUCKETS days.
+PG_STATEMENT_TIMEOUT_SECONDS = 10
 SEARCH_DEFAULT_LIMIT = 50
 SEARCH_MAX_LIMIT = 200
 SUMMARY_MAX_ROWS = 200
@@ -58,6 +69,210 @@ _EVENT_COLUMNS = (
 
 # The grouping column is chosen from this map and never from the request text.
 SUMMARY_GROUPS = {"kid": "kid", "owner": "owner"}
+
+# The per-key usage trend: the column its series are grouped by -- chosen from this map and
+# never from the request text -- and how many leading keys get a series of their own (the
+# rest are folded into one "other" series).
+TIMESERIES_GROUPS = {"kid": "kid"}
+TIMESERIES_TOP_DEFAULT = 3
+TIMESERIES_TOP_MAX = 10
+
+# A chart axis carries at most this many buckets -- a month of hours. A longer period needs
+# a coarser bucket; the UI switches long before this.
+MAX_BUCKETS = 31 * 24
+
+# How a row is put into its bucket. The expression is chosen from this map and never from
+# the request text; the zone and the 6-hour origin are bound parameters. hour and day are
+# aligned on the operator's wall clock; 6h counts six-hour steps from the local midnight of
+# `since` (date_bin), so its edges are 00, 06, 12 and 18 local time outside a DST change.
+BUCKET_SQL = {
+    "hour": "date_trunc('hour', occurred_at, %(tz)s)",
+    "day": "date_trunc('day', occurred_at, %(tz)s)",
+    "6h": "date_bin('6 hours', occurred_at, %(origin)s)",
+}
+# The buckets each chart read takes: the endpoints' parameter types, and the one source of
+# the value tuples below.
+UsageBucket = Literal["hour", "day"]
+HistogramBucket = Literal["hour", "6h", "day"]
+USAGE_BUCKETS: tuple[str, ...] = get_args(UsageBucket)
+HISTOGRAM_BUCKETS: tuple[str, ...] = get_args(HistogramBucket)
+_STEP = {"hour": timedelta(hours=1), "6h": timedelta(hours=6)}
+
+# A number in provider_usage.total_tokens, summed; anything else counts as nothing.
+_TOTAL_TOKENS_SQL = """coalesce(sum(case when jsonb_typeof(provider_usage->'total_tokens') = 'number'
+                         then (provider_usage->>'total_tokens')::numeric end), 0)::bigint"""
+
+# The search filters: (SQL column, parameter name). Values are always bound parameters.
+_FILTER_COLUMNS = (
+    ("event_kind", "event_kind"),
+    ("action", "action"),
+    ("kid", "kid"),
+    ("owner", "owner"),
+    ("team", "team"),
+    ("actor->>'kind'", "actor_kind"),
+    ("actor->>'id'", "actor_id"),
+)
+FILTER_NAMES = tuple(name for _column, name in _FILTER_COLUMNS)
+
+
+class BucketLimitError(ValueError):
+    """The period holds more than MAX_BUCKETS buckets of the size asked for."""
+
+
+class PeriodOutOfRangeError(ValueError):
+    """A bucket of the period, in the zone asked for, falls outside the years a Python
+    datetime holds (1 to 9999): a `since` near year 1 or an `until` near year 9999."""
+
+
+# The zone names taken without an Area/ part. PostgreSQL reads a bare name as a time zone
+# abbreviation before it looks in its tz database, and CET, EET, MET and WET are both: as
+# abbreviations they keep one offset all year where the zones keep DST, so a day bucket would
+# start an hour off the axis computed here. UTC reads the same either way.
+ZONES_WITHOUT_AREA = frozenset({"UTC"})
+
+
+@functools.cache
+def _known_time_zones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
+def resolve_time_zone(name: str) -> ZoneInfo:
+    """An IANA zone of this host's tz database, by its exact Area/Location name (Etc/GMT-9
+    among them), or UTC. Anything else -- a path, `localtime`, a typo, a bare name such as
+    CET -- is refused, so the zone the SQL is given is always a real one, read alike there."""
+    if name not in _known_time_zones() or (
+        "/" not in name and name not in ZONES_WITHOUT_AREA
+    ):
+        raise ValueError("unknown time zone")
+    return ZoneInfo(name)
+
+
+def _day_start(day: date, zone: ZoneInfo) -> datetime:
+    """`day`'s 00:00 in `zone`, read as date_trunc reads it when a DST change makes it
+    ambiguous: a midnight a fall-back repeats is its later reading, after the change
+    (fold=1); one a spring-forward skips keeps the offset from before it (fold=0, as built)."""
+    midnight = datetime.combine(day, time(0), tzinfo=zone)
+    later = midnight.replace(fold=1)
+    # Only a repeated time has a second reading that is a later instant.
+    return later if later.astimezone(UTC) > midnight.astimezone(UTC) else midnight
+
+
+def local_midnight(instant: datetime, zone: ZoneInfo) -> datetime:
+    """The start of `instant`'s day in `zone`: the origin of the 6-hour buckets."""
+    return _day_start(instant.astimezone(zone).date(), zone)
+
+
+def bucket_floor(bucket: str, instant: datetime, zone: ZoneInfo, origin: datetime) -> datetime:
+    """The start of the bucket `instant` falls in -- what BUCKET_SQL computes for it."""
+    if bucket == "day":
+        return local_midnight(instant, zone)
+    if bucket == "hour":
+        return instant.astimezone(zone).replace(minute=0, second=0, microsecond=0)
+    # In UTC: two datetimes sharing a zone subtract as wall-clock times.
+    origin_utc = origin.astimezone(UTC)
+    steps = (instant.astimezone(UTC) - origin_utc) // _STEP["6h"]
+    return (origin_utc + steps * _STEP["6h"]).astimezone(zone)
+
+
+def _next_start(bucket: str, start: datetime, zone: ZoneInfo) -> datetime:
+    if bucket == "day":
+        return _day_start(start.date() + timedelta(days=1), zone)
+    # Fixed steps are counted in absolute time, as date_trunc and date_bin do; adding a
+    # timedelta to a zoned datetime would count wall-clock time instead.
+    return (start.astimezone(UTC) + _STEP[bucket]).astimezone(zone)
+
+
+def bucket_starts(
+    bucket: str, since: datetime, until: datetime, zone: ZoneInfo, origin: datetime
+) -> list[datetime]:
+    """Every bucket that overlaps [since, until), first to last, in `zone`."""
+    starts: list[datetime] = []
+    current = bucket_floor(bucket, since, zone, origin)
+    while current < until:
+        if len(starts) == MAX_BUCKETS:
+            raise BucketLimitError(bucket)
+        starts.append(current)
+        current = _next_start(bucket, current, zone)
+    return starts
+
+
+def fill_buckets(
+    starts: list[datetime],
+    found: Mapping[datetime, Mapping[str, int]],
+    zero: Mapping[str, int],
+    zone: ZoneInfo,
+) -> list[dict[str, Any]]:
+    """One point per bucket, in time order: the counts the query found, zeros elsewhere.
+
+    Keyed by the UTC instant, so the query's timestamps and the computed starts meet
+    whatever offset each carries. A bucket the query found that the axis did not predict
+    (a DST edge the two round differently) is kept rather than dropped.
+    """
+    points: dict[datetime, dict[str, int]] = {
+        start.astimezone(UTC): dict(zero) for start in starts
+    }
+    for start, counts in found.items():
+        points[start.astimezone(UTC)] = {**zero, **counts}
+    return [
+        {"start": instant.astimezone(zone).isoformat(), **counts}
+        for instant, counts in sorted(points.items())
+    ]
+
+
+def fold_series(
+    starts: list[datetime],
+    rows: Iterable[tuple[str, datetime, Mapping[str, int]]],
+    top: int,
+    zero: Mapping[str, int],
+    zone: ZoneInfo,
+) -> list[dict[str, Any]]:
+    """Per-key series from (key, bucket start, counts) rows: the `top` keys with the most
+    requests over the whole period (ties by key in code-point order; summary() orders its ties
+    in SQL, by the database's collation, so on a tie at the top-N edge the two can differ),
+    each its own series in that order, then one "other" series summing every remaining key --
+    with how many keys it folded -- when there is any. Every series is zero-filled like the
+    rest, over one axis, so all have the same starts."""
+    rows = list(rows)
+    totals: dict[str, int] = {}
+    for key, _start, counts in rows:
+        totals[key] = totals.get(key, 0) + counts["requests"]
+    ranked = sorted(totals, key=lambda key: (-totals[key], key))
+    leaders, folded = ranked[:top], ranked[top:]
+    found: dict[str | None, dict[datetime, dict[str, int]]] = {key: {} for key in leaders}
+    found[None] = {}
+    for key, start, counts in rows:
+        series = found[key] if key in found else found[None]
+        merged = series.setdefault(start.astimezone(UTC), dict(zero))
+        for name in zero:
+            merged[name] += counts[name]
+    # The predicted starts and every start any series found: a bucket the axis did not
+    # predict, which fill_buckets keeps, is then a zero in every series that lacks it.
+    axis = [*starts, *(start for series in found.values() for start in series)]
+    result: list[dict[str, Any]] = [
+        {"key": key, "other": False, "points": fill_buckets(axis, found[key], zero, zone)}
+        for key in leaders
+    ]
+    if folded:
+        result.append(
+            {
+                "key": None,
+                "other": True,
+                "folded": len(folded),
+                "points": fill_buckets(axis, found[None], zero, zone),
+            }
+        )
+    return result
+
+
+def _filter_sql(filters: Mapping[str, str | None]) -> tuple[list[str], dict[str, Any]]:
+    clauses: list[str] = []
+    params: dict[str, Any] = {}
+    for column_sql, name in _FILTER_COLUMNS:
+        value = filters.get(name)
+        if value is not None:
+            clauses.append(f"{column_sql} = %({name})s")
+            params[name] = value
+    return clauses, params
 
 
 @dataclass(frozen=True)
@@ -120,7 +335,12 @@ class AuditReader:
     @asynccontextmanager
     async def read_only_connection(self) -> AsyncIterator[psycopg.AsyncConnection[Any]]:
         """The one way this app talks to PostgreSQL: a fresh, read-only, non-autocommit
-        connection, rolled back and closed when the block ends."""
+        connection, rolled back and closed when the block ends.
+
+        Its transaction opens with a statement timeout set by set_config(..., true): a plain
+        query, so it reaches the server through pgbouncer, and local to the transaction, so
+        it ends with it -- committed or not -- and never stays on the pooled server backend
+        that other wm_user clients reuse."""
         connection = await psycopg.AsyncConnection.connect(
             self._dsn,
             autocommit=False,
@@ -129,30 +349,26 @@ class AuditReader:
         )
         try:
             await connection.set_read_only(True)
+            await connection.execute(
+                "select set_config('statement_timeout', %s, true)",
+                (f"{PG_STATEMENT_TIMEOUT_SECONDS}s",),
+            )
             yield connection
             await connection.rollback()
         finally:
             await connection.close()
 
     async def search(self, search: AuditSearch) -> dict[str, Any]:
-        clauses = ["occurred_at >= %(since)s", "occurred_at < %(until)s"]
+        filter_clauses, filter_params = _filter_sql(
+            {name: getattr(search, name) for name in FILTER_NAMES}
+        )
+        clauses = ["occurred_at >= %(since)s", "occurred_at < %(until)s", *filter_clauses]
         params: dict[str, Any] = {
             "since": search.since,
             "until": search.until,
             "limit": search.limit + 1,
+            **filter_params,
         }
-        for column_sql, name, value in (
-            ("event_kind", "event_kind", search.event_kind),
-            ("action", "action", search.action),
-            ("kid", "kid", search.kid),
-            ("owner", "owner", search.owner),
-            ("team", "team", search.team),
-            ("actor->>'kind'", "actor_kind", search.actor_kind),
-            ("actor->>'id'", "actor_id", search.actor_id),
-        ):
-            if value is not None:
-                clauses.append(f"{column_sql} = %({name})s")
-                params[name] = value
         if search.cursor is not None:
             clauses.append("(occurred_at, stream_entry_id) < (%(cursor_at)s, %(cursor_id)s)")
             params["cursor_at"] = search.cursor.occurred_at
@@ -178,8 +394,7 @@ class AuditReader:
 select {column} as key,
        count(*)::int as requests,
        count(*) filter (where result = 'success')::int as successes,
-       coalesce(sum(case when jsonb_typeof(provider_usage->'total_tokens') = 'number'
-                         then (provider_usage->>'total_tokens')::numeric end), 0)::bigint
+       {_TOTAL_TOKENS_SQL}
          as total_tokens
 from lag_audit.usage_events
 where event_kind = 'proxy_usage' and phase = 'outcome'
@@ -193,6 +408,153 @@ limit %(limit)s
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, params)).fetchall()
         return {"by": by, "rows": [dict(row) for row in rows]}
+
+    async def _bucket_rows(
+        self,
+        *,
+        bucket: str,
+        since: datetime,
+        until: datetime,
+        zone: ZoneInfo,
+        select: str,
+        where: list[str],
+        params: dict[str, Any],
+        group: str | None = None,
+    ) -> tuple[list[datetime], list[dict[str, Any]]]:
+        """The bucket starts of the period and the query's rows: one per bucket, or per
+        bucket and `group` value (as `key`) when a group column is given."""
+        # Computed before any connection: a period too long for its bucket, or one whose
+        # buckets reach past the years a datetime holds, costs no query. The starts are kept
+        # as the UTC instants the buckets are keyed by, so a start that has none (the first
+        # local day of year 1 east of UTC begins in year 0 there) is refused here too.
+        try:
+            origin = local_midnight(since, zone)
+            starts = [
+                start.astimezone(UTC)
+                for start in bucket_starts(bucket, since, until, zone, origin)
+            ]
+        except OverflowError:
+            raise PeriodOutOfRangeError(bucket) from None
+        conditions = ["occurred_at >= %(since)s", "occurred_at < %(until)s", *where]
+        keyed = "" if group is None else f", {group} as key"
+        query = (
+            f"select {BUCKET_SQL[bucket]} as start{keyed}, {select} "
+            "from lag_audit.usage_events "
+            f"where {' and '.join(conditions)} "
+            f"group by {'1' if group is None else '1, 2'}"
+        )
+        bound = {"since": since, "until": until, "tz": zone.key, "origin": origin, **params}
+        async with self.read_only_connection() as connection:
+            rows = await (await connection.execute(query, bound)).fetchall()
+        return starts, rows
+
+    async def _bucketed(
+        self,
+        *,
+        bucket: str,
+        since: datetime,
+        until: datetime,
+        zone: ZoneInfo,
+        select: str,
+        where: list[str],
+        params: dict[str, Any],
+        zero: Mapping[str, int],
+    ) -> list[dict[str, Any]]:
+        starts, rows = await self._bucket_rows(
+            bucket=bucket,
+            since=since,
+            until=until,
+            zone=zone,
+            select=select,
+            where=where,
+            params=params,
+        )
+        found = {row["start"]: {name: row[name] for name in zero} for row in rows}
+        return fill_buckets(starts, found, zero, zone)
+
+    async def timeseries(
+        self,
+        *,
+        bucket: str,
+        since: datetime,
+        until: datetime,
+        zone: ZoneInfo,
+        kid: str | None = None,
+        owner: str | None = None,
+        group_by: str | None = None,
+        top: int = TIMESERIES_TOP_DEFAULT,
+    ) -> dict[str, Any]:
+        """Proxy outcomes per bucket: requests, successes and tokens, counted as summary()
+        counts them. With `group_by`, one series per leading key instead (fold_series);
+        like summary(), a grouped read leaves out outcomes that have no such key."""
+        filter_where, params = _filter_sql({"kid": kid, "owner": owner})
+        where = ["event_kind = 'proxy_usage'", "phase = 'outcome'", *filter_where]
+        select = (
+            "count(*)::int as requests, "
+            "count(*) filter (where result = 'success')::int as successes, "
+            f"{_TOTAL_TOKENS_SQL} as total_tokens"
+        )
+        zero = {"requests": 0, "successes": 0, "total_tokens": 0}
+        if group_by is None:
+            points = await self._bucketed(
+                bucket=bucket,
+                since=since,
+                until=until,
+                zone=zone,
+                select=select,
+                where=where,
+                params=params,
+                zero=zero,
+            )
+            return {"bucket": bucket, "tz": zone.key, "points": points}
+        column = TIMESERIES_GROUPS[group_by]
+        starts, rows = await self._bucket_rows(
+            bucket=bucket,
+            since=since,
+            until=until,
+            zone=zone,
+            select=select,
+            where=[*where, f"{column} is not null"],
+            params=params,
+            group=column,
+        )
+        series = fold_series(
+            starts,
+            ((row["key"], row["start"], {name: row[name] for name in zero}) for row in rows),
+            top,
+            zero,
+            zone,
+        )
+        return {
+            "bucket": bucket,
+            "tz": zone.key,
+            "group_by": group_by,
+            "top": top,
+            "series": series,
+        }
+
+    async def histogram(
+        self,
+        *,
+        bucket: str,
+        since: datetime,
+        until: datetime,
+        zone: ZoneInfo,
+        filters: Mapping[str, str | None],
+    ) -> dict[str, Any]:
+        """Events per bucket, under exactly the audit search's filters."""
+        where, params = _filter_sql(filters)
+        points = await self._bucketed(
+            bucket=bucket,
+            since=since,
+            until=until,
+            zone=zone,
+            select="count(*)::int as count",
+            where=where,
+            params=params,
+            zero={"count": 0},
+        )
+        return {"bucket": bucket, "tz": zone.key, "points": points}
 
 
 def _event(row: dict[str, Any]) -> dict[str, Any]:

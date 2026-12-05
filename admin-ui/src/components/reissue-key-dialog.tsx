@@ -16,6 +16,7 @@ import {
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
+import { toast } from "@/components/ui/toast"
 import { parseTtlDays } from "@/lib/api"
 import type { IssuedKey, Key } from "@/lib/api-types"
 import { MAX_TTL_DAYS, MIN_TTL_DAYS } from "@/lib/constants"
@@ -26,9 +27,15 @@ import { useApi } from "@/session"
  * once; the new raw value is shown here once. */
 export function ReissueKeyDialog({
   target,
+  finalFocus,
+  onReissued,
   onClose,
 }: {
   target: Key | null
+  // Where focus goes on close: the button that opened this is gone once the key is replaced.
+  finalFocus?: React.ComponentProps<typeof DialogContent>["finalFocus"]
+  // The new key's kid — never its raw value, which stays in this dialog.
+  onReissued?: (successorKid: string) => void
   onClose: () => void
 }) {
   const api = useApi()
@@ -52,8 +59,18 @@ export function ReissueKeyDialog({
     setPending(true)
     setError(null)
     try {
-      setIssued(await api.reissueKey(target.kid, parseTtlDays(ttlDays)))
-      await queryClient.invalidateQueries({ queryKey: queryKeys.keys })
+      const result = await api.reissueKey(target.kid, parseTtlDays(ttlDays))
+      setIssued(result)
+      onReissued?.(result.kid)
+      // Announced by kid only; the raw key is on screen, never in the announcement.
+      toast.add({
+        title: `${target.kid} 재발급됨 · 새 키 ${result.kid}`,
+        type: "success",
+      })
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.keys }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.keyHistories }),
+      ])
     } catch (caught) {
       setError(caught)
     } finally {
@@ -67,7 +84,7 @@ export function ReissueKeyDialog({
       onOpenChange={handleOpenChange}
       disablePointerDismissal
     >
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="sm:max-w-lg" finalFocus={finalFocus}>
         <DialogHeader>
           <DialogTitle>키 재발급</DialogTitle>
           <DialogDescription>

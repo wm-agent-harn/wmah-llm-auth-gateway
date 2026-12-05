@@ -1,10 +1,34 @@
-import { AUDIT_PATH, USAGE_SUMMARY_PATH } from "../src/lib/constants.ts"
+import {
+  AUDIT_HISTOGRAM_PATH,
+  AUDIT_PATH,
+  KEY_TREND_TOP,
+  USAGE_SUMMARY_PATH,
+  USAGE_TIMESERIES_PATH,
+} from "../src/lib/constants.ts"
+import type { AuditHistogram } from "../src/lib/api-types.ts"
+import { ianaTimeZone } from "../src/lib/time-zone.ts"
 import { SEED } from "./seed.ts"
 import { expect, settle, signIn, test } from "./fixtures.ts"
 
 // The seeded rows (seed.ts): 8 inside the last day, 9 inside the last week.
 const ROWS_LAST_DAY = 8
 const ROWS_LAST_WEEK = 9
+const MS_PER_HOUR = 3_600_000
+// A typed period starting at 03:30: inside the six-hour bucket that starts at 00:00, so its
+// first column, narrowed, holds the hours 03:00, 04:00 and 05:00.
+const SIX_HOURS = 6
+const TYPED_SINCE_HOUR = 3
+const TYPED_SINCE_MINUTE = 30
+
+/** A Date as an `<input type="datetime-local">` value, in local time — the browser and
+ * this runner share the host's zone. */
+function localInput(instant: Date): string {
+  const pad = (value: number) => String(value).padStart(2, "0")
+  return (
+    `${instant.getFullYear()}-${pad(instant.getMonth() + 1)}-${pad(instant.getDate())}` +
+    `T${pad(instant.getHours())}:${pad(instant.getMinutes())}`
+  )
+}
 
 test("the audit search sends nothing without a period, then searches the seeded rows by it", async ({
   page,
@@ -13,6 +37,14 @@ test("the audit search sends nothing without a period, then searches the seeded 
 }) => {
   await signIn(page, lane, "alice", "#/audit")
   await expect(page.getByRole("heading", { name: "감사" })).toBeVisible()
+  // The menu counts both lists even on a screen that shows neither.
+  const menu = page.getByRole("navigation", { name: "주 메뉴" })
+  await expect(menu.getByRole("link", { name: /^키/ })).toHaveAccessibleName(
+    /^키\s*,\s*\d+\s*개$/
+  )
+  await expect(
+    menu.getByRole("link", { name: /^콘솔 계정/ })
+  ).toHaveAccessibleName(/^콘솔 계정\s*,\s*\d+\s*개$/)
   const search = page.getByRole("button", { name: "검색" })
   await expect(search).toBeDisabled()
   await page.getByLabel("since (이후, 포함)").fill("2026-01-01T00:00")
@@ -42,24 +74,159 @@ test("the audit search sends nothing without a period, then searches the seeded 
   await expect(page.getByTestId("audit-row-count")).toHaveText(
     String(ROWS_LAST_WEEK)
   )
+
+  // A typed period that starts inside a six-hour bucket (03:30 of a week ago): from the
+  // keyboard, its first column narrows to 03:30–06:00, whose hourly columns start at 03:00.
+  // The column pressed is replaced, not kept — and focus moves to the first new one
+  // instead of being lost with it.
+  const since = new Date()
+  since.setDate(since.getDate() - 7)
+  since.setHours(TYPED_SINCE_HOUR, TYPED_SINCE_MINUTE, 0, 0)
+  await page.getByRole("button", { name: "직접 지정" }).click()
+  await page.getByLabel("since (이후, 포함)").fill(localInput(since))
+  await page
+    .getByLabel("until (이전, 제외)")
+    .fill(localInput(new Date(Date.now() + MS_PER_HOUR)))
+  await search.click()
+  const histogram = page.getByTestId("audit-histogram")
+  const columns = histogram.locator("button[data-count]")
+  await expect(histogram.getByRole("heading")).toContainText("6시간 단위")
+  const earliest = Number(await columns.first().getAttribute("data-count"))
+  await columns.first().focus()
+  await page.keyboard.press("Enter")
+  await expect(histogram.getByRole("heading")).toContainText("1시간 단위")
+  await expect(columns).toHaveCount(SIX_HOURS - TYPED_SINCE_HOUR)
+  await expect(page.getByTestId("audit-row-count")).toHaveText(String(earliest))
+  await expect(columns.first()).toBeFocused()
 })
 
 test("the audit search filters by actor: alice's admin_ui events only", async ({
   page,
   lane,
+  traffic,
 }) => {
   await signIn(page, lane, "alice", "#/audit")
   await page.getByRole("button", { name: "최근 1일" }).click()
-  await page.getByLabel("actor kind").click()
-  await page.getByRole("option", { name: "admin_ui" }).click()
-  await page.getByLabel("actor id").fill("alice")
+  await page.getByRole("button", { name: "행위자 종류 필터 추가" }).click()
+  await page
+    .getByRole("dialog", { name: "행위자 종류 필터" })
+    .getByRole("button", { name: /admin_ui/ })
+    .click()
+  await page.getByRole("button", { name: "행위자 ID 필터 추가" }).click()
+  await page.getByLabel("행위자 ID", { exact: true }).fill("alice")
+  await page.getByRole("button", { name: "적용" }).click()
+  // Setting the chips before the first search sends nothing.
+  await settle(page)
+  expect(
+    traffic
+      .apiRequests()
+      .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
+  ).toEqual([])
   await page.getByRole("button", { name: "검색" }).click()
   await expect(page.getByTestId("audit-row-count")).toHaveText(
     String(SEED.aliceAdminEvents24h)
   )
-  await expect(page.locator("tbody")).not.toContainText(
-    "bootstrap_admin_bearer"
+  const sent = traffic
+    .apiRequests()
+    .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
+  expect(sent).toHaveLength(1)
+  const params = new URL(sent[0].url).searchParams
+  expect(params.get("actor_kind")).toBe("admin_ui")
+  expect(params.get("actor_id")).toBe("alice")
+  // The results table — not the histogram's "표로 보기" table beside it.
+  await expect(
+    page.getByRole("region", { name: "감사 이벤트 표" }).locator("tbody")
+  ).not.toContainText("bootstrap_admin_bearer")
+
+  // A value in an event's drawer narrows the search to it; the drawer closes and focus
+  // lands on the results line, since the row that opened it is searched away.
+  const before = traffic.requests.length
+  await page.locator('[data-row-trigger="s-issue-1"]').click()
+  await page.getByRole("button", { name: "kid 이 값으로 거르기" }).click()
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(SEED.aliceAdminEventsOnKid24h)
   )
+  await expect(
+    page
+      .getByRole("status")
+      .filter({ has: page.getByTestId("audit-row-count") })
+  ).toBeFocused()
+  const filtered = traffic.requests
+    .slice(before)
+    .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
+  expect(filtered).toHaveLength(1)
+  const filteredParams = new URL(filtered[0].url).searchParams
+  expect(filteredParams.get("kid")).toBe(SEED.kid)
+  expect(filteredParams.get("actor_kind")).toBe("admin_ui")
+  expect(filteredParams.get("actor_id")).toBe("alice")
+})
+
+test("the histogram adds up to the search, and a column narrows the search to its bucket", async ({
+  page,
+  lane,
+  traffic,
+}) => {
+  await signIn(page, lane, "alice", "#/audit")
+  await page.getByRole("button", { name: "최근 1일" }).click()
+  const histogramRead = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === AUDIT_HISTOGRAM_PATH
+  )
+  await page.getByRole("button", { name: "검색" }).click()
+  const drawn = (await (await histogramRead).json()) as AuditHistogram
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(ROWS_LAST_DAY)
+  )
+  const histogram = page.getByTestId("audit-histogram")
+  await expect(histogram.getByTestId("histogram-total")).toHaveText(
+    String(ROWS_LAST_DAY)
+  )
+  const sent = traffic
+    .apiRequests()
+    .filter((request) => new URL(request.url).pathname === AUDIT_HISTOGRAM_PATH)
+  expect(sent).toHaveLength(1)
+  const params = new URL(sent[0].url).searchParams
+  expect(params.get("bucket")).toBe("hour")
+  // The browser's own zone, by its IANA name.
+  expect(params.get("tz")).toBe(
+    ianaTimeZone(
+      await page.evaluate(
+        () => Intl.DateTimeFormat().resolvedOptions().timeZone
+      )
+    )
+  )
+
+  // The fullest column, pressed from the keyboard, narrows the search — and the
+  // histogram — to its hour: the search sent is exactly that hour, clipped to the period.
+  const columns = histogram.locator("button[data-count]")
+  const counts = await columns.evaluateAll((elements) =>
+    elements.map((element) => Number(element.getAttribute("data-count")))
+  )
+  expect(counts.reduce((sum, count) => sum + count, 0)).toBe(ROWS_LAST_DAY)
+  expect(counts).toEqual(drawn.points.map((point) => point.count))
+  const fullest = counts.indexOf(Math.max(...counts))
+  const start = Date.parse(drawn.points[fullest].start)
+  const expectedSince = Math.max(start, Date.parse(params.get("since")!))
+  const expectedUntil = Math.min(
+    start + MS_PER_HOUR,
+    Date.parse(params.get("until")!)
+  )
+  const narrowedSearch = page.waitForRequest(
+    (request) => new URL(request.url()).pathname === AUDIT_PATH
+  )
+  await columns.nth(fullest).focus()
+  await page.keyboard.press("Enter")
+  const narrowed = new URL((await narrowedSearch).url()).searchParams
+  expect(Date.parse(narrowed.get("since")!)).toBe(expectedSince)
+  expect(Date.parse(narrowed.get("until")!)).toBe(expectedUntil)
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(counts[fullest])
+  )
+  await expect(histogram.getByTestId("histogram-total")).toHaveText(
+    String(counts[fullest])
+  )
+  // One column now, and focus is back on it rather than lost with the old ones.
+  await expect(columns).toHaveCount(1)
+  await expect(columns.first()).toBeFocused()
 })
 
 test("usage per owner over the period, from the seeded proxy outcomes", async ({
@@ -70,8 +237,7 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
   await signIn(page, lane, "alice", "#/usage")
   const run = page.getByRole("button", { name: "집계" })
   await expect(run).toBeDisabled()
-  await page.getByLabel("집계 기준").click()
-  await page.getByRole("option", { name: "owner" }).click()
+  await page.getByRole("radio", { name: "소유자별" }).check()
   await page.getByRole("button", { name: "최근 1일" }).click()
   await run.click()
 
@@ -91,4 +257,35 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
     .apiRequests()
     .filter((request) => new URL(request.url).pathname === USAGE_SUMMARY_PATH)
   expect(new URL(sent[0].url).searchParams.get("by")).toBe("owner")
+
+  // A success rate under the threshold is named, not only coloured.
+  await expect(
+    page.locator(`tr[data-usage-key="${SEED.owner}"] [data-low-success]`)
+  ).toContainText("낮음")
+  await expect(
+    page.locator(`tr[data-usage-key="${SEED.otherOwner}"] [data-low-success]`)
+  ).toHaveCount(0)
+
+  // The trend's hourly buckets add up to the same outcomes.
+  await expect(page.getByTestId("trend-requests-total")).toHaveText(
+    String(SEED.requests24h[SEED.owner] + SEED.requests24h[SEED.otherOwner])
+  )
+  const trends = traffic
+    .apiRequests()
+    .filter(
+      (request) => new URL(request.url).pathname === USAGE_TIMESERIES_PATH
+    )
+    .map((request) => new URL(request.url).searchParams)
+  const totals = trends.filter((params) => !params.has("group_by"))
+  expect(totals).toHaveLength(1)
+  expect(totals[0].get("bucket")).toBe("hour")
+
+  // The per-key trend: the kids by requests over the period, in order, each in the legend.
+  const perKey = trends.filter((params) => params.get("group_by") === "kid")
+  expect(perKey).toHaveLength(1)
+  expect(perKey[0].get("top")).toBe(String(KEY_TREND_TOP))
+  expect(perKey[0].get("bucket")).toBe("hour")
+  await expect(
+    page.getByTestId("key-trend-legend").locator("[data-series-key]")
+  ).toHaveText([SEED.kid, SEED.otherKid])
 })

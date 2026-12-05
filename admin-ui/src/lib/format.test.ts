@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest"
 import { EXPIRING_SOON_DAYS } from "@/lib/constants"
 import {
   formatActor,
+  formatPercent,
   formatRemaining,
   isExpiringSoon,
   lastHours,
@@ -34,7 +35,7 @@ describe("formatRemaining", () => {
       "오늘 만료"
     )
     expect(formatRemaining({ status: "active", remaining_days: 12 })).toBe(
-      "12일"
+      "12일 남음"
     )
     expect(formatRemaining({ status: "revoked", remaining_days: null })).toBe(
       "—"
@@ -62,5 +63,19 @@ describe("lastHours", () => {
 
   it("round-trips through datetime-local", () => {
     expect(toLocalInput(new Date(2026, 0, 2, 3, 4))).toBe("2026-01-02T03:04")
+  })
+})
+
+describe("formatPercent", () => {
+  it("keeps a small rate's digits instead of rounding it into another", () => {
+    expect(formatPercent(0.25)).toBe("0.25%")
+    expect(formatPercent(0.04)).toBe("0.04%")
+  })
+
+  it("one decimal from 1% up, none for a whole number", () => {
+    expect(formatPercent(12.5)).toBe("12.5%")
+    expect(formatPercent(33.333)).toBe("33.3%")
+    expect(formatPercent(100)).toBe("100%")
+    expect(formatPercent(0)).toBe("0%")
   })
 })

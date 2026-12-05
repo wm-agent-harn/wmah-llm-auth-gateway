@@ -1,5 +1,5 @@
 import * as React from "react"
-import { LockKeyholeIcon } from "lucide-react"
+import { KeyRoundIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import { Alert, AlertDescription } from "@/components/ui/alert"
@@ -46,19 +46,26 @@ export function LoginView({ reason }: { reason: SignedOutReason }) {
 
   const notice = REASON_NOTICE[reason]
   return (
-    <main className="flex min-h-svh items-center justify-center p-4">
+    <main className="flex min-h-svh flex-col items-center justify-center gap-6 bg-muted p-4">
+      <div className="flex items-center gap-2 font-semibold">
+        <span className="inline-flex size-8 items-center justify-center rounded-lg bg-sidebar text-white">
+          <KeyRoundIcon aria-hidden="true" className="size-4" />
+        </span>
+        LAG 관리
+      </div>
       <Card className="w-full max-w-sm">
         <CardHeader>
-          <CardTitle className="flex items-center gap-2">
-            <LockKeyholeIcon aria-hidden="true" />
-            <h1>LAG 관리 로그인</h1>
+          <CardTitle>
+            <h1 className="text-lg font-semibold">운영자 로그인</h1>
           </CardTitle>
-          <CardDescription>운영자 계정으로 로그인하세요.</CardDescription>
+          <CardDescription>
+            관리 앱 운영자 계정으로 로그인하세요.
+          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={submit} className="flex flex-col gap-4">
             {notice && (
-              <Alert data-testid="signed-out-notice">
+              <Alert data-testid="signed-out-notice" role="status">
                 <AlertDescription>{notice}</AlertDescription>
               </Alert>
             )}
@@ -86,7 +93,7 @@ export function LoginView({ reason }: { reason: SignedOutReason }) {
                 />
               </Field>
             </FieldGroup>
-            <Button type="submit" disabled={pending}>
+            <Button type="submit" size="lg" disabled={pending}>
               {pending && <Spinner data-icon="inline-start" />}
               로그인
             </Button>
