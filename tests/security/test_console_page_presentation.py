@@ -1,0 +1,371 @@
+"""What the restyled console page holds about its language, palette, layout and loads.
+
+The page is one inline document, so these read the delivered HTML and its stylesheet rather
+than a rendered result -- there is no browser in this suite. The rendered values (contrast,
+target size, reflow) are measured separately and recorded in the README; what a static test
+can hold is the markup and CSS that produced them, so a later edit cannot quietly undo it.
+"""
+
+from __future__ import annotations
+
+import re
+
+from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
+
+# One set of helpers for the whole suite, as test_console_session_recovery does: a second
+# comment stripper or brace matcher here would drift from the one the other pins rely on.
+from tests.security.test_console_page_invariants import (
+    STATIC_MARKUP,
+    _branch_body,
+    _open_tag,
+    page_code,
+)
+
+
+BRAND = "LAG 개발자 콘솔"
+EMPTY_STATE = "아직 key가 없습니다. 새 API key 발급에서 첫 key를 만드세요."
+BUSY = "console이 바쁩니다. 잠시 후 다시 시도하세요."
+TOP_BAR_COLOUR = "#16202E"
+DESTRUCTIVE_RED = "#C4320A"
+# The policy before the font route, plus exactly the one directive the font needs.
+EXPECTED_CSP = {
+    "default-src": "'none'",
+    "script-src": "'unsafe-inline'",
+    "style-src": "'unsafe-inline'",
+    "font-src": "'self'",
+    "connect-src": "'self'",
+    "base-uri": "'none'",
+    "form-action": "'none'",
+}
+# Surfaces that are the same dark in both themes; their selectors name one of these.
+FIXED_SURFACES = (".topbar", ".brand", ".session-bar")
+# Anything that would let the visual order part from the DOM order (2.4.3, 1.3.2).
+REORDERING_PROPERTIES = {
+    "order",
+    "grid-area",
+    "grid-row",
+    "grid-row-start",
+    "grid-row-end",
+    "grid-column",
+    "grid-column-start",
+    "grid-column-end",
+    "grid-template-areas",
+}
+
+STYLE = CONSOLE_PAGE_HTML.split("<style>", 1)[1].split("</style>", 1)[0]
+CSS = re.sub(r"/\*.*?\*/", "", STYLE, flags=re.S)
+
+
+def _css_rules() -> list[tuple[tuple[str, ...], str, list[tuple[str, str]]]]:
+    """Every rule that carries declarations: (enclosing at-rules, selector, declarations).
+
+    At-rule blocks such as @media are flattened into the rules they hold, with the at-rule
+    kept beside each one, so a check can ask both what a rule says and where it applies.
+    """
+    rules: list[tuple[tuple[str, ...], str, list[tuple[str, str]]]] = []
+    preludes: list[str] = []
+    text = ""
+    for char in CSS:
+        if char == "{":
+            preludes.append(" ".join(text.split()))
+            text = ""
+        elif char == "}":
+            selector = preludes.pop()
+            if text.strip():
+                declarations = []
+                for declaration in text.split(";"):
+                    if not declaration.strip():
+                        continue
+                    name, value = declaration.split(":", 1)
+                    declarations.append((name.strip().lower(), " ".join(value.split())))
+                rules.append((tuple(preludes), selector, declarations))
+            text = ""
+        else:
+            text += char
+    return rules
+
+
+def _rules_for(selector: str) -> list[list[tuple[str, str]]]:
+    found = [declarations for _, sel, declarations in _css_rules() if sel == selector]
+    assert found, f"no CSS rule for {selector}"
+    return found
+
+
+def _function_body(declaration: str) -> str:
+    parts = page_code().split(declaration, 1)
+    assert len(parts) == 2, f"{declaration} is gone from the page"
+    return parts[1].split("\n  }", 1)[0]
+
+
+def test_the_page_says_it_is_korean() -> None:
+    """SC 3.1.1 Language of Page (A): assistive technology picks its voice from this."""
+    assert '<html lang="ko">' in CONSOLE_PAGE_HTML
+    assert f"<title>{BRAND}</title>" in STATIC_MARKUP
+
+
+def test_the_top_bar_holds_the_brand_and_the_session_controls() -> None:
+    match = re.search(r'<header class="topbar">(.*?)</header>', STATIC_MARKUP, re.S)
+    assert match, "the page has no top bar"
+    bar = match.group(1)
+    assert BRAND in bar
+    for element_id in ("session-bar", "who", "logout-button"):
+        assert f'id="{element_id}"' in bar, f"#{element_id} is not in the top bar"
+
+
+def test_the_session_bar_is_hidden_by_class_until_someone_signs_in() -> None:
+    """Hidden by the .hidden class, not the hidden attribute.
+
+    The bar is laid out with display:flex, and an author display rule beats the user-agent
+    rule behind the hidden attribute -- a signed-out page would show a sign-out button. The
+    class rule carries !important because .session-bar sets display at the same specificity,
+    so without it the order of the two rules would decide.
+    """
+    tag = _open_tag("session-bar")
+    assert re.search(r'\bclass="[^"]*\bhidden\b[^"]*"', tag), "#session-bar is not hidden in the markup"
+    assert not re.search(r"\shidden(?:[\s=>])", tag), "#session-bar relies on the hidden attribute"
+    assert ("display", "none !important") in _rules_for(".hidden")[0]
+
+
+def test_the_session_bar_follows_the_sign_in() -> None:
+    """Shown once a sign-in starts its generation, hidden again by the teardown itself."""
+    shown = _function_body("function showApp(session) {")
+    reveal = '$("session-bar").classList.remove("hidden")'
+    assert "signedInGeneration += 1;" in shown
+    assert reveal in shown, "signing in never shows the session bar"
+    assert shown.index("signedInGeneration += 1;") < shown.index(reveal)
+
+    teardown = _function_body("function returnToSignIn(message) {")
+    guard = 'if (!$("login-panel").classList.contains("hidden"))'
+    assert guard in teardown
+    # The second-arrival arm returns early, so a hide written only there would never run on
+    # the first teardown -- the one that actually signs the person out.
+    body = teardown.replace(_branch_body(teardown, guard), "", 1)
+    assert '$("session-bar").classList.add("hidden")' in body, (
+        "the teardown leaves a sign-out button standing over the sign-in form"
+    )
+
+
+def test_every_themed_colour_has_a_light_fallback() -> None:
+    """light-dark() under color-scheme, each preceded by its plain light value.
+
+    A browser without light-dark() drops that declaration while parsing and keeps the one
+    before it. The fallback has to be a declaration of the same property, and it has to be
+    the light value, or the page degrades to a theme nobody designed.
+    """
+    assert ("color-scheme", "light dark") in _rules_for(":root")[0]
+    themed = 0
+    for _, selector, declarations in _css_rules():
+        for index, (name, value) in enumerate(declarations):
+            if "light-dark(" not in value:
+                continue
+            themed += 1
+            assert index > 0, f"{selector} {name}: light-dark() with nothing before it"
+            previous_name, previous_value = declarations[index - 1]
+            assert previous_name == name and "light-dark(" not in previous_value, (
+                f"{selector} {name}: light-dark() is not preceded by a plain {name}"
+            )
+            light = re.match(r"light-dark\(\s*([^,]+?)\s*,", value)
+            assert light, f"{selector} {name}: unreadable light-dark() value {value}"
+            assert previous_value.split()[-1].lower() == light.group(1).lower(), (
+                f"{selector} {name}: the fallback {previous_value} is not the light value"
+            )
+    assert themed, "the page has no themed colour at all"
+
+
+def test_the_top_bar_is_one_fixed_dark_surface_that_does_not_follow_the_scroll() -> None:
+    """The same #16202E in both themes, so its colours are plain and never light-dark().
+
+    Not sticky or fixed, anywhere: a bar that stays on screen is what can cover a focused
+    control (2.4.11), and leaving it in the flow keeps that criterion met by construction.
+    """
+    assert ("background", TOP_BAR_COLOUR) in [
+        (name, value.upper()) for name, value in _rules_for(".topbar")[0]
+    ]
+    fixed = [
+        (selector, declarations)
+        for _, selector, declarations in _css_rules()
+        if any(surface in selector for surface in FIXED_SURFACES)
+    ]
+    assert fixed
+    for selector, declarations in fixed:
+        assert not any("light-dark(" in value for _, value in declarations), (
+            f"{selector} is part of the fixed dark top bar but follows the theme"
+        )
+    for _, selector, declarations in _css_rules():
+        for name, value in declarations:
+            assert not (name == "position" and value in ("sticky", "fixed")), (
+                f"{selector} is {value}; it can cover the focused control"
+            )
+
+
+def test_the_destructive_red_marks_only_destructive_buttons() -> None:
+    """Red keeps its meaning only if nothing that cannot destroy anything wears it."""
+    red_rules = [
+        (selector, declarations)
+        for _, selector, declarations in _css_rules()
+        if DESTRUCTIVE_RED.lower() in " ".join(value.lower() for _, value in declarations)
+    ]
+    assert red_rules, "the destructive colour is gone"
+    dark_reds = set()
+    for selector, declarations in red_rules:
+        for part in selector.split(","):
+            assert ".danger" in part, f"{part.strip()} wears the destructive red"
+        for _, value in declarations:
+            pair = re.match(r"light-dark\(\s*([^,]+?)\s*,\s*([^)]+?)\s*\)", value)
+            if pair and pair.group(1).lower() == DESTRUCTIVE_RED.lower():
+                dark_reds.add(pair.group(2).lower())
+    assert dark_reds, "the destructive red has no dark-theme counterpart"
+    for _, selector, declarations in _css_rules():
+        if ".danger" in selector:
+            continue
+        for _, value in declarations:
+            for colour in dark_reds:
+                assert colour not in value.lower(), f"{selector} wears the dark destructive red"
+    # The rule has to reach the one destructive control the page renders.
+    load_keys = _function_body("function loadKeys() {")
+    assert 'button.className = "danger";' in load_keys
+
+
+def test_korean_text_wraps_by_word_and_identifiers_anywhere() -> None:
+    body = _rules_for("body")[0]
+    font = dict(body).get("font", "")
+    assert font.endswith('"Pretendard Std Variable", system-ui, sans-serif'), font
+    assert ("word-break", "keep-all") in body
+    assert ("overflow-wrap", "anywhere") in _rules_for("code")[0]
+
+
+def test_two_columns_from_900px_in_reading_order() -> None:
+    """SC 1.4.10 / 2.4.3 / 1.3.2: the columns can shrink, and only the DOM sets the order.
+
+    A grid track sized 1fr has min-content as its floor and would grow to the key table's
+    intrinsic width -- the same page scroll the fieldset rule exists to prevent -- so the
+    tracks are minmax(0, 1fr) and every grid item may shrink below its content.
+    """
+    grids = [
+        (context, selector, dict(declarations)["grid-template-columns"])
+        for context, selector, declarations in _css_rules()
+        if "grid-template-columns" in dict(declarations)
+    ]
+    assert grids, "the signed-in view has no column grid"
+    for context, selector, tracks in grids:
+        assert "@media (min-width: 900px)" in context, f"{selector} is a grid below 900px"
+        assert re.fullmatch(r"minmax\(0, 1fr\)(?: minmax\(0, 1fr\))+", tracks), tracks
+        assert ("min-width", "0") in _rules_for(f"{selector} > *")[0], (
+            f"the items of {selector} keep min-width:auto and grow to the table's width"
+        )
+        assert f'class="{selector.lstrip(".")}"' in STATIC_MARKUP
+        assert STATIC_MARKUP.index(f'class="{selector.lstrip(".")}"') < STATIC_MARKUP.index(
+            'class="table-scroll"'
+        ), "the key table is not inside the column grid"
+
+    for _, selector, declarations in _css_rules():
+        for name, value in declarations:
+            assert name not in REORDERING_PROPERTIES, f"{selector} reorders with {name}"
+            assert "-reverse" not in value, f"{selector} reverses the flow"
+
+    left, password, right, secret = (
+        "<legend>내 API key</legend>",
+        "<summary>비밀번호 변경</summary>",
+        "<legend>새 API key 발급</legend>",
+        'id="secret-box"',
+    )
+    for marker in (left, 'id="key-rows"', password, right, 'id="project"', secret):
+        assert marker in STATIC_MARKUP, f"{marker} is gone from the markup"
+    key_fieldset = STATIC_MARKUP.split(left, 1)[1].split("</fieldset>", 1)[0]
+    assert 'class="table-scroll"' in key_fieldset, "the key table left its fieldset"
+    order = [STATIC_MARKUP.index(marker) for marker in (left, password, right, secret)]
+    assert order == sorted(order), "the markup no longer reads left column, then right"
+
+
+def test_the_csp_widens_only_by_a_same_origin_font_source() -> None:
+    match = re.search(
+        r'<meta http-equiv="Content-Security-Policy"\s+content="([^"]*)"', STATIC_MARKUP
+    )
+    assert match, "the page has no CSP meta"
+    policy = match.group(1)
+    directives = dict(
+        directive.strip().split(" ", 1) for directive in policy.split(";") if directive.strip()
+    )
+    assert directives == EXPECTED_CSP
+    assert "data:" not in policy
+
+
+def test_the_only_thing_the_stylesheet_loads_is_the_bundled_font() -> None:
+    """EXTERNAL_URL_PATTERN reads src/href/action attributes; a CSS url() is none of them."""
+    assert len(re.findall(r"url\(", CONSOLE_PAGE_HTML, re.IGNORECASE)) == 1
+    font_face = dict(_rules_for("@font-face")[0])
+    assert font_face["font-family"] == '"Pretendard Std Variable"'
+    assert font_face["src"] == f'url("{CONSOLE_FONT_PATH}") format("woff2")'
+    assert font_face["font-weight"] == "45 920"
+    assert font_face["font-display"] == "swap"
+
+
+def test_the_empty_key_list_says_how_to_get_a_first_key() -> None:
+    match = re.search(r'<p\b[^>]*\bid="keys-empty"[^>]*>([^<]*)</p>', STATIC_MARKUP)
+    assert match, "#keys-empty is gone from the markup"
+    assert match.group(1) == EMPTY_STATE
+    # Written again when a list comes back empty: a live region announces a text change,
+    # not a visibility change.
+    load_keys = _function_body("function loadKeys() {")
+    assert f'text($("keys-empty"), empty ? "{EMPTY_STATE}" : "")' in load_keys
+
+
+def test_the_busy_answer_does_not_borrow_the_sign_out_sentence() -> None:
+    """The 503 arm sits inside the slice the password-change success test reads.
+
+    That test looks for its words anywhere between the 204 and the 422 checks, so it would
+    pass on a busy message that told the person they were signed out -- a claim that is false
+    on a 503, where nothing changed. This reads the 503 arm alone.
+    """
+    parts = page_code().split('api("/console/password"', 1)
+    assert len(parts) == 2, "the page no longer calls the password endpoint"
+    header = "if (response.status === 503)"
+    assert header in parts[1], "the password form no longer has a 503 arm"
+    busy = _branch_body(parts[1], header)
+    assert BUSY in busy
+    assert "로그아웃되었습니다" not in busy
+    assert "다시 로그인하세요" not in busy
+
+
+def test_every_font_size_follows_the_readers_text_size() -> None:
+    """1.4.4 by text size alone: a px size ignores the reader's default and stays put.
+
+    Measured on the real gateway with the root at 200%: while body was 15px, buttons, inputs
+    and body text kept 15px and only the rem-sized cells grew. rem keeps 15px by default.
+    """
+    sizes = []
+    for _, selector, declarations in _css_rules():
+        for name, value in declarations:
+            if name == "font-size":
+                sizes.append((selector, value))
+            elif name == "font" and value != "inherit":
+                sizes.append((selector, value.split()[0].split("/")[0]))
+    assert sizes, "the stylesheet sets no font size at all"
+    for selector, size in sizes:
+        assert re.fullmatch(r"[\d.]+(rem|em|%)", size), f"{selector}: font size {size} is not relative"
+    body_font = dict(_rules_for("body")[0])["font"]
+    assert body_font.startswith(".9375rem/"), body_font
+
+
+def test_the_key_table_scroll_also_contains_its_visually_hidden_text() -> None:
+    """1.4.10 at 320px: the hidden ", " between an expiry date and its days left is absolute.
+
+    An absolutely positioned box is clipped by an overflow container only when that container
+    is its containing block. Without position on .table-scroll, the box is placed against the
+    page, so the hidden text of the expiry column widened the page to 513px (measured).
+    """
+    assert ("position", "absolute") in _rules_for(".visually-hidden")[0]
+    table_scroll = _rules_for(".table-scroll")[0]
+    assert ("overflow-x", "auto") in table_scroll
+    assert ("position", "relative") in table_scroll
+    expiry = _function_body("function expiryCell(key) {")
+    assert 'gap.className = "visually-hidden"' in expiry, "the expiry cell no longer has hidden text"
+
+
+def test_placeholder_text_has_its_own_colour_in_both_themes() -> None:
+    """The browser default is one grey for both themes: 4.01:1 on the dark background."""
+    placeholder = _rules_for("input::placeholder")[0]
+    note = [(name, value) for name, value in _rules_for(".note")[0] if name == "color"]
+    assert [(name, value) for name, value in placeholder if name == "color"] == note
+    assert ("opacity", "1") in placeholder
+    assert len(re.findall(r"<input\b[^>]*\bplaceholder=", STATIC_MARKUP)) == 2

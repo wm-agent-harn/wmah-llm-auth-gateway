@@ -234,6 +234,8 @@ class ConsoleKeyResponse(BaseModel):
     status: SecretStatus
     created_at: str
     expires_at: str
+    # vault.remaining_days, as of this response; None unless the key is active.
+    remaining_days: int | None
 
 
 class ConsoleKeyIssuedResponse(ConsoleKeyResponse):

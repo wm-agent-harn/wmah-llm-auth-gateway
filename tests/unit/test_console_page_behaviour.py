@@ -1,0 +1,719 @@
+"""What the console page holds about its revoke dialog, secret panel, password switches and
+key badges.
+
+Like the other console-page tests these read the delivered page, because there is no browser
+in this suite: what they can hold is the markup and the script shapes that produced the
+behaviour measured in a browser, so a later edit cannot quietly undo it. Every order check
+first asserts that each thing it orders is there at all -- an `.index()` on something missing
+is an error, not a finding, and a check that compares two absent things proves nothing.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+from pathlib import Path
+
+from llm_auth_gateway.page import CONSOLE_EXPIRING_SOON_DAYS, CONSOLE_PAGE_HTML
+
+# One set of helpers for the whole suite, as test_console_session_recovery does: a second
+# comment stripper, brace matcher or CSS reader here would drift from the ones the other
+# console pins rely on.
+from tests.security.test_console_page_invariants import (
+    STATIC_MARKUP,
+    _branch_body,
+    _open_tag,
+    _revoke_body,
+    page_code,
+)
+from tests.security.test_console_page_presentation import (
+    TOP_BAR_COLOUR,
+    _css_rules,
+    _function_body,
+    _rules_for,
+)
+from tests.unit.test_console_session_recovery import KEY_LIST, _handler, _teardown_body
+
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+# Read, never written: the admin app's copy of the threshold this page has to agree with.
+ADMIN_CONSTANTS = REPO_ROOT / "admin-ui" / "src" / "lib" / "constants.ts"
+ADMIN_THRESHOLD = re.compile(r"export const EXPIRING_SOON_DAYS = (\d+)")
+
+CODE = page_code()
+FIRST_REQUEST = CODE.index('api("')
+# Everything above the first api( call: where the page's shared helpers and state live.
+HEAD = CODE[:FIRST_REQUEST]
+
+DIALOG_TITLE = "key를 폐기할까요?"
+SECRET_HEADING = "지금 한 번만 보입니다. 이 패널을 닫으면 다시 볼 수 없습니다."
+COPIED_LABEL = "복사됨"
+COPIED = "secret을 클립보드에 복사했습니다."
+COPY_FAILED = "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요."
+SHOW_PASSWORD = "비밀번호 표시"
+PASSWORD_INPUTS = ("password", "current-password", "new-password", "new-password-confirm")
+STATUS_LABELS = {
+    "active": "활성",
+    "expiring": "만료 임박",
+    "superseded": "교체됨",
+    "revoked": "폐기됨",
+    "expired": "만료됨",
+}
+NEW_HELPERS = (
+    "dismissRevokeDialog",
+    "yieldRevokeDialog",
+    "openRevokeDialog",
+    "hideSecretPanel",
+    "statusBadge",
+    "expiryDate",
+    "expiryCell",
+)
+NEW_LISTENERS = (
+    ("revoke-confirm", "click"),
+    ("revoke-cancel", "click"),
+    ("revoke-dialog", "close"),
+    ("copy-button", "click"),
+    ("secret-close", "click"),
+    ("login-show-password", "change"),
+    ("change-show-passwords", "change"),
+)
+
+GUARD = "if (generation !== signedInGeneration) { return; }"
+REVOKE_PREFIX = (
+    "{ var confirmed = confirmedRevokeKid; confirmedRevokeKid = null; "
+    "if (kid !== confirmed) { return; }"
+)
+CONFIRM_HANDLER = (
+    "var kid = pendingRevoke; dismissRevokeDialog(); if (kid === null) { return; } "
+    "confirmedRevokeKid = kid; revoke(kid);"
+)
+DISMISS_BODY = (
+    "pendingRevoke = null; confirmedRevokeKid = null; "
+    'if ($("revoke-dialog").open) { $("revoke-dialog").close(); return true; } return false;'
+)
+YIELD_BODY = "if (dismissRevokeDialog()) { target.focus(); }"
+YIELD_STATEMENT = re.compile(r'yieldRevokeDialog\(\$\("([\w-]+)"\)\);')
+# What a callback writes that a modal dialog would leave unreachable, and the control focus
+# moves to when it yields -- the one that started the request and survives its outcome.
+WRITERS = {
+    'text($("issue-error")': "issue-button",
+    'text($("secret-value"), body.secret)': "issue-button",
+    'text($("password-error")': "password-button",
+    'text($("copy-status")': "copy-button",
+}
+# Every live region on the page, and the two writers that only ever write into one.
+LIVE_REGION_IDS = (
+    "login-error", "issue-error", "password-error", "page-status", "keys-empty", "copy-status",
+)
+TOP_LEVEL_LISTENER = re.compile(
+    r'\n  \$\("(?P<target>[\w-]+)"\)\.addEventListener\("(?P<event>\w+)", '
+    r"function \(\) \{(?P<body>.*?)\n  \}\);",
+    re.S,
+)
+FUNCTION_LITERAL = re.compile(r"\bfunction\b\s*[\w$]*\s*\([^)]*\)\s*\{")
+
+
+def _normalised(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _listeners() -> dict[tuple[str, str], str]:
+    """Every top-level `$("id").addEventListener("event", function () { ... });`, by target."""
+    found: dict[tuple[str, str], str] = {}
+    for match in TOP_LEVEL_LISTENER.finditer(CODE):
+        key = (match["target"], match["event"])
+        assert key not in found, f"two top-level {key[1]} listeners on #{key[0]}"
+        found[key] = match["body"]
+    return found
+
+
+def _listener(target: str, event: str) -> str:
+    listeners = _listeners()
+    assert (target, event) in listeners, f"no top-level {event} listener on #{target}"
+    return listeners[(target, event)]
+
+
+def _end_of_string(code: str, index: int) -> int:
+    quote = code[index]
+    index += 1
+    while code[index] != quote:
+        index += 2 if code[index] == "\\" else 1
+    return index + 1
+
+
+def _closing_brace(code: str, opening: int) -> int:
+    """The index of the brace closing the one at `opening`, string literals skipped."""
+    depth, index = 0, opening
+    while True:
+        char = code[index]
+        if char in "\"'":
+            index = _end_of_string(code, index)
+            continue
+        if char == "{":
+            depth += 1
+        elif char == "}":
+            depth -= 1
+            if depth == 0:
+                return index
+        index += 1
+
+
+def _function_literals() -> list[tuple[int, int, int]]:
+    """(start, body start, body end) of every function in the page script, in order."""
+    found = []
+    for match in FUNCTION_LITERAL.finditer(CODE):
+        opening = match.end() - 1
+        found.append((match.start(), opening + 1, _closing_brace(CODE, opening)))
+    return found
+
+
+def _own_body(start: int, end: int, functions: list[tuple[int, int, int]]) -> str:
+    """A function's body with every function literal nested in it cut out."""
+    parts, cursor = [], start
+    for nested_start, _, nested_end in functions:
+        if nested_start >= cursor and nested_end < end and nested_start > start:
+            parts.append(CODE[cursor:nested_start])
+            cursor = nested_end + 1
+    parts.append(CODE[cursor:end])
+    return "".join(parts)
+
+
+def _without_guard_arm(teardown: str) -> str:
+    """The teardown with its second-arrival arm cut out: that arm returns early, so anything
+    found only inside it never runs on the teardown that actually signs the person out."""
+    header = 'if (!$("login-panel").classList.contains("hidden"))'
+    assert header in teardown, "the teardown lost its second-arrival guard"
+    return teardown.replace(_branch_body(teardown, header), "", 1)
+
+
+def _secret_panel_markup() -> str:
+    match = re.search(r'<div class="secret-panel">(.*?)\n        </div>\n', STATIC_MARKUP, re.S)
+    assert match, "the secret panel wrapper is gone from the markup"
+    return match.group(1)
+
+
+# --- AC-37: the dialog and where it sits ---------------------------------------------------
+
+
+def test_the_revoke_dialog_sits_outside_the_view_it_can_outlive() -> None:
+    """A direct child of <body>, after <main>: hiding #app must never hide an open dialog.
+
+    returnToSignIn hides #app before it does anything a person can see, so a dialog inside
+    it would vanish while still modal -- the page inert and nothing on screen to close.
+    """
+    opening = '<dialog id="revoke-dialog"'
+    for marker in ("</main>", opening, "</dialog>", "<script>"):
+        assert marker in CONSOLE_PAGE_HTML, f"{marker} is gone from the page"
+    main_end = CONSOLE_PAGE_HTML.index("</main>")
+    dialog_start = CONSOLE_PAGE_HTML.index(opening)
+    dialog_end = CONSOLE_PAGE_HTML.index("</dialog>")
+    script = CONSOLE_PAGE_HTML.index("<script>")
+    assert main_end < dialog_start < dialog_end < script, (
+        "the dialog is not between </main> and <script>, so it is not a child of <body>"
+    )
+    between = CONSOLE_PAGE_HTML[main_end + len("</main>"):dialog_start]
+    assert re.sub(r"<!--.*?-->", "", between, flags=re.S).strip() == "", (
+        "something other than whitespace or a comment opens between </main> and the dialog"
+    )
+    assert CONSOLE_PAGE_HTML.count("<dialog") == 1
+
+
+def test_the_dialog_names_the_key_and_what_revoking_it_does() -> None:
+    tag = _open_tag("revoke-dialog")
+    labelled = re.search(r'aria-labelledby="([\w-]+)"', tag)
+    described = re.search(r'aria-describedby="([\w-]+)"', tag)
+    assert labelled and described, "the dialog has no accessible name or description"
+    title = re.search(rf'<h2 id="{labelled.group(1)}">([^<]*)</h2>', STATIC_MARKUP)
+    assert title and title.group(1) == DIALOG_TITLE
+    description = re.search(rf'<p id="{described.group(1)}">(.*?)</p>', STATIC_MARKUP, re.S)
+    assert description, "the description the dialog points at is gone"
+    assert '<code id="revoke-kid"></code>' in description.group(1), (
+        "the kid is not part of what the dialog is described by"
+    )
+    assert "되돌릴 수 없" in description.group(1)
+    assert "즉시 인증에 실패" in description.group(1)
+
+
+def test_the_dialog_offers_keeping_first_and_names_both_outcomes() -> None:
+    dialog = STATIC_MARKUP.split('<dialog id="revoke-dialog"', 1)[1].split("</dialog>", 1)[0]
+    buttons = re.findall(r"<button\b([^>]*)>([^<]*)</button>", dialog)
+    assert [label for _, label in buttons] == ["유지", "key 폐기"], buttons
+    (keep, _), (confirm, _) = buttons
+    assert 'id="revoke-cancel"' in keep and "autofocus" in keep, (
+        "유지 is not the button focus lands on when the dialog opens"
+    )
+    assert 'id="revoke-confirm"' in confirm
+    assert re.search(r'class="[^"]*\bdanger\b', confirm), "key 폐기 is not marked destructive"
+    for attributes, label in buttons:
+        assert 'type="button"' in attributes, f"{label} is not type=button"
+    assert "<form" not in STATIC_MARKUP, "the page has a form; the CSP says form-action 'none'"
+    assert "window.confirm" not in CODE
+
+
+# --- AC-38: guard G1, the sole setter and nothing pressing buttons --------------------------
+
+
+def test_the_dialog_state_lives_beside_the_sign_in_generation() -> None:
+    anchor = "var signedInGeneration = 0;"
+    assert anchor in HEAD
+    state = HEAD.split(anchor, 1)[1].split("function ", 1)[0]
+    assert "var pendingRevoke = null;" in state
+    assert "var confirmedRevokeKid = null;" in state
+
+
+def test_only_the_confirm_button_can_confirm_a_revoke() -> None:
+    """One assignment in the page gives confirmedRevokeKid a value, and it is that button's.
+
+    Opening the dialog asks; it must never also confirm, or the guard in revoke() would pass
+    for a kid nobody pressed key 폐기 for.
+    """
+    assignments = re.findall(r"\bconfirmedRevokeKid\s*=(?!=)\s*([^;]+);", CODE)
+    assert assignments, "confirmedRevokeKid is never assigned"
+    setters = [value for value in assignments if value.strip() != "null"]
+    assert setters == ["kid"], f"confirmedRevokeKid is given a value {len(setters)} times"
+    confirm = _normalised(_listener("revoke-confirm", "click"))
+    assert confirm == CONFIRM_HANDLER, confirm
+
+
+def test_revoke_takes_and_spends_the_confirmation_before_anything_else() -> None:
+    """The exact three statements, first: `var confirmed = kid;` would empty the guard."""
+    body = _normalised(_revoke_body())
+    assert body.startswith(REVOKE_PREFIX), body[:160]
+
+
+def test_no_script_presses_a_button_for_the_person() -> None:
+    # A programmatic click on key 폐기 is a confirmation nobody gave.
+    assert ".click(" not in CODE
+    assert "dispatchEvent(" not in CODE
+
+
+def test_a_row_button_only_opens_the_dialog() -> None:
+    load_keys = _function_body("function loadKeys() {")
+    header = 'button.addEventListener("click", function () {'
+    assert header in load_keys, "the row button no longer has a click handler"
+    handler = load_keys.split(header, 1)[1].split("});", 1)[0]
+    assert "openRevokeDialog(key.kid)" in handler, "the row button does not open the dialog"
+    assert not re.search(r"\brevoke\(", handler), "the row button revokes without asking"
+
+    opening = _function_body("function openRevokeDialog(kid) {")
+    for step in ("pendingRevoke = kid;", 'text($("revoke-kid"), kid);', '$("revoke-dialog").showModal();'):
+        assert step in opening, f"opening the dialog no longer does {step}"
+    assert "api(" not in opening
+    assert not re.search(r"\brevoke\(", opening)
+
+
+# --- AC-39: the two other ways out --------------------------------------------------------
+
+
+def test_the_dialog_closes_two_other_ways_and_neither_acts_or_moves_focus() -> None:
+    """유지 and the close event (which Esc fires too), and only these besides confirm.
+
+    Closing a dialog restores focus synchronously; the close event is a queued task that can
+    land after a teardown has deliberately focused #page-status, so it must not move focus.
+    And all it may do is drop the pending kid: then a late close in any order fails closed.
+    """
+    keep = _listener("revoke-cancel", "click")
+    closed = _listener("revoke-dialog", "close")
+    assert _normalised(keep) == "dismissRevokeDialog();", keep
+    assert _normalised(closed) == "pendingRevoke = null;", closed
+    for body in (keep, closed):
+        for forbidden in ("revoke(", "api(", ".focus("):
+            assert forbidden not in body
+
+    on_dialog = sorted(
+        key for key in _listeners() if key[0].startswith("revoke-") and key != ("revoke-confirm", "click")
+    )
+    assert on_dialog == [("revoke-cancel", "click"), ("revoke-dialog", "close")], on_dialog
+    assert 'addEventListener("cancel"' not in CODE, "a cancel listener runs before close does"
+    assert CODE.count('addEventListener("close"') == 1
+
+
+# --- AC-40: the dialog yields -------------------------------------------------------------
+
+
+def test_the_dialog_helpers_do_exactly_what_the_policy_says() -> None:
+    dismiss = _function_body("function dismissRevokeDialog() {")
+    give_way = _function_body("function yieldRevokeDialog(target) {")
+    assert _normalised(dismiss) == DISMISS_BODY, dismiss
+    assert _normalised(give_way) == YIELD_BODY, give_way
+
+
+def test_the_teardown_closes_the_dialog_before_hiding_the_view() -> None:
+    teardown = _teardown_body()
+    header = 'if (!$("login-panel").classList.contains("hidden"))'
+    assert header in teardown
+    after = teardown.split(_branch_body(teardown, header), 1)[1]
+    assert after.startswith("}"), "the guard arm does not end where it was cut"
+    after = after[1:].lstrip()
+    hide = '$("app").classList.add("hidden")'
+    assert "dismissRevokeDialog();" in after, "a dialog from the old sign-in survives the teardown"
+    assert hide in after
+    assert after.startswith("dismissRevokeDialog();"), (
+        "something runs before the dialog is closed -- with it open the sign-in form is inert"
+    )
+    assert after.index("dismissRevokeDialog();") < after.index(hide)
+
+
+def test_an_announcement_closes_the_dialog_first() -> None:
+    announce = _function_body("function announce(message) {")
+    assert "dismissRevokeDialog();" in announce
+    assert announce.lstrip().startswith("dismissRevokeDialog();"), (
+        "announce writes before the dialog is closed, into a page the dialog makes inert"
+    )
+
+
+def test_a_list_refresh_yields_before_its_rows_go() -> None:
+    """The dialog hands focus back to its row button; removing the rows first drops it to body."""
+    handler = _handler(KEY_LIST)
+    give_way = 'yieldRevokeDialog($("page-status"));'
+    removal = "while (rows.firstChild)"
+    for marker in (GUARD, give_way, removal):
+        assert marker in handler, f"{marker} is gone from the key-list handler"
+    assert handler.index(GUARD) < handler.index(give_way) < handler.index(removal)
+
+
+def test_every_callback_writing_outside_the_dialog_yields_to_it_first() -> None:
+    """The writer-set rule: a mechanical check, so a writer added later has to join it.
+
+    Every function literal after the first request that is not itself a listener, and whose
+    own body writes an error line, the copy result or the secret, opens with the yield --
+    preceded at most by the sign-in guard. That reaches the arms that write after a second
+    await, which no list of call sites written by hand would keep up with.
+    """
+    functions = _function_literals()
+    targets: Counter[str] = Counter()
+    for start, body_start, body_end in functions:
+        if start < FIRST_REQUEST:
+            continue
+        if re.search(r'addEventListener\("\w+",\s*$', CODE[:start]):
+            continue
+        own = _own_body(body_start, body_end, functions)
+        written = [target for marker, target in WRITERS.items() if marker in own]
+        if not written:
+            continue
+        first = own.strip()
+        if first.startswith(GUARD):
+            first = first[len(GUARD):].strip()
+        statement = YIELD_STATEMENT.match(first)
+        assert statement, (
+            "a callback writes outside the dialog before yielding to it:\n" + own.strip()[:200]
+        )
+        assert set(written) == {statement.group(1)}, (
+            f"the callback yields focus to #{statement.group(1)}, not to #{written[0]}"
+        )
+        targets[statement.group(1)] += 1
+    assert targets == Counter({"issue-button": 3, "password-button": 3, "copy-button": 2}), targets
+
+
+def test_the_yield_is_always_a_brace_free_statement() -> None:
+    """Never `if (...) { yieldRevokeDialog(...); }`: the key-issue rejection pin reads each
+    rejection callback only up to its first closing brace."""
+    calls = [line.strip() for line in CODE.splitlines() if "yieldRevokeDialog(" in line]
+    declaration = "function yieldRevokeDialog(target) {"
+    assert declaration in calls
+    calls.remove(declaration)
+    assert calls, "nothing yields to the dialog"
+    for call in calls:
+        assert YIELD_STATEMENT.fullmatch(call), f"not a plain statement: {call}"
+
+
+# --- AC-41: where things live ---------------------------------------------------------------
+
+
+def test_the_new_helpers_are_closed_declarations_above_the_key_list() -> None:
+    """Above loadKeys, so above the first api( call: test_console_error_contract reads the
+    helpers out of that head and attributes their branches to the handlers that call them."""
+    load_keys = HEAD.index("function loadKeys() {")
+    for name in NEW_HELPERS:
+        declaration = re.search(rf"function {name}\([^)]*\) \{{", HEAD)
+        assert declaration, f"{name} is not declared above the first request"
+        assert declaration.start() < load_keys, f"{name} is declared below loadKeys"
+        _closing_brace(HEAD, declaration.end() - 1)
+
+
+def test_the_new_listeners_come_after_every_request_handler() -> None:
+    """Each a top-level `$(` statement after the password handler, so no handler slice the
+    other tests read is cut short or runs into them."""
+    password = CODE.index('api("/console/password"')
+    listeners = _listeners()
+    for key in NEW_LISTENERS:
+        assert key in listeners, f"no top-level {key[1]} listener on #{key[0]}"
+        registered = CODE.index(f'\n  $("{key[0]}").addEventListener("{key[1]}"')
+        assert registered > password, f"#{key[0]} {key[1]} is registered before the password handler"
+
+
+# --- AC-42: the secret panel ----------------------------------------------------------------
+
+
+def test_the_secret_region_holds_the_warning_and_the_secret_only() -> None:
+    """role=status is atomic: any change inside re-reads the whole region, secret included."""
+    match = re.search(r'<div id="secret-box"[^>]*>(.*?)</div>', STATIC_MARKUP, re.S)
+    assert match, "#secret-box is gone from the markup"
+    assert _normalised(match.group(1)) == (
+        f'<strong>{SECRET_HEADING}</strong> <code id="secret-value"></code>'
+    ), match.group(1)
+
+
+def test_one_rule_hides_the_whole_panel() -> None:
+    panel = _secret_panel_markup()
+    after = panel.split("</div>", 1)
+    assert len(after) == 2 and 'id="secret-box"' in after[0]
+    for element_id in ("copy-button", "secret-close", "copy-status"):
+        assert f'id="{element_id}"' in after[1], f"#{element_id} is not after #secret-box"
+    assert 'role="status"' in _open_tag("copy-status")
+    assert re.search(r'<p id="copy-status" role="status"></p>', after[1])
+    # The siblings after #secret-box sit directly in the wrapper, so the one rule reaches them.
+    assert re.fullmatch(r"\s*(<p\b[^>]*>.*?</p>\s*)+", after[1], re.S), after[1]
+    assert ("display", "none") in _rules_for("#secret-box.hidden ~ *")[0]
+
+
+def test_the_panel_is_hidden_in_one_place_in_a_fixed_order() -> None:
+    hide = '$("secret-box").classList.add("hidden")'
+    assert CODE.count(hide) == 1, f"the panel is hidden in {CODE.count(hide)} places"
+    body = _function_body("function hideSecretPanel() {")
+    steps = (hide, 'text($("secret-value"), "")', 'text($("copy-status"), "")', 'text($("copy-button"), "복사")')
+    for step in steps:
+        assert step in body, f"hiding the panel no longer does {step}"
+    assert [body.index(step) for step in steps] == sorted(body.index(step) for step in steps)
+
+
+def test_issuing_closing_and_the_teardown_all_hide_through_it() -> None:
+    issue = _listener("issue-button", "click")
+    assert 'api("/console/keys", {' in issue
+    assert "hideSecretPanel();" in issue.split('api("/console/keys", {', 1)[0]
+    assert _normalised(_listener("secret-close", "click")) == (
+        'hideSecretPanel(); $("issue-button").focus();'
+    )
+    assert "hideSecretPanel();" in _without_guard_arm(_teardown_body())
+
+
+def test_only_two_scripted_writes_touch_the_secret_region() -> None:
+    reveal = '$("secret-box").classList.remove("hidden")'
+    shown = 'text($("secret-value"), body.secret)'
+    cleared = 'text($("secret-value"), "")'
+    assert CODE.count('text($("secret-value")') == 2
+    assert CODE.count(shown) == 1 and CODE.count(cleared) == 1
+    assert reveal in CODE and CODE.index(reveal) < CODE.index(shown)
+    hide_body = _function_body("function hideSecretPanel() {")
+    hide = '$("secret-box").classList.add("hidden")'
+    assert hide in hide_body and cleared in hide_body
+    assert hide_body.index(hide) < hide_body.index(cleared)
+    box = re.search(r'<div id="secret-box"[^>]*>(.*?)</div>', STATIC_MARKUP, re.S)
+    assert box and re.findall(r'\bid="([\w-]+)"', box.group(1)) == ["secret-value"]
+    assert 'text($("secret-box")' not in CODE
+    assert '$("secret-value").textContent =' not in CODE
+
+
+def test_the_secret_panel_is_one_fixed_dark_surface() -> None:
+    """The same dark in both themes, so -- like the top bar -- no colour on it follows the theme."""
+    selectors = (".secret-panel", ".secret", "#secret-value", "#copy-status", "#secret-box")
+    fixed = [
+        (selector, declarations)
+        for _, selector, declarations in _css_rules()
+        if any(part in selector for part in selectors)
+    ]
+    assert fixed
+    for selector, declarations in fixed:
+        assert not any("light-dark(" in value for _, value in declarations), (
+            f"{selector} is part of the fixed dark panel but follows the theme"
+        )
+    panel = dict(_rules_for(".secret-panel")[0])
+    assert panel.get("background", "").upper() == TOP_BAR_COLOUR
+    assert ("outline-color", "#FFFFFF") in _rules_for(".secret-panel :focus-visible")[0]
+
+
+# --- AC-43: copy ------------------------------------------------------------------------------
+
+
+def test_copy_uses_the_clipboard_api_and_says_how_it_went() -> None:
+    copy = _listener("copy-button", "click")
+    write = 'navigator.clipboard.writeText($("secret-value").textContent).then(function () {'
+    missing = "if (!navigator.clipboard)"
+    for marker in (write, missing):
+        assert marker in copy, f"{marker} is gone from the copy handler"
+    absent = _branch_body(copy, missing)
+    assert f'text($("copy-status"), "{COPY_FAILED}");' in absent and "return;" in absent
+
+    outcome = copy.split(write, 1)[1]
+    assert "}, function () {" in outcome, "a refused copy is never handled"
+    copied, refused = outcome.split("}, function () {", 1)
+    assert f'text($("copy-button"), "{COPIED_LABEL}");' in copied
+    assert f'text($("copy-status"), "{COPIED}");' in copied
+    assert f'text($("copy-status"), "{COPY_FAILED}");' in refused, "a refused copy is silent"
+    for banned in ("execCommand", ".catch("):
+        assert banned not in CODE
+
+
+# --- AC-44: show password -----------------------------------------------------------------
+
+
+def test_each_password_form_has_a_show_password_switch() -> None:
+    for switch in ("login-show-password", "change-show-passwords"):
+        assert 'type="checkbox"' in _open_tag(switch)
+        assert re.search(rf'<label for="{switch}">{SHOW_PASSWORD}</label>', STATIC_MARKUP), (
+            f"#{switch} has no label of its own"
+        )
+    login = STATIC_MARKUP.split('<fieldset id="login-panel">', 1)[1].split("</fieldset>", 1)[0]
+    change = STATIC_MARKUP.split("<summary>비밀번호 변경</summary>", 1)[1].split("</details>", 1)[0]
+    assert 'id="login-show-password"' in login
+    assert 'id="change-show-passwords"' in change
+    # 2.5.8 Target Size: the box itself is at least 24 by 24 CSS px at the default root size.
+    box = dict(_rules_for('input[type="checkbox"]')[0])
+    for dimension in ("width", "height"):
+        size = re.fullmatch(r"([\d.]+)rem", box.get(dimension, ""))
+        assert size and float(size.group(1)) * 16 >= 24, f"checkbox {dimension} {box.get(dimension)}"
+
+
+def test_no_password_field_goes_to_a_spellchecker() -> None:
+    """Shown as text, a password is what enhanced spellcheck services send off the machine."""
+    for field in PASSWORD_INPUTS:
+        tag = _open_tag(field)
+        assert 'spellcheck="false"' in tag, f"#{field} can be spellchecked"
+        assert 'type="password"' in tag, f"#{field} is not masked as delivered"
+
+
+def test_a_revealed_password_is_typed_as_entered() -> None:
+    """Shown as text on a phone, a field would capitalise its first letter and autocorrect:
+    both new-password fields change alike, the match check passes, and the password saved
+    is not the one the person typed."""
+    for field in PASSWORD_INPUTS:
+        tag = _open_tag(field)
+        assert 'autocapitalize="none"' in tag, f"#{field} can be autocapitalised when shown"
+        assert 'autocorrect="off"' in tag, f"#{field} can be autocorrected when shown"
+
+
+def test_a_new_sign_in_starts_without_an_earlier_secret() -> None:
+    """An issue answer landing between a teardown and the next sign-in still matches the
+    generation and writes its secret into the hidden panel; the next sign-in clears it before
+    the view is shown."""
+    shown = _function_body("function showApp(session) {")
+    reveal = '$("app").classList.remove("hidden")'
+    for marker in ("signedInGeneration += 1;", "hideSecretPanel();", reveal):
+        assert marker in shown, f"{marker} is gone from showApp"
+    assert shown.index("signedInGeneration += 1;") < shown.index("hideSecretPanel();") < shown.index(reveal)
+
+
+def test_each_switch_governs_the_fields_of_its_own_form() -> None:
+    login = _listener("login-show-password", "change")
+    assert '$("password").type = $("login-show-password").checked ? "text" : "password";' in login
+    change = _listener("change-show-passwords", "change")
+    assert '$("change-show-passwords").checked ? "text" : "password"' in change
+    assert '["current-password", "new-password", "new-password-confirm"].forEach' in change
+    assert "$(id).type = " in change
+
+
+def test_the_teardown_masks_every_field_again() -> None:
+    teardown = _without_guard_arm(_teardown_body())
+    loop = '["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {'
+    assert loop in teardown, "the teardown no longer walks the password fields"
+    each = teardown.split(loop, 1)[1].split("});", 1)[0]
+    assert '$(id).value = "";' in each
+    assert '$(id).type = "password";' in each, "a field shown as text stays shown after sign-out"
+    for switch in ("login-show-password", "change-show-passwords"):
+        assert f'$("{switch}").checked = false;' in teardown, f"#{switch} stays on after sign-out"
+
+
+# --- AC-45 / AC-46: badges and the threshold --------------------------------------------------
+
+
+def test_a_status_badge_is_a_drawn_shape_and_a_word() -> None:
+    badge = _function_body("function statusBadge(key) {")
+    assert (
+        'var expiring = key.status === "active" && key.remaining_days !== null '
+        "&& key.remaining_days <= EXPIRING_SOON_DAYS;"
+    ) in badge
+    labels = re.search(r"var labels = \{([^}]*)\};", badge)
+    assert labels, "the badge words are gone"
+    assert dict(re.findall(r'(\w+): "([^"]*)"', labels.group(1))) == STATUS_LABELS
+    assert 'glyph.setAttribute("aria-hidden", "true");' in badge
+    assert "text(label, labels[kind] || key.status);" in badge
+    assert 'badge.className = "badge badge-" + kind;' in badge
+    load_keys = _function_body("function loadKeys() {")
+    assert "statusBadge(key)" in load_keys and "expiryCell(key)" in load_keys
+
+    for kind in STATUS_LABELS:
+        assert any(f".badge-{kind}" in sel for _, sel, _ in _css_rules()), f"no colour for {kind}"
+        shape = dict(_rules_for(f".badge-{kind} .glyph::before")[0])
+        assert {"border-radius", "clip-path", "border"} & shape.keys(), f"{kind} has no shape"
+    glyph = dict(_rules_for(".glyph::before")[0])
+    assert glyph.get("content") == '""'
+    for banned in ("<img", "<svg", "data:"):
+        assert banned not in CONSOLE_PAGE_HTML, f"the page carries {banned}"
+
+
+def test_expiring_soon_is_the_admin_threshold() -> None:
+    match = ADMIN_THRESHOLD.search(ADMIN_CONSTANTS.read_text(encoding="utf-8"))
+    assert match, f"{ADMIN_CONSTANTS} no longer exports EXPIRING_SOON_DAYS"
+    assert int(match.group(1)) == CONSOLE_EXPIRING_SOON_DAYS
+    binding = f"var EXPIRING_SOON_DAYS = {CONSOLE_EXPIRING_SOON_DAYS};"
+    assert CODE.count(binding) == 1, "the page does not bind the threshold it was given"
+    assert not re.search(r"__[A-Z_]+__", CONSOLE_PAGE_HTML), "a placeholder was left unfilled"
+
+
+# --- AC-47: the expiry cell ---------------------------------------------------------------
+
+
+def test_an_unreadable_expiry_is_shown_as_sent() -> None:
+    """format() throws on an invalid date, and one throw stops the whole list from rendering."""
+    body = _function_body("function expiryDate(iso) {")
+    fallback = "if (isNaN(date.getTime())) { return iso; }"
+    formatter = (
+        'new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "long", day: "numeric" })'
+        ".format(date)"
+    )
+    for marker in ("var date = new Date(iso);", fallback, formatter):
+        assert marker in body, f"{marker} is gone from the expiry formatter"
+    assert body.index(fallback) < body.index(formatter)
+
+
+def test_the_expiry_cell_shows_the_date_the_days_left_and_keeps_the_timestamp() -> None:
+    cell = _function_body("function expiryCell(key) {")
+    for marker in (
+        'cell.setAttribute("title", key.expires_at);',
+        "text(date, expiryDate(key.expires_at));",
+        'if (key.status === "active" && typeof key.remaining_days === "number") {',
+        'text(left, key.remaining_days + "일 남음");',
+    ):
+        assert marker in cell, f"{marker} is gone from the expiry cell"
+    assert ".textContent" not in cell and "innerHTML" not in cell
+
+
+def test_the_date_and_the_days_left_are_not_read_as_one_word() -> None:
+    """Shown as two blocks, the date and "N일 남음" would reach a screen reader and the
+    clipboard as one run ("2027년 1월 4일30일 남음"); a visually hidden comma sits between."""
+    cell = _function_body("function expiryCell(key) {")
+    for marker in ('gap.className = "visually-hidden";', 'text(gap, ", ");', "cell.appendChild(gap);"):
+        assert marker in cell, f"{marker} is gone from the expiry cell"
+    assert "cell.appendChild(left);" in cell
+    assert cell.index("cell.appendChild(gap);") < cell.index("cell.appendChild(left);")
+
+
+# --- AC-48 ------------------------------------------------------------------------------------
+
+
+def test_no_message_is_a_substring_of_another() -> None:
+    """announce() drops a message already standing by substring, so one sentence inside
+    another would silently swallow the shorter -- and two live regions saying overlapping
+    things are hard to tell apart when heard rather than read."""
+    regions = "|".join(re.escape(element_id) for element_id in LIVE_REGION_IDS)
+    # A message call is one line; a write into a region can span three (the conflict ternary).
+    calls = re.findall(
+        rf'(?<!function )\b(?:announce|returnToSignIn)\(([^\n]*?)\);'
+        rf'|text\(\$\("(?:{regions})"\),(.*?)\);',
+        CODE,
+        re.S,
+    )
+    literals = {
+        literal
+        for call in calls
+        for argument in call
+        for literal in re.findall(r'"([^"]*)"', argument)
+        if re.search(r"[A-Za-z가-힣]", literal)
+    }
+    session_ended = re.search(r'var SESSION_ENDED_MESSAGE = "([^"]*)";', CODE)
+    assert session_ended
+    literals.add(session_ended.group(1))
+    assert {COPIED, COPY_FAILED} <= literals, "the copy sentences were not read as messages"
+    for one in literals:
+        for other in literals - {one}:
+            assert one not in other, f"{one!r} is inside {other!r}"

@@ -81,7 +81,7 @@ def test_the_page_renders_the_policy_the_server_actually_enforces() -> None:
     tag = _open_tag(STATIC_MARKUP, "input", "new-password")
     assert f'minlength="{CONSOLE_PASSWORD_MIN_LENGTH}"' in tag
     assert f'maxlength="{CONSOLE_PASSWORD_MAX_LENGTH}"' in tag
-    assert f"at least {CONSOLE_PASSWORD_MIN_LENGTH} characters" in STATIC_MARKUP
+    assert f"최소 {CONSOLE_PASSWORD_MIN_LENGTH}자" in STATIC_MARKUP
     # Every placeholder has to be substituted, or the screen shows the token to the user.
     assert "__PASSWORD_" not in CONSOLE_PAGE_HTML
 
@@ -95,15 +95,15 @@ def test_a_successful_change_sends_the_user_back_to_sign_in() -> None:
     )[0]
 
     assert "returnToSignIn(" in success_branch
-    assert "signed out" in success_branch
-    assert "sign in again" in success_branch.lower()
+    assert "로그아웃되었습니다" in success_branch
+    assert "다시 로그인하세요" in success_branch.lower()
 
 
 def test_the_two_meanings_of_401_are_told_apart() -> None:
     # A wrong current password keeps the user on the form; a dead session must not.
     assert '"invalid_credentials"' in CONSOLE_PAGE_HTML
     assert '"unauthenticated"' in CONSOLE_PAGE_HTML
-    assert "Current password is not correct." in CONSOLE_PAGE_HTML
+    assert "현재 비밀번호가 맞지 않습니다." in CONSOLE_PAGE_HTML
 
 
 def test_the_two_meanings_of_422_are_told_apart() -> None:
@@ -117,10 +117,10 @@ def test_the_two_meanings_of_422_are_told_apart() -> None:
     assert '"invalid_request"' in CONSOLE_PAGE_HTML
 
     length_message = (
-        f"New password must be between {CONSOLE_PASSWORD_MIN_LENGTH} and "
-        f"{CONSOLE_PASSWORD_MAX_LENGTH} characters."
+        f"새 비밀번호는 {CONSOLE_PASSWORD_MIN_LENGTH}자 이상 "
+        f"{CONSOLE_PASSWORD_MAX_LENGTH}자 이하여야 합니다."
     )
-    common_message = "That password is too widely known to use. Pick a less common one."
+    common_message = "너무 널리 알려진 비밀번호라 쓸 수 없습니다. 덜 흔한 비밀번호를 고르세요."
     assert length_message in CONSOLE_PAGE_HTML
     assert common_message in CONSOLE_PAGE_HTML
     assert length_message != common_message
@@ -134,7 +134,7 @@ def test_an_unreadable_error_body_claims_no_reason() -> None:
     reader = parts[1].split("\n  }", 1)[0]
 
     assert "function () { return null; }" in reader
-    assert "Could not change the password." in CONSOLE_PAGE_HTML
+    assert "비밀번호를 바꾸지 못했습니다." in CONSOLE_PAGE_HTML
 
 
 def test_the_page_never_writes_a_password_to_the_console_log() -> None:

@@ -171,7 +171,7 @@ def test_the_secret_region_is_rendered_before_the_secret_is_written_into_it() ->
 
 def test_each_row_button_names_the_key_it_acts_on() -> None:
     """SC 4.1.2 Name, Role, Value (A) -- every row's button reads "Revoke" on its own."""
-    assert 'setAttribute("aria-label", "Revoke key " + key.kid)' in page_code()
+    assert 'setAttribute("aria-label", "key 폐기: " + key.kid)' in page_code()
 
 
 def test_the_key_table_scrolls_inside_itself_not_the_page() -> None:
@@ -228,10 +228,10 @@ def test_revoking_a_key_is_confirmed_before_it_happens() -> None:
     commenting the guard out leaves every substring in place.
     """
     body = _revoke_body()
-    assert "if (!window.confirm(" in body, "revoke must be guarded by a bare negated confirm"
-    assert body.index("if (!window.confirm(") < body.index("/revoke"), \
+    assert "if (kid !== confirmed)" in body, "revoke must be guarded by the confirmed-kid check"
+    assert body.index("if (kid !== confirmed)") < body.index("/revoke"), \
         "the confirm must run before the request is issued"
-    declined = _branch_body(body, "if (!window.confirm(")
+    declined = _branch_body(body, "if (kid !== confirmed)")
     assert "return;" in declined, "declining the confirm must stop the request in that branch"
 
 
@@ -243,10 +243,10 @@ def test_revoke_only_announces_success_the_server_granted() -> None:
     """
     body = _revoke_body()
     assert "if (!response.ok)" in body, "revoke must check response.ok"
-    assert body.index("if (!response.ok)") < body.index('" revoked."'), \
+    assert body.index("if (!response.ok)") < body.index('"key를 폐기했습니다: "'), \
         "the ok check must precede the success announcement"
     refused = _branch_body(body, "if (!response.ok)")
-    assert "Could not revoke key" in refused, "the refused branch must say the revoke failed"
+    assert "key 폐기에 실패했습니다: " in refused, "the refused branch must say the revoke failed"
     assert "return;" in refused, "the refused branch must stop before the success announcement"
 
 

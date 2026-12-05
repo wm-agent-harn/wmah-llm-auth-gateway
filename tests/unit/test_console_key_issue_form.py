@@ -45,7 +45,7 @@ def test_the_conflict_message_names_the_key_that_holds_the_scope() -> None:
     assert read, "the branch no longer reads the kid off the response"
     kid = read.group(1)
 
-    named = re.search(rf'var (\w+) = {kid} \? "Key " \+ {kid}\b', branch)
+    named = re.search(rf'var (\w+) = {kid} \? "key " \+ {kid}\b', branch)
     assert named, f"{kid} is read but never becomes the name in the sentence"
 
     written = branch.split('text($("issue-error"),', 1)[1].split(");", 1)[0]
@@ -54,7 +54,7 @@ def test_the_conflict_message_names_the_key_that_holds_the_scope() -> None:
 
 def test_the_conflict_message_still_says_something_when_the_body_names_no_key() -> None:
     # A body whose detail carries no kid must not produce "Key undefined is already active."
-    assert "One of your keys" in _conflict_branch()
+    assert "내 key 중 하나" in _conflict_branch()
 
 
 def test_the_conflict_reads_the_refused_scope_from_the_response_not_the_input() -> None:
@@ -74,8 +74,8 @@ def test_the_conflict_does_not_blame_a_project_name_that_was_never_named() -> No
     # left the field alone. Telling them to use a different project name names a field they
     # never touched.
     empty_project_arm = _conflict_branch().split(": subject +", 1)[1]
-    assert "different project name" not in empty_project_arm
-    assert "no project" in empty_project_arm
+    assert "다른 project 이름" not in empty_project_arm
+    assert "project 없이" in empty_project_arm
 
 
 def test_the_conflict_refreshes_the_list_its_message_points_at() -> None:
@@ -93,7 +93,7 @@ def test_a_refusal_the_page_cannot_parse_still_says_the_issue_failed() -> None:
     happened.
     """
     bodies = re.findall(r"\}, function \(\) \{(.*?)\}", _issue_handler(), re.S)
-    reporting = [body for body in bodies if "Could not issue a key." in body]
+    reporting = [body for body in bodies if "key를 발급하지 못했습니다." in body]
     assert len(reporting) >= 2, (
         f"only {len(reporting)} rejection handler(s) report the failure; a rejection that "
         "writes nothing makes the Issue button a silent no-op"
