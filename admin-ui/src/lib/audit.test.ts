@@ -1,0 +1,105 @@
+import { describe, expect, it } from "vitest"
+
+import type { AuditEvent } from "@/lib/api-types"
+import { eventFields, eventOutcome, eventSummary } from "@/lib/audit"
+
+function event(overrides: Partial<AuditEvent>): AuditEvent {
+  return {
+    stream_entry_id: "1-0",
+    event_kind: "proxy_usage",
+    phase: null,
+    occurred_at: "2026-12-03T00:00:00+00:00",
+    correlation_id: null,
+    route: null,
+    kid: null,
+    owner: null,
+    team: null,
+    project: null,
+    model: null,
+    result: null,
+    http_status: null,
+    error_category: null,
+    provider_status_code: null,
+    provider_usage: null,
+    action: null,
+    actor: null,
+    status_after: null,
+    label: null,
+    ...overrides,
+  }
+}
+
+describe("eventOutcome", () => {
+  it("joins the outcome fields that are set", () => {
+    expect(eventOutcome(event({ result: "success", http_status: 200 }))).toBe(
+      "success · 200"
+    )
+    expect(eventOutcome(event({ status_after: "revoked" }))).toBe("revoked")
+    expect(eventOutcome(event({ result: "" }))).toBe("—")
+  })
+})
+
+describe("eventSummary", () => {
+  it("an admin action: what was done and by whom", () => {
+    expect(
+      eventSummary(
+        event({
+          event_kind: "admin_lifecycle",
+          action: "issue",
+          actor: { kind: "admin_ui", id: "alice" },
+        })
+      )
+    ).toBe("발급 · admin_ui · alice")
+  })
+
+  it("a proxy call: the route and its result", () => {
+    expect(
+      eventSummary(
+        event({ route: "/v1/chat/completions", result: "provider_error" })
+      )
+    ).toBe("/v1/chat/completions · provider_error")
+  })
+
+  it("with nothing else known, the kind", () => {
+    expect(eventSummary(event({ event_kind: "ledger_gap" }))).toBe("기록 누락")
+  })
+})
+
+describe("eventFields", () => {
+  it("lists every field once, by the backend's name", () => {
+    const names = eventFields(event({})).map((field) => field.name)
+    expect(new Set(names).size).toBe(names.length)
+    const backendFields = Object.keys(event({})).filter(
+      (name) => name !== "actor"
+    )
+    expect(names).toEqual(expect.arrayContaining(backendFields))
+    expect(names).toEqual(expect.arrayContaining(["actor.kind", "actor.id"]))
+  })
+
+  it("offers kid, owner, team and actor id as filters, and shows empty values as missing", () => {
+    const fields = eventFields(
+      event({
+        kid: "k-1",
+        owner: "",
+        http_status: 429,
+        actor: { kind: "admin_ui", id: "alice" },
+        provider_usage: { total_tokens: 12 },
+      })
+    )
+    const byName = Object.fromEntries(
+      fields.map((field) => [field.name, field])
+    )
+    expect(byName.kid).toEqual({ name: "kid", value: "k-1", filter: "kid" })
+    expect(byName.owner.value).toBeNull()
+    expect(byName["actor.id"]).toEqual({
+      name: "actor.id",
+      value: "alice",
+      filter: "actor_id",
+    })
+    expect(byName.http_status.value).toBe("429")
+    expect(byName.provider_usage.value).toBe('{"total_tokens":12}')
+    expect(
+      fields.filter((field) => field.filter).map((field) => field.filter)
+    ).toEqual(["kid", "owner", "team", "actor_id"])
+  })
+})

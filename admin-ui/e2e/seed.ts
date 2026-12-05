@@ -14,8 +14,9 @@ export const SEED = {
   requests24h: { "seed-owner": 4, "seed-other": 1 },
   successes24h: { "seed-owner": 3, "seed-other": 1 },
   tokens24h: { "seed-owner": 300, "seed-other": 50 },
-  // admin_ui events by alice inside the last 24 hours.
+  // admin_ui events by alice inside the last 24 hours, and how many of them are on `kid`.
   aliceAdminEvents24h: 2,
+  aliceAdminEventsOnKid24h: 1,
 } as const
 
 type Row = {

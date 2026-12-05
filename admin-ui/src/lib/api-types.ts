@@ -82,6 +82,46 @@ export type AuditPage = {
 
 export type SummaryBy = "kid" | "owner"
 
+// audit_pg.py BUCKET_SQL: a chart bucket, aligned in the `tz` the request named.
+export type UsageBucket = "hour" | "day"
+export type HistogramBucket = "hour" | "6h" | "day"
+
+export type UsagePoint = {
+  // ISO, with the offset of the zone the buckets are aligned in.
+  start: string
+  requests: number
+  successes: number
+  total_tokens: number
+}
+
+export type UsageTimeseries = {
+  bucket: UsageBucket
+  tz: string
+  points: UsagePoint[]
+}
+
+// A per-key series of a group_by=kid read: a leading kid, or every other kid folded into
+// one (`other`, with how many it folded). Leaders come first, by requests over the period.
+export type UsageSeries =
+  | { key: string; other: false; points: UsagePoint[] }
+  | { key: null; other: true; folded: number; points: UsagePoint[] }
+
+export type UsageKeySeries = {
+  bucket: UsageBucket
+  tz: string
+  group_by: "kid"
+  top: number
+  series: UsageSeries[]
+}
+
+export type HistogramPoint = { start: string; count: number }
+
+export type AuditHistogram = {
+  bucket: HistogramBucket
+  tz: string
+  points: HistogramPoint[]
+}
+
 export type UsageSummary = {
   by: SummaryBy
   rows: {

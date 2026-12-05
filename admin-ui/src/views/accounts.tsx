@@ -21,7 +21,7 @@ import {
 import { toast } from "@/components/ui/toast"
 import type { Account, OffboardResult } from "@/lib/api-types"
 import { formatTimestamp } from "@/lib/format"
-import { queryKeys } from "@/lib/query"
+import { accountsQuery, queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
 export function AccountsView() {
@@ -34,10 +34,31 @@ export function AccountsView() {
   const [offboarded, setOffboarded] = React.useState<OffboardResult | null>(
     null
   )
-  const list = useQuery({
-    queryKey: queryKeys.accounts,
-    queryFn: () => api.accounts(),
-  })
+  const list = useQuery(accountsQuery(api))
+  // The row button that opened a confirmation. A delete or offboard removes its row, so
+  // focus then goes to what the action left on screen instead of to nowhere.
+  const opener = React.useRef<HTMLElement | null>(null)
+  const countRef = React.useRef<HTMLParagraphElement>(null)
+  const resultRef = React.useRef<HTMLDivElement>(null)
+
+  function openFrom(
+    event: React.MouseEvent<HTMLElement>,
+    open: (account: Account) => void,
+    account: Account
+  ) {
+    opener.current = event.currentTarget
+    open(account)
+  }
+
+  // Back to the row button, or — the row gone with the account — to the result or count.
+  function focusAfterOffboard() {
+    const button = opener.current
+    return button?.isConnected ? button : resultRef.current
+  }
+  function focusAfterDelete() {
+    const button = opener.current
+    return button?.isConnected ? button : countRef.current
+  }
 
   async function remove() {
     if (deleting === null) return
@@ -50,6 +71,10 @@ export function AccountsView() {
     if (offboarding === null) return
     const result = await api.offboard(offboarding.username)
     setOffboarded(result)
+    toast.add({
+      title: `${result.username} 오프보딩 완료 · 키 ${result.revoked_kids.length}개 폐기`,
+      type: "success",
+    })
     // Revoked keys show on the key screen, the removed account here.
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.accounts }),
@@ -68,13 +93,19 @@ export function AccountsView() {
           onRefresh={() => list.refetch()}
           fetching={list.isFetching}
         />
-        <Button size="sm" onClick={() => setCreating(true)}>
+        <Button size="lg" onClick={() => setCreating(true)}>
           <UserPlusIcon data-icon="inline-start" />
           계정 생성
         </Button>
       </PageHeader>
       {offboarded && (
-        <Alert data-testid="offboard-result">
+        <Alert
+          ref={resultRef}
+          data-testid="offboard-result"
+          role="status"
+          tabIndex={-1}
+          className="outline-none"
+        >
           <CircleCheckIcon />
           <AlertTitle>{offboarded.username} 오프보딩 완료</AlertTitle>
           <AlertDescription>
@@ -100,68 +131,80 @@ export function AccountsView() {
       {list.isError && <ErrorAlert error={list.error} />}
       {list.isSuccess && (
         <>
-          <p className="text-sm text-muted-foreground">
+          <p
+            ref={countRef}
+            tabIndex={-1}
+            className="text-sm text-muted-foreground outline-none"
+          >
             <span data-testid="account-count">{accounts.length}</span>개
           </p>
           {accounts.length > 0 && (
-            <Table scrollLabel="콘솔 계정 표">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>사용자명</TableHead>
-                  <TableHead>team</TableHead>
-                  <TableHead>생성</TableHead>
-                  <TableHead>비밀번호 변경</TableHead>
-                  <TableHead>작업</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {accounts.map((account) => (
-                  <TableRow
-                    key={account.username}
-                    data-username={account.username}
-                  >
-                    <TableCell className="font-mono">
-                      {account.username}
-                    </TableCell>
-                    <TableCell>{account.team}</TableCell>
-                    <TableCell className="tabular-nums">
-                      {formatTimestamp(account.created_at)}
-                    </TableCell>
-                    <TableCell className="tabular-nums">
-                      {formatTimestamp(account.password_changed_at)}
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex gap-1">
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          aria-label={`${account.username} 비밀번호 리셋`}
-                          onClick={() => setResetting(account)}
-                        >
-                          리셋
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="destructive"
-                          aria-label={`${account.username} 오프보딩`}
-                          onClick={() => setOffboarding(account)}
-                        >
-                          오프보딩
-                        </Button>
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          aria-label={`${account.username} 삭제`}
-                          onClick={() => setDeleting(account)}
-                        >
-                          삭제
-                        </Button>
-                      </div>
-                    </TableCell>
+            <div className="rounded-lg border bg-card">
+              <Table scrollLabel="콘솔 계정 표">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>사용자명</TableHead>
+                    <TableHead>팀</TableHead>
+                    <TableHead>생성</TableHead>
+                    <TableHead>비밀번호 변경</TableHead>
+                    <TableHead>
+                      <span className="sr-only">작업</span>
+                    </TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {accounts.map((account) => (
+                    <TableRow
+                      key={account.username}
+                      data-username={account.username}
+                    >
+                      <TableCell className="font-mono">
+                        {account.username}
+                      </TableCell>
+                      <TableCell>{account.team}</TableCell>
+                      <TableCell className="tabular-nums">
+                        {formatTimestamp(account.created_at)}
+                      </TableCell>
+                      <TableCell className="tabular-nums">
+                        {formatTimestamp(account.password_changed_at)}
+                      </TableCell>
+                      <TableCell>
+                        <div className="flex justify-end gap-1">
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            aria-label={`${account.username} 비밀번호 리셋`}
+                            onClick={() => setResetting(account)}
+                          >
+                            리셋
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="destructive-outline"
+                            aria-label={`${account.username} 오프보딩`}
+                            onClick={(event) =>
+                              openFrom(event, setOffboarding, account)
+                            }
+                          >
+                            오프보딩
+                          </Button>
+                          <Button
+                            size="sm"
+                            variant="ghost"
+                            aria-label={`${account.username} 삭제`}
+                            onClick={(event) =>
+                              openFrom(event, setDeleting, account)
+                            }
+                          >
+                            삭제
+                          </Button>
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
         </>
       )}
@@ -180,7 +223,9 @@ export function AccountsView() {
             삭제합니다. 되돌릴 수 없습니다.
           </>
         }
-        confirmLabel="오프보딩 확인"
+        confirmLabel="오프보딩"
+        confirmText={offboarding?.username}
+        finalFocus={focusAfterOffboard}
         onConfirm={offboard}
         onClose={() => setOffboarding(null)}
       />
@@ -194,7 +239,8 @@ export function AccountsView() {
             떠나는 경우라면 오프보딩을 쓰세요.
           </>
         }
-        confirmLabel="삭제 확인"
+        confirmLabel="계정 삭제"
+        finalFocus={focusAfterDelete}
         onConfirm={remove}
         onClose={() => setDeleting(null)}
       />

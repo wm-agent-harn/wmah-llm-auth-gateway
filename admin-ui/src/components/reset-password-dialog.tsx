@@ -14,6 +14,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
+import { toast } from "@/components/ui/toast"
 import type { Account, AccountWithPassword } from "@/lib/api-types"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
@@ -44,7 +45,13 @@ export function ResetPasswordDialog({
     setPending(true)
     setError(null)
     try {
-      setReset(await api.resetPassword(target.username))
+      const result = await api.resetPassword(target.username)
+      setReset(result)
+      // Announced by username only; the temporary password is on screen, never announced.
+      toast.add({
+        title: `${result.username} 비밀번호 리셋됨`,
+        type: "success",
+      })
       await queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
     } catch (caught) {
       setError(caught)

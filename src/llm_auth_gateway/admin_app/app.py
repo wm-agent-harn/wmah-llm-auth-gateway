@@ -24,6 +24,7 @@ from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
+from zoneinfo import ZoneInfo
 
 import psycopg
 import redis.asyncio as redis
@@ -44,6 +45,13 @@ from llm_auth_gateway.admin_app.audit_pg import (
     AuditCursor,
     AuditReader,
     AuditSearch,
+    TIMESERIES_TOP_DEFAULT,
+    TIMESERIES_TOP_MAX,
+    BucketLimitError,
+    HistogramBucket,
+    PeriodOutOfRangeError,
+    UsageBucket,
+    resolve_time_zone,
 )
 from llm_auth_gateway.admin_app.operators import (
     Operator,
@@ -688,6 +696,25 @@ def _period(since: datetime, until: datetime) -> tuple[datetime, datetime]:
     return since, until
 
 
+def _time_zone(name: str) -> ZoneInfo:
+    try:
+        return resolve_time_zone(name)
+    except ValueError:
+        raise ApiError(400, "invalid_timezone") from None
+
+
+def _no_nul(*values: str | None) -> None:
+    # PostgreSQL text cannot hold U+0000: refused here rather than met as a driver error.
+    if any("\x00" in value for value in values if value is not None):
+        raise ApiError(400, "invalid_filter")
+
+
+# An IANA zone name: the longest in the tz database is 32 characters.
+TimeZoneQuery = Annotated[str, Query(min_length=1, max_length=64)]
+FilterQuery = Annotated[str | None, Query(min_length=1, max_length=200)]
+KindQuery = Annotated[str | None, Query(min_length=1, max_length=64)]
+
+
 def _add_audit_routes(app: FastAPI) -> None:
     @app.get(f"{API_PREFIX}/audit")
     async def audit_search(
@@ -727,6 +754,84 @@ def _add_audit_routes(app: FastAPI) -> None:
                 cursor=position,
             )
         )
+
+    @app.get(f"{API_PREFIX}/audit/histogram")
+    async def audit_histogram(
+        request: Request,
+        since: datetime,
+        until: datetime,
+        bucket: HistogramBucket,
+        tz: TimeZoneQuery,
+        event_kind: KindQuery = None,
+        action: KindQuery = None,
+        kid: FilterQuery = None,
+        owner: FilterQuery = None,
+        team: FilterQuery = None,
+        actor_kind: KindQuery = None,
+        actor_id: FilterQuery = None,
+    ) -> dict[str, Any]:
+        """Events per bucket of the period, under the same filters as /api/audit."""
+        since, until = _period(since, until)
+        zone = _time_zone(tz)
+        filters = {
+            "event_kind": event_kind,
+            "action": action,
+            "kid": kid,
+            "owner": owner,
+            "team": team,
+            "actor_kind": actor_kind,
+            "actor_id": actor_id,
+        }
+        _no_nul(*filters.values())
+        try:
+            return await request.app.state.audit.histogram(
+                bucket=bucket, since=since, until=until, zone=zone, filters=filters
+            )
+        except BucketLimitError:
+            raise ApiError(400, "period_too_long_for_bucket") from None
+        except PeriodOutOfRangeError:
+            raise ApiError(400, "period_out_of_range") from None
+        except psycopg.errors.InvalidParameterValue:
+            # A zone this host's tz database has and PostgreSQL's lacks. Caught here only:
+            # the SQLSTATE (22023) is broad, and anywhere else it is a bug, so a 500.
+            raise ApiError(400, "invalid_timezone") from None
+
+    @app.get(f"{API_PREFIX}/usage/timeseries")
+    async def usage_timeseries(
+        request: Request,
+        since: datetime,
+        until: datetime,
+        bucket: UsageBucket,
+        tz: TimeZoneQuery,
+        kid: FilterQuery = None,
+        owner: FilterQuery = None,
+        group_by: Literal["kid"] | None = None,
+        top: Annotated[int, Query(ge=1, le=TIMESERIES_TOP_MAX)] = TIMESERIES_TOP_DEFAULT,
+    ) -> dict[str, Any]:
+        """Proxy outcomes per bucket of the period: requests, successes, tokens -- or, with
+        group_by=kid, one series per leading key and one for the rest."""
+        since, until = _period(since, until)
+        zone = _time_zone(tz)
+        _no_nul(kid, owner)
+        try:
+            return await request.app.state.audit.timeseries(
+                bucket=bucket,
+                since=since,
+                until=until,
+                zone=zone,
+                kid=kid,
+                owner=owner,
+                group_by=group_by,
+                top=top,
+            )
+        except BucketLimitError:
+            raise ApiError(400, "period_too_long_for_bucket") from None
+        except PeriodOutOfRangeError:
+            raise ApiError(400, "period_out_of_range") from None
+        except psycopg.errors.InvalidParameterValue:
+            # A zone this host's tz database has and PostgreSQL's lacks. Caught here only:
+            # the SQLSTATE (22023) is broad, and anywhere else it is a bug, so a 500.
+            raise ApiError(400, "invalid_timezone") from None
 
     @app.get(f"{API_PREFIX}/usage/summary")
     async def usage_summary(

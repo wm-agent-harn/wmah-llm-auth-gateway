@@ -1,15 +1,25 @@
 import * as React from "react"
-import { useInfiniteQuery } from "@tanstack/react-query"
+import {
+  keepPreviousData,
+  useInfiniteQuery,
+  useQuery,
+} from "@tanstack/react-query"
 import { SearchIcon } from "lucide-react"
 
-import { ChoiceSelect } from "@/components/choice-select"
+import { AuditEventDrawer } from "@/components/audit-event-drawer"
+import { AuditHistogram } from "@/components/audit-histogram"
 import { ErrorAlert } from "@/components/error-alert"
+import { NoChartNotice } from "@/components/no-chart-notice"
+import { FilterChips, type FilterField } from "@/components/filter-chips"
 import { PageHeader, RefreshButton } from "@/components/page-header"
-import { isPeriodComplete, PeriodFields } from "@/components/period-fields"
+import {
+  EMPTY_PERIOD_CHOICE,
+  isPeriodComplete,
+  PeriodPicker,
+  type PeriodChoice,
+} from "@/components/period-fields"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import {
@@ -27,6 +37,8 @@ import {
   type Period,
 } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
+import { eventOutcome } from "@/lib/audit"
+import { histogramBucket } from "@/lib/charts"
 import {
   ACTIONS,
   ACTOR_KINDS,
@@ -34,36 +46,69 @@ import {
   EVENT_KINDS,
 } from "@/lib/constants"
 import { formatActor, formatTimestamp } from "@/lib/format"
+import {
+  ACTION_LABELS,
+  ACTOR_KIND_LABELS,
+  EVENT_KIND_LABELS,
+  labelOf,
+} from "@/lib/labels"
+import { searchPeriod } from "@/lib/period"
 import { queryKeys } from "@/lib/query"
+import { browserTimeZone } from "@/lib/time-zone"
 import { useApi } from "@/session"
 
 type Search = { period: Period; filters: AuditFilters }
 
-const TEXT_FIELDS: {
-  name: "kid" | "owner" | "team" | "actor_id"
-  label: string
-}[] = [
-  { name: "kid", label: "kid" },
-  { name: "owner", label: "owner" },
-  { name: "team", label: "team" },
-  { name: "actor_id", label: "actor id" },
+const FILTER_FIELDS: FilterField<keyof AuditFilters>[] = [
+  {
+    name: "event_kind",
+    label: "종류",
+    kind: "choice",
+    choices: EVENT_KINDS,
+    choiceLabel: (value) => labelOf(EVENT_KIND_LABELS, value),
+  },
+  {
+    name: "action",
+    label: "동작",
+    kind: "choice",
+    choices: ACTIONS,
+    choiceLabel: (value) => labelOf(ACTION_LABELS, value),
+  },
+  { name: "kid", label: "키", kind: "text" },
+  { name: "owner", label: "소유자", kind: "text" },
+  { name: "team", label: "팀", kind: "text" },
+  {
+    name: "actor_kind",
+    label: "행위자 종류",
+    kind: "choice",
+    choices: ACTOR_KINDS,
+    choiceLabel: (value) => labelOf(ACTOR_KIND_LABELS, value),
+  },
+  { name: "actor_id", label: "행위자 ID", kind: "text" },
 ]
 
-function outcome(event: AuditEvent): string {
-  return (
-    [event.result, event.http_status, event.status_after]
-      .filter((part) => part !== null && part !== "")
-      .join(" · ") || "—"
+function rowTrigger(entryId: string): HTMLElement | null {
+  return document.querySelector<HTMLElement>(
+    `[data-row-trigger="${CSS.escape(entryId)}"]`
   )
 }
 
 export function AuditView() {
   const api = useApi()
-  const [period, setPeriod] = React.useState<Period>(EMPTY_PERIOD)
+  const [choice, setChoice] = React.useState<PeriodChoice>(EMPTY_PERIOD_CHOICE)
   const [filters, setFilters] =
     React.useState<AuditFilters>(EMPTY_AUDIT_FILTERS)
-  // Nothing is searched until the operator submits a complete period.
+  // Nothing is searched until the operator submits a complete period. After that, a filter
+  // chip re-runs the search over the period on screen; a new period needs 검색.
   const [applied, setApplied] = React.useState<Search | null>(null)
+  const [selected, setSelected] = React.useState<AuditEvent | null>(null)
+  const [drawerOpen, setDrawerOpen] = React.useState(false)
+  // The results line: where focus lands when the drawer closes on "이 값으로 거르기",
+  // whose new search replaces the row that opened it.
+  const resultsRef = React.useRef<HTMLParagraphElement>(null)
+  const focusResults = React.useRef(false)
+  // The zone the histogram's buckets are aligned in: the browser's own, as the period is.
+  const [timeZone] = React.useState(browserTimeZone)
   const search = useInfiniteQuery({
     queryKey: queryKeys.audit(
       applied?.period ?? EMPTY_PERIOD,
@@ -78,14 +123,45 @@ export function AuditView() {
     getNextPageParam: (lastPage) => lastPage.next_cursor,
     enabled: applied !== null,
   })
+  // Null when the period is too long for any bucket, or the browser's zone has no IANA
+  // name: then there is no histogram to ask for.
+  const bucket =
+    applied === null || timeZone === null
+      ? null
+      : histogramBucket(applied.period)
+  const histogram = useQuery({
+    queryKey: queryKeys.auditHistogram(
+      applied?.period ?? EMPTY_PERIOD,
+      applied?.filters ?? EMPTY_AUDIT_FILTERS,
+      bucket ?? "day",
+      timeZone ?? ""
+    ),
+    queryFn: () =>
+      api.auditHistogram(applied!.period, applied!.filters, bucket!, timeZone!),
+    enabled: applied !== null && bucket !== null,
+    // A new search redraws over the last one, dimmed, instead of flashing a skeleton.
+    placeholderData: keepPreviousData,
+  })
 
-  function set(name: keyof AuditFilters, value: string) {
-    setFilters((previous) => ({ ...previous, [name]: value }))
+  /** A histogram column: search again over just its bucket, under the same filters. */
+  function narrowTo(period: Period) {
+    if (applied === null) return
+    setChoice({ period, preset: null })
+    setApplied({ period, filters: applied.filters })
+  }
+
+  function setFilter(name: keyof AuditFilters, value: string) {
+    const next = { ...filters, [name]: value }
+    setFilters(next)
+    if (applied !== null) setApplied({ period: applied.period, filters: next })
   }
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!isPeriodComplete(period)) return
+    if (!isPeriodComplete(choice.period)) return
+    // A preset runs up to now, not up to when it was picked.
+    const period = searchPeriod(choice, new Date())
+    setChoice({ ...choice, period })
     setApplied({ period, filters })
   }
 
@@ -98,8 +174,11 @@ export function AuditView() {
       >
         {applied !== null && (
           <RefreshButton
-            onRefresh={() => search.refetch()}
-            fetching={search.isFetching}
+            onRefresh={() => {
+              void search.refetch()
+              if (bucket !== null) void histogram.refetch()
+            }}
+            fetching={search.isFetching || histogram.isFetching}
           />
         )}
       </PageHeader>
@@ -110,53 +189,24 @@ export function AuditView() {
             aria-label="감사 검색"
             className="flex flex-col gap-4"
           >
-            <PeriodFields
+            <PeriodPicker
               idPrefix="audit"
-              period={period}
-              onChange={setPeriod}
+              value={choice}
+              onChange={setChoice}
             />
-            <FieldGroup>
-              <div className="grid gap-4 md:grid-cols-4">
-                <ChoiceSelect
-                  id="audit-event-kind"
-                  label="event_kind"
-                  choices={EVENT_KINDS}
-                  anyLabel="전체"
-                  value={filters.event_kind}
-                  onChange={(value) => set("event_kind", value)}
-                />
-                <ChoiceSelect
-                  id="audit-action"
-                  label="action"
-                  choices={ACTIONS}
-                  anyLabel="전체"
-                  value={filters.action}
-                  onChange={(value) => set("action", value)}
-                />
-                <ChoiceSelect
-                  id="audit-actor-kind"
-                  label="actor kind"
-                  choices={ACTOR_KINDS}
-                  anyLabel="전체"
-                  value={filters.actor_kind}
-                  onChange={(value) => set("actor_kind", value)}
-                />
-                {TEXT_FIELDS.map((field) => (
-                  <Field key={field.name}>
-                    <FieldLabel htmlFor={`audit-${field.name}`}>
-                      {field.label}
-                    </FieldLabel>
-                    <Input
-                      id={`audit-${field.name}`}
-                      value={filters[field.name]}
-                      onChange={(event) => set(field.name, event.target.value)}
-                    />
-                  </Field>
-                ))}
-              </div>
-            </FieldGroup>
-            <div className="flex justify-end">
-              <Button type="submit" disabled={!isPeriodComplete(period)}>
+            <div className="flex flex-col gap-3 border-t pt-4 md:flex-row md:items-start md:justify-between">
+              <FilterChips
+                label="감사 필터"
+                fields={FILTER_FIELDS}
+                values={filters}
+                onChange={setFilter}
+              />
+              <Button
+                type="submit"
+                size="lg"
+                disabled={!isPeriodComplete(choice.period)}
+                className="self-start"
+              >
                 <SearchIcon data-icon="inline-start" />
                 검색
               </Button>
@@ -164,56 +214,111 @@ export function AuditView() {
           </form>
         </CardContent>
       </Card>
+      {applied !== null && bucket === null && (
+        <NoChartNotice timeZone={timeZone} />
+      )}
+      {histogram.isError && <ErrorAlert error={histogram.error} />}
+      {histogram.isSuccess && bucket !== null && applied !== null && (
+        <AuditHistogram
+          data={histogram.data}
+          period={applied.period}
+          fetching={histogram.isFetching || histogram.isPlaceholderData}
+          stale={histogram.isPlaceholderData}
+          onNarrow={narrowTo}
+        />
+      )}
       {applied !== null && search.isPending && (
         <Skeleton className="h-48 w-full" />
       )}
       {search.isError && <ErrorAlert error={search.error} />}
+      {/* Mounted for as long as there is a search, so a new count is announced. */}
+      {applied !== null && (
+        <p
+          ref={resultsRef}
+          role="status"
+          tabIndex={-1}
+          className="text-sm text-muted-foreground outline-none"
+        >
+          {search.isPending && "검색 중…"}
+          {search.isSuccess && (
+            <>
+              <span data-testid="audit-row-count">{events.length}</span>건 표시
+              {search.hasNextPage ? " · 더 있음" : " · 끝"}
+            </>
+          )}
+        </p>
+      )}
       {search.isSuccess && (
         <>
-          <p className="text-sm text-muted-foreground">
-            <span data-testid="audit-row-count">{events.length}</span>건 표시
-            {search.hasNextPage ? " · 더 있음" : " · 끝"}
-          </p>
           {events.length > 0 && (
-            <Table scrollLabel="감사 이벤트 표">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>시각</TableHead>
-                  <TableHead>event_kind</TableHead>
-                  <TableHead>action / phase</TableHead>
-                  <TableHead>route</TableHead>
-                  <TableHead>kid</TableHead>
-                  <TableHead>owner</TableHead>
-                  <TableHead>team</TableHead>
-                  <TableHead>actor</TableHead>
-                  <TableHead>결과</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {events.map((event) => (
-                  <TableRow
-                    key={event.stream_entry_id}
-                    data-entry-id={event.stream_entry_id}
-                  >
-                    <TableCell className="tabular-nums">
-                      {formatTimestamp(event.occurred_at)}
-                    </TableCell>
-                    <TableCell>{event.event_kind}</TableCell>
-                    <TableCell>{event.action ?? event.phase ?? "—"}</TableCell>
-                    <TableCell className="font-mono">
-                      {event.route ?? "—"}
-                    </TableCell>
-                    <TableCell className="font-mono">
-                      {event.kid ?? "—"}
-                    </TableCell>
-                    <TableCell>{event.owner ?? "—"}</TableCell>
-                    <TableCell>{event.team ?? "—"}</TableCell>
-                    <TableCell>{formatActor(event.actor)}</TableCell>
-                    <TableCell>{outcome(event)}</TableCell>
+            <div className="rounded-lg border bg-card">
+              <Table scrollLabel="감사 이벤트 표">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>시각</TableHead>
+                    <TableHead>종류</TableHead>
+                    <TableHead>동작</TableHead>
+                    <TableHead>경로</TableHead>
+                    <TableHead>키</TableHead>
+                    <TableHead>행위자</TableHead>
+                    <TableHead>결과</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {events.map((event) => {
+                    const isSelected =
+                      drawerOpen &&
+                      selected?.stream_entry_id === event.stream_entry_id
+                    const open = () => {
+                      setSelected(event)
+                      setDrawerOpen(true)
+                    }
+                    return (
+                      <TableRow
+                        key={event.stream_entry_id}
+                        data-entry-id={event.stream_entry_id}
+                        data-selected={isSelected || undefined}
+                        onClick={open}
+                        className="cursor-pointer data-selected:bg-primary/7 data-selected:[&>td:first-child]:shadow-[inset_3px_0_0_var(--color-primary)]"
+                      >
+                        <TableCell className="tabular-nums">
+                          <button
+                            type="button"
+                            data-row-trigger={event.stream_entry_id}
+                            aria-label={`${formatTimestamp(event.occurred_at)} 이벤트 상세`}
+                            onClick={(click) => {
+                              click.stopPropagation()
+                              open()
+                            }}
+                            className="min-h-6 rounded-sm text-left underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                          >
+                            {formatTimestamp(event.occurred_at)}
+                          </button>
+                        </TableCell>
+                        <TableCell>
+                          {labelOf(EVENT_KIND_LABELS, event.event_kind)}
+                        </TableCell>
+                        <TableCell>
+                          {event.action
+                            ? labelOf(ACTION_LABELS, event.action)
+                            : (event.phase ?? "—")}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {event.route ?? "—"}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {event.kid ?? "—"}
+                        </TableCell>
+                        <TableCell>{formatActor(event.actor)}</TableCell>
+                        <TableCell className="tabular-nums">
+                          {eventOutcome(event)}
+                        </TableCell>
+                      </TableRow>
+                    )
+                  })}
+                </TableBody>
+              </Table>
+            </div>
           )}
           {search.hasNextPage && (
             <div className="flex justify-center">
@@ -226,11 +331,32 @@ export function AuditView() {
                   <Spinner data-icon="inline-start" />
                 )}
                 더 보기
+                <span className="text-muted-foreground">
+                  (다음 {AUDIT_PAGE_SIZE}건)
+                </span>
               </Button>
             </div>
           )}
         </>
       )}
+      <AuditEventDrawer
+        open={drawerOpen}
+        event={selected}
+        finalFocus={() => {
+          if (focusResults.current) {
+            focusResults.current = false
+            return resultsRef.current
+          }
+          return selected === null ? null : rowTrigger(selected.stream_entry_id)
+        }}
+        onFilter={(name, value) => {
+          focusResults.current = true
+          setFilter(name, value)
+          setDrawerOpen(false)
+        }}
+        onClose={() => setDrawerOpen(false)}
+        onClosed={() => setSelected(null)}
+      />
     </div>
   )
 }

@@ -7,7 +7,9 @@
 import type {
   AccountList,
   AccountWithPassword,
+  AuditHistogram,
   AuditPage,
+  HistogramBucket,
   IssuedKey,
   Key,
   KeyList,
@@ -15,10 +17,14 @@ import type {
   OffboardResult,
   Session,
   SummaryBy,
+  UsageBucket,
+  UsageKeySeries,
   UsageSummary,
+  UsageTimeseries,
 } from "@/lib/api-types"
 import {
   ACCOUNTS_PATH,
+  AUDIT_HISTOGRAM_PATH,
   AUDIT_PATH,
   CSRF_HEADER_NAME,
   JSON_MEDIA_TYPE,
@@ -27,6 +33,7 @@ import {
   LOGOUT_PATH,
   SESSION_PATH,
   USAGE_SUMMARY_PATH,
+  USAGE_TIMESERIES_PATH,
 } from "@/lib/constants"
 
 export type Method = "GET" | "POST" | "DELETE"
@@ -343,18 +350,46 @@ export const EMPTY_AUDIT_FILTERS: AuditFilters = {
   actor_id: "",
 }
 
+function setFilters(params: URLSearchParams, filters: AuditFilters) {
+  for (const [name, raw] of Object.entries(filters)) {
+    const value = raw.trim()
+    if (value) params.set(name, value)
+  }
+}
+
 export function auditSearchParams(
   period: Period,
   filters: AuditFilters,
   page: { limit: number; cursor: string | null }
 ): URLSearchParams {
   const params = periodParams(period)
-  for (const [name, raw] of Object.entries(filters)) {
-    const value = raw.trim()
-    if (value) params.set(name, value)
-  }
+  setFilters(params, filters)
   params.set("limit", String(page.limit))
   if (page.cursor !== null) params.set("cursor", page.cursor)
+  return params
+}
+
+/** A chart read: the period, the bucket and the zone the buckets are aligned in. */
+export function bucketParams(
+  period: Period,
+  bucket: UsageBucket | HistogramBucket,
+  timeZone: string
+): URLSearchParams {
+  const params = periodParams(period)
+  params.set("bucket", bucket)
+  params.set("tz", timeZone)
+  return params
+}
+
+/** The histogram of a search: exactly the search's filters, never its page. */
+export function auditHistogramParams(
+  period: Period,
+  filters: AuditFilters,
+  bucket: HistogramBucket,
+  timeZone: string
+): URLSearchParams {
+  const params = bucketParams(period, bucket, timeZone)
+  setFilters(params, filters)
   return params
 }
 
@@ -499,5 +534,41 @@ export class ApiClient {
     const params = periodParams(period)
     params.set("by", by)
     return this.send("GET", `${USAGE_SUMMARY_PATH}?${params}`)
+  }
+
+  usageTimeseries(
+    period: Period,
+    bucket: UsageBucket,
+    timeZone: string
+  ): Promise<UsageTimeseries> {
+    return this.send(
+      "GET",
+      `${USAGE_TIMESERIES_PATH}?${bucketParams(period, bucket, timeZone)}`
+    )
+  }
+
+  /** The leading `top` kids' series over the period, and one for every other kid. */
+  usageKeySeries(
+    period: Period,
+    bucket: UsageBucket,
+    timeZone: string,
+    top: number
+  ): Promise<UsageKeySeries> {
+    const params = bucketParams(period, bucket, timeZone)
+    params.set("group_by", "kid")
+    params.set("top", String(top))
+    return this.send("GET", `${USAGE_TIMESERIES_PATH}?${params}`)
+  }
+
+  auditHistogram(
+    period: Period,
+    filters: AuditFilters,
+    bucket: HistogramBucket,
+    timeZone: string
+  ): Promise<AuditHistogram> {
+    return this.send(
+      "GET",
+      `${AUDIT_HISTOGRAM_PATH}?${auditHistogramParams(period, filters, bucket, timeZone)}`
+    )
   }
 }

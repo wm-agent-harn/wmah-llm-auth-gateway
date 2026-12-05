@@ -1,13 +1,27 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource-variable/geist";
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
+@import "@fontsource-variable/geist-mono";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: 'Geist Variable', sans-serif;
+    --font-sans: "Pretendard Variable", Pretendard, system-ui, sans-serif;
+    --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+    --color-status-ok: var(--status-ok);
+    --color-status-warn: var(--status-warn);
+    --color-status-off: var(--status-off);
+    --color-chart-series: var(--chart-series);
+    --color-chart-alert: var(--chart-alert);
+    --color-chart-grid: var(--chart-grid);
+    --color-chart-key-1: var(--chart-key-1);
+    --color-chart-key-2: var(--chart-key-2);
+    --color-chart-key-3: var(--chart-key-3);
+    --color-chart-other: var(--chart-other);
+    --color-destructive-foreground: var(--destructive-foreground);
+    --color-sidebar-muted: var(--sidebar-muted);
     --color-sidebar-ring: var(--sidebar-ring);
     --color-sidebar-border: var(--sidebar-border);
     --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -48,73 +62,105 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Direction B "운영 콘솔형". Light: the tokens as given. Dark: the same roles at night —
+   text >= 4.5:1 on its surface, control boundaries (--input) and the focus ring >= 3:1.
+   Red (--destructive) is for destructive buttons only, never for a status.
+   Chart series: blue for counts, the warn hue for a status-bearing series (error rate);
+   each >= 3:1 on its surface and told apart under the common colour-vision deficiencies.
+   The per-key trend's categorical colours go to the leading kids in the order the API
+   returns them, then gray for the rest; checked the same way.
+   Chart text is never drawn in a series colour. */
 :root {
-    --background: oklch(1 0 0);
-    --foreground: oklch(0.145 0 0);
-    --card: oklch(1 0 0);
-    --card-foreground: oklch(0.145 0 0);
-    --popover: oklch(1 0 0);
-    --popover-foreground: oklch(0.145 0 0);
-    --primary: oklch(0.205 0 0);
-    --primary-foreground: oklch(0.985 0 0);
-    --secondary: oklch(0.97 0 0);
-    --secondary-foreground: oklch(0.205 0 0);
-    --muted: oklch(0.97 0 0);
-    --muted-foreground: oklch(0.556 0 0);
-    --accent: oklch(0.97 0 0);
-    --accent-foreground: oklch(0.205 0 0);
-    --destructive: oklch(0.577 0.245 27.325);
-    --border: oklch(0.922 0 0);
-    --input: oklch(0.922 0 0);
-    --ring: oklch(0.708 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --radius: 0.625rem;
-    --sidebar: oklch(0.985 0 0);
-    --sidebar-foreground: oklch(0.145 0 0);
-    --sidebar-primary: oklch(0.205 0 0);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.97 0 0);
-    --sidebar-accent-foreground: oklch(0.205 0 0);
-    --sidebar-border: oklch(0.922 0 0);
-    --sidebar-ring: oklch(0.708 0 0);
+    --background: #ffffff;
+    --foreground: #0f1720;
+    --card: #ffffff;
+    --card-foreground: #0f1720;
+    --popover: #ffffff;
+    --popover-foreground: #0f1720;
+    --primary: #2e5bff;
+    --primary-foreground: #ffffff;
+    --secondary: #f6f7f9;
+    --secondary-foreground: #0f1720;
+    --muted: #f6f7f9;
+    --muted-foreground: #5a6472;
+    --accent: #eef1f5;
+    --accent-foreground: #0f1720;
+    --destructive: #c4320a;
+    --destructive-foreground: #ffffff;
+    --border: #dde2e8;
+    --input: #858f9d;
+    --ring: #2e5bff;
+    --status-ok: #0f7b55;
+    --status-warn: #b54708;
+    --status-off: #5a6472;
+    --chart-1: #2e5bff;
+    --chart-2: #0f7b55;
+    --chart-3: #b54708;
+    --chart-4: #5a6472;
+    --chart-5: #16202e;
+    --chart-series: #2e5bff;
+    --chart-alert: #b54708;
+    --chart-grid: #e3e7ec;
+    --chart-key-1: #2e5bff;
+    --chart-key-2: #00a383;
+    --chart-key-3: #7a4fd8;
+    --chart-other: #8a94a3;
+    --radius: 0.5rem;
+    --sidebar: #16202e;
+    --sidebar-foreground: #c9d3e0;
+    --sidebar-muted: #93a1b4;
+    --sidebar-primary: #ffffff;
+    --sidebar-primary-foreground: #16202e;
+    --sidebar-accent: rgb(255 255 255 / 0.1);
+    --sidebar-accent-foreground: #ffffff;
+    --sidebar-border: rgb(255 255 255 / 0.12);
+    --sidebar-ring: #7c98ff;
 }
 
 .dark {
-    --background: oklch(0.145 0 0);
-    --foreground: oklch(0.985 0 0);
-    --card: oklch(0.205 0 0);
-    --card-foreground: oklch(0.985 0 0);
-    --popover: oklch(0.205 0 0);
-    --popover-foreground: oklch(0.985 0 0);
-    --primary: oklch(0.922 0 0);
-    --primary-foreground: oklch(0.205 0 0);
-    --secondary: oklch(0.269 0 0);
-    --secondary-foreground: oklch(0.985 0 0);
-    --muted: oklch(0.269 0 0);
-    --muted-foreground: oklch(0.708 0 0);
-    --accent: oklch(0.269 0 0);
-    --accent-foreground: oklch(0.985 0 0);
-    --destructive: oklch(0.704 0.191 22.216);
-    --border: oklch(1 0 0 / 10%);
-    --input: oklch(1 0 0 / 15%);
-    --ring: oklch(0.556 0 0);
-    --chart-1: oklch(0.87 0 0);
-    --chart-2: oklch(0.556 0 0);
-    --chart-3: oklch(0.439 0 0);
-    --chart-4: oklch(0.371 0 0);
-    --chart-5: oklch(0.269 0 0);
-    --sidebar: oklch(0.205 0 0);
-    --sidebar-foreground: oklch(0.985 0 0);
-    --sidebar-primary: oklch(0.488 0.243 264.376);
-    --sidebar-primary-foreground: oklch(0.985 0 0);
-    --sidebar-accent: oklch(0.269 0 0);
-    --sidebar-accent-foreground: oklch(0.985 0 0);
-    --sidebar-border: oklch(1 0 0 / 10%);
-    --sidebar-ring: oklch(0.556 0 0);
+    --background: #0e141c;
+    --foreground: #e6ebf2;
+    --card: #151d28;
+    --card-foreground: #e6ebf2;
+    --popover: #151d28;
+    --popover-foreground: #e6ebf2;
+    --primary: #7c98ff;
+    --primary-foreground: #0b1220;
+    --secondary: #1a2331;
+    --secondary-foreground: #e6ebf2;
+    --muted: #1a2331;
+    --muted-foreground: #9aa6b5;
+    --accent: #212c3c;
+    --accent-foreground: #e6ebf2;
+    --destructive: #ff8a65;
+    --destructive-foreground: #1a0d08;
+    --border: #2a3442;
+    --input: #5f6b7b;
+    --ring: #7c98ff;
+    --status-ok: #4ccb92;
+    --status-warn: #f5a35c;
+    --status-off: #9aa6b5;
+    --chart-1: #7c98ff;
+    --chart-2: #4ccb92;
+    --chart-3: #f5a35c;
+    --chart-4: #9aa6b5;
+    --chart-5: #e6ebf2;
+    --chart-series: #6584ff;
+    --chart-alert: #dc8038;
+    --chart-grid: #222c3a;
+    --chart-key-1: #6584ff;
+    --chart-key-2: #00a888;
+    --chart-key-3: #9887ef;
+    --chart-other: #8a94a3;
+    --sidebar: #0a0f16;
+    --sidebar-foreground: #c9d3e0;
+    --sidebar-muted: #93a1b4;
+    --sidebar-primary: #ffffff;
+    --sidebar-primary-foreground: #0a0f16;
+    --sidebar-accent: rgb(255 255 255 / 0.1);
+    --sidebar-accent-foreground: #ffffff;
+    --sidebar-border: rgb(255 255 255 / 0.1);
+    --sidebar-ring: #7c98ff;
 }
 
 @layer base {
@@ -123,6 +169,9 @@
     }
   body {
     @apply bg-background text-foreground;
+    /* Korean prose breaks between words, never inside one. */
+    word-break: keep-all;
+    overflow-wrap: break-word;
     }
   html {
     @apply font-sans;
