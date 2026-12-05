@@ -14,6 +14,9 @@ import {
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
 
+// Base UI's toast viewport: the one live region every action result is announced in.
+const ANNOUNCEMENTS = { name: "Notifications" } as const
+
 test("issue → reissue → revoke: each raw key shown once, each event admin_ui on the app's route", async ({
   page,
   lane,
@@ -41,10 +44,23 @@ test("issue → reissue → revoke: each raw key shown once, each event admin_ui
   await expect(issueDialog.getByTestId("one-time-value")).toHaveText(
     issued.secret
   )
+  // The warning sits right under the value it is about.
+  await expect(
+    issueDialog
+      .getByTestId("one-time-value")
+      .locator("xpath=following-sibling::*[1]")
+  ).toHaveAttribute("data-testid", "one-time-warning")
+  // The result is announced by kid — never by the raw key.
+  const announced = page.getByRole("region", ANNOUNCEMENTS)
+  await expect(announced).toContainText(`${issued.kid} 발급됨`)
+  await expect(announced).not.toContainText(issued.secret)
   await issueDialog.getByRole("button", { name: "복사" }).click()
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(
     issued.secret
   )
+  await expect(
+    issueDialog.getByRole("button", { name: "복사됨", exact: true })
+  ).toBeVisible()
   let events = await ledger.since(mark)
   expect(
     events.map((event) => [event.fields.action, event.fields.kid])
@@ -68,9 +84,14 @@ test("issue → reissue → revoke: each raw key shown once, each event admin_ui
   await expect(firstRow).toHaveAttribute("data-status", "active")
   await expect(firstRow).toContainText("90일")
 
-  // --- reissue, the lifetime carried over ---
+  // --- reissue, the lifetime carried over: from the key's drawer ---
   mark = await ledger.mark()
-  await page.getByRole("button", { name: `${issued.kid} 재발급` }).click()
+  await page.getByRole("button", { name: `${issued.kid} 상세` }).click()
+  const drawer = page.getByTestId("key-drawer")
+  await expect(
+    drawer.getByRole("heading", { name: issued.kid, exact: true })
+  ).toBeVisible()
+  await drawer.getByRole("button", { name: `${issued.kid} 재발급` }).click()
   const reissueDialog = page.getByRole("dialog", { name: "키 재발급" })
   const reissuedResponse = page.waitForResponse((response) =>
     response.url().endsWith(`/${issued.kid}/reissue`)
@@ -82,6 +103,10 @@ test("issue → reissue → revoke: each raw key shown once, each event admin_ui
   await expect(reissueDialog.getByTestId("one-time-value")).toHaveText(
     reissued.secret
   )
+  await expect(announced).toContainText(
+    `${issued.kid} 재발급됨 · 새 키 ${reissued.kid}`
+  )
+  await expect(announced).not.toContainText(reissued.secret)
   const reissueRoute = `${KEYS_PATH}/${issued.kid}/reissue`
   events = await ledger.since(mark)
   expect(
@@ -102,23 +127,61 @@ test("issue → reissue → revoke: each raw key shown once, each event admin_ui
   })
 
   await reissueDialog.getByRole("button", { name: "닫기" }).click()
+  await expect(reissueDialog).toBeHidden()
   await expect(firstRow).toHaveAttribute("data-status", "superseded")
   const secondRow = page.locator(`tr[data-kid="${reissued.kid}"]`)
   await expect(secondRow).toHaveAttribute("data-status", "active")
   await expect(secondRow).toContainText("90일")
+  // The drawer stays on the replaced key, and its lineage leads to the new one.
+  await expect(
+    drawer.getByRole("button", { name: `${issued.kid} 재발급` })
+  ).toHaveCount(0)
+  await drawer.getByRole("button", { name: `${reissued.kid} 상세` }).click()
+  await expect(
+    drawer.getByRole("heading", { name: reissued.kid, exact: true })
+  ).toBeVisible()
 
-  // --- revoke, only after the confirmation ---
+  // --- revoke, only after the confirmation, with the list showing active keys only ---
+  // The revoked key then leaves the list; the drawer still shows what the revoke made of
+  // it, not the active copy it was opened with.
+  await drawer.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(drawer).toBeHidden()
+  await page.getByRole("button", { name: "상태 필터 추가" }).click()
+  await page
+    .getByRole("dialog", { name: "상태 필터" })
+    .getByRole("button", { name: /^활성/ })
+    .click()
+  await expect(firstRow).toHaveCount(0)
+  await page.getByRole("button", { name: `${reissued.kid} 상세` }).click()
+  await expect(
+    drawer.getByRole("heading", { name: reissued.kid, exact: true })
+  ).toBeVisible()
+
   mark = await ledger.mark()
-  await page.getByRole("button", { name: `${reissued.kid} 폐기` }).click()
+  await drawer.getByRole("button", { name: `${reissued.kid} 폐기` }).click()
   const confirm = page.getByRole("alertdialog", { name: "키 폐기" })
   await expect(confirm).toContainText(reissued.kid)
-  await confirm.getByRole("button", { name: "취소" }).click()
+  await confirm.getByRole("button", { name: "유지", exact: true }).click()
   await settle(page)
   expect(await ledger.since(mark)).toEqual([])
 
-  await page.getByRole("button", { name: `${reissued.kid} 폐기` }).click()
-  await confirm.getByRole("button", { name: "폐기 확인" }).click()
+  await drawer.getByRole("button", { name: `${reissued.kid} 폐기` }).click()
+  await confirm.getByRole("button", { name: "키 폐기", exact: true }).click()
   await expect(confirm).toBeHidden()
+  await expect(secondRow).toHaveCount(0)
+  const drawerStatus = drawer.locator("[data-status-badge]")
+  await expect(drawerStatus).toHaveAttribute("data-status-badge", "revoked")
+  await expect(drawerStatus).toHaveText("폐기됨")
+  await expect(
+    drawer.getByRole("button", { name: `${reissued.kid} 재발급` })
+  ).toHaveCount(0)
+  await expect(
+    drawer.getByRole("button", { name: `${reissued.kid} 폐기` })
+  ).toHaveCount(0)
+  // Without the filter, the list shows it revoked as well.
+  await drawer.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(drawer).toBeHidden()
+  await page.getByRole("button", { name: "상태 필터 제거" }).click()
   await expect(secondRow).toHaveAttribute("data-status", "revoked")
   events = await ledger.since(mark)
   expect(
@@ -184,10 +247,10 @@ test("an active key with seven days or fewer left is highlighted; a longer one i
   const soonRow = page.locator(`tr[data-kid="${soon.kid}"]`)
   const laterRow = page.locator(`tr[data-kid="${later.kid}"]`)
   await expect(soonRow).toHaveAttribute("data-expiring", "true")
-  await expect(soonRow.getByTestId("expiring-badge")).toHaveText(
-    "3일 · 만료 임박"
-  )
+  await expect(soonRow.getByTestId("expiring-badge")).toHaveText("만료 임박")
+  await expect(soonRow.getByTestId("key-end-note")).toHaveText("3일 남음")
   await expect(laterRow).toHaveAttribute("data-status", "active")
+  await expect(laterRow.getByTestId("key-end-note")).toHaveText("30일 남음")
   await expect(laterRow).not.toHaveAttribute("data-expiring", /.*/)
   await expect(laterRow.getByTestId("expiring-badge")).toHaveCount(0)
 })

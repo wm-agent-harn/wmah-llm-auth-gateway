@@ -19,6 +19,8 @@ export const KEYS_PATH = `${API_PREFIX}/keys`
 export const ACCOUNTS_PATH = `${API_PREFIX}/accounts`
 export const AUDIT_PATH = `${API_PREFIX}/audit`
 export const USAGE_SUMMARY_PATH = `${API_PREFIX}/usage/summary`
+export const USAGE_TIMESERIES_PATH = `${API_PREFIX}/usage/timeseries`
+export const AUDIT_HISTOGRAM_PATH = `${AUDIT_PATH}/histogram`
 
 // The one Content-Type a sign-in is accepted with (anything else is a 415).
 export const JSON_MEDIA_TYPE = "application/json"
@@ -39,6 +41,9 @@ export const CONSOLE_USERNAME_PATTERN = "^[a-z0-9][a-z0-9._-]{1,31}$"
 
 // audit_pg.py SEARCH_MAX_LIMIT.
 export const AUDIT_PAGE_MAX_LIMIT = 200
+
+// audit_pg.py MAX_BUCKETS: the most buckets one chart read returns; more is a 400.
+export const MAX_CHART_BUCKETS = 31 * 24
 
 // The values the backend writes into these fields (usage.py, schemas.py).
 export const KEY_STATUSES = [
@@ -70,10 +75,36 @@ export const ACTOR_KINDS = [
 
 // --- UI choices -------------------------------------------------------------------------
 
+// The locale every date, time, number and time-zone name is written in.
+export const UI_LOCALE = "ko-KR"
+
 // An active key with this many days left or fewer is highlighted as about to expire.
 export const EXPIRING_SOON_DAYS = 7
 
+// The key screen's "recently revoked" figure counts keys revoked this many days back.
+export const RECENT_REVOKED_DAYS = 30
+
+// The key drawer's recent history: the audit events of the key over this many days, at most
+// this many of them.
+export const KEY_HISTORY_DAYS = 30
+export const KEY_HISTORY_LIMIT = 10
+
 export const AUDIT_PAGE_SIZE = 50
+
+// A usage row whose success rate is below this is marked 낮음 (warn colour and icon).
+export const LOW_SUCCESS_RATE_PERCENT = 95
+
+// Chart buckets by the length of the period: hours up to two days; the audit histogram then
+// six-hour buckets up to two weeks; days beyond.
+export const HOURLY_BUCKET_MAX_HOURS = 48
+export const SIX_HOUR_BUCKET_MAX_DAYS = 14
+
+// The per-key request trend draws this many kids one by one, the rest as one "other" line —
+// as many as there are categorical chart colours (index.css --chart-key-*).
+export const KEY_TREND_TOP = 3
+
+// Below this width a chart labels fewer x ticks.
+export const CHART_NARROW_WIDTH_PX = 520
 
 // The quick choices that fill a search period. The period itself is always required.
 export const PERIOD_PRESETS_HOURS = [24, 24 * 7, 24 * 30] as const

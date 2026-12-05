@@ -1,11 +1,18 @@
 import * as React from "react"
-import { useQuery } from "@tanstack/react-query"
-import { SearchIcon } from "lucide-react"
+import { keepPreviousData, useQuery } from "@tanstack/react-query"
+import { SearchIcon, TriangleAlertIcon } from "lucide-react"
 
-import { ChoiceSelect } from "@/components/choice-select"
 import { ErrorAlert } from "@/components/error-alert"
+import { NoChartNotice } from "@/components/no-chart-notice"
 import { PageHeader, RefreshButton } from "@/components/page-header"
-import { isPeriodComplete, PeriodFields } from "@/components/period-fields"
+import {
+  EMPTY_PERIOD_CHOICE,
+  isPeriodComplete,
+  PeriodPicker,
+  type PeriodChoice,
+} from "@/components/period-fields"
+import { KeyTrends } from "@/components/key-trends"
+import { UsageTrends } from "@/components/usage-trends"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -18,20 +25,108 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { EMPTY_PERIOD, type Period } from "@/lib/api"
-import type { SummaryBy } from "@/lib/api-types"
+import type { SummaryBy, UsageSummary } from "@/lib/api-types"
+import { successRatePercent, usageBucket } from "@/lib/charts"
+import { KEY_TREND_TOP, LOW_SUCCESS_RATE_PERCENT } from "@/lib/constants"
+import { formatCount } from "@/lib/format"
+import { searchPeriod } from "@/lib/period"
 import { queryKeys } from "@/lib/query"
+import { barPercent } from "@/lib/usage"
+import { cn } from "@/lib/utils"
+import { browserTimeZone } from "@/lib/time-zone"
 import { useApi } from "@/session"
 
-const BY_CHOICES = ["kid", "owner"] as const
+const BY_CHOICES: { value: SummaryBy; label: string; column: string }[] = [
+  { value: "kid", label: "키별", column: "키" },
+  { value: "owner", label: "소유자별", column: "소유자" },
+]
 
 type Search = { period: Period; by: SummaryBy }
 
+/**
+ * A count drawn as a bar in its own track: the bar is the share of the column's largest
+ * value, and the number sits just past its tip, outside it — the track keeps room on the
+ * right for that number, so no bar is shortened to fit its label. 12px thick, rounded at
+ * the data end only. The bar repeats the number, so it is hidden from screen readers.
+ */
+function BarCell({
+  value,
+  max,
+  column,
+}: {
+  value: number
+  max: number
+  column: string
+}) {
+  const percent = barPercent(value, max)
+  return (
+    <TableCell className="min-w-44">
+      <div className="relative mr-20 h-6">
+        <div
+          aria-hidden="true"
+          className="absolute top-1.5 left-0 h-3 rounded-r-[4px] bg-chart-series"
+          style={{ width: `${percent}%`, minWidth: value > 0 ? 2 : 0 }}
+        />
+        <span
+          data-column={column}
+          className="absolute top-0.5 ml-1.5 text-xs whitespace-nowrap tabular-nums"
+          style={{ left: `${percent}%` }}
+        >
+          {formatCount(value)}
+        </span>
+      </div>
+    </TableCell>
+  )
+}
+
+/** Successes over requests, with a thin meter; below LOW_SUCCESS_RATE_PERCENT it says so
+ * in words and an icon as well as colour. */
+function SuccessCell({ row }: { row: UsageSummary["rows"][number] }) {
+  const rate = successRatePercent(row)
+  const low = rate !== null && rate < LOW_SUCCESS_RATE_PERCENT
+  return (
+    <TableCell className="min-w-32">
+      <div
+        data-low-success={low || undefined}
+        className={cn("flex flex-col gap-1", low && "text-status-warn")}
+      >
+        <span className="flex items-center gap-1 font-medium tabular-nums">
+          {low && <TriangleAlertIcon aria-hidden="true" className="size-3.5" />}
+          {rate === null ? "—" : `${rate.toFixed(1)}%`}
+          {low && <span>낮음</span>}
+        </span>
+        <div
+          aria-hidden="true"
+          className={cn(
+            "h-1.5 w-full max-w-28 overflow-hidden rounded-full",
+            low ? "bg-status-warn/20" : "bg-chart-series/15"
+          )}
+        >
+          <div
+            className={cn(
+              "h-full rounded-full",
+              low ? "bg-status-warn" : "bg-chart-series"
+            )}
+            style={{ width: `${rate ?? 0}%` }}
+          />
+        </div>
+        <span className="text-xs text-muted-foreground tabular-nums">
+          성공 <span data-column="successes">{formatCount(row.successes)}</span>
+          건
+        </span>
+      </div>
+    </TableCell>
+  )
+}
+
 export function UsageView() {
   const api = useApi()
-  const [period, setPeriod] = React.useState<Period>(EMPTY_PERIOD)
+  const [choice, setChoice] = React.useState<PeriodChoice>(EMPTY_PERIOD_CHOICE)
   const [by, setBy] = React.useState<SummaryBy>("kid")
   // Nothing is read until the operator submits a complete period.
   const [applied, setApplied] = React.useState<Search | null>(null)
+  // The zone the trend's buckets are aligned in: the browser's own, as the period is.
+  const [timeZone] = React.useState(browserTimeZone)
   const summary = useQuery({
     queryKey: queryKeys.usage(
       applied?.period ?? EMPTY_PERIOD,
@@ -40,24 +135,64 @@ export function UsageView() {
     queryFn: () => api.usageSummary(applied!.period, applied!.by),
     enabled: applied !== null,
   })
+  // Null when the period is too long for any bucket, or the browser's zone has no IANA
+  // name: then there is no trend to ask for.
+  const bucket =
+    applied === null || timeZone === null ? null : usageBucket(applied.period)
+  const trend = useQuery({
+    queryKey: queryKeys.usageTimeseries(
+      applied?.period ?? EMPTY_PERIOD,
+      bucket ?? "day",
+      timeZone ?? ""
+    ),
+    queryFn: () => api.usageTimeseries(applied!.period, bucket!, timeZone!),
+    enabled: applied !== null && bucket !== null,
+    // A new period redraws over the last one, dimmed, instead of flashing a skeleton.
+    placeholderData: keepPreviousData,
+  })
+  const keyTrend = useQuery({
+    queryKey: queryKeys.usageKeySeries(
+      applied?.period ?? EMPTY_PERIOD,
+      bucket ?? "day",
+      timeZone ?? "",
+      KEY_TREND_TOP
+    ),
+    queryFn: () =>
+      api.usageKeySeries(applied!.period, bucket!, timeZone!, KEY_TREND_TOP),
+    enabled: applied !== null && bucket !== null,
+    placeholderData: keepPreviousData,
+  })
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!isPeriodComplete(period)) return
+    if (!isPeriodComplete(choice.period)) return
+    // A preset runs up to now, not up to when it was picked.
+    const period = searchPeriod(choice, new Date())
+    setChoice({ ...choice, period })
     setApplied({ period, by })
   }
 
   const rows = summary.data?.rows ?? []
+  const maxRequests = Math.max(0, ...rows.map((row) => row.requests))
+  const maxTokens = Math.max(0, ...rows.map((row) => row.total_tokens))
+  const shownBy = BY_CHOICES.find((item) => item.value === summary.data?.by)
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
         title="사용량"
-        description="프록시 결과(proxy_usage · outcome)를 키 또는 owner 별로 셉니다 — 기간 필수."
+        description="프록시 결과(proxy_usage · outcome)를 키 또는 소유자별로 셉니다 — 기간 필수."
       >
         {applied !== null && (
           <RefreshButton
-            onRefresh={() => summary.refetch()}
-            fetching={summary.isFetching}
+            onRefresh={() => {
+              void summary.refetch()
+              if (bucket === null) return
+              void trend.refetch()
+              void keyTrend.refetch()
+            }}
+            fetching={
+              summary.isFetching || trend.isFetching || keyTrend.isFetching
+            }
           />
         )}
       </PageHeader>
@@ -68,20 +203,40 @@ export function UsageView() {
             aria-label="사용량 집계"
             className="flex flex-col gap-4"
           >
-            <PeriodFields
+            <PeriodPicker
               idPrefix="usage"
-              period={period}
-              onChange={setPeriod}
+              value={choice}
+              onChange={setChoice}
             />
-            <div className="grid items-end gap-4 md:grid-cols-4">
-              <ChoiceSelect
-                id="usage-by"
-                label="집계 기준"
-                choices={BY_CHOICES}
-                value={by}
-                onChange={(value) => setBy(value as SummaryBy)}
-              />
-              <Button type="submit" disabled={!isPeriodComplete(period)}>
+            {/* How the rows are grouped, not which rows: kept apart from the period. */}
+            <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-end sm:justify-between">
+              <fieldset className="flex flex-col gap-2">
+                <legend className="mb-2 text-sm font-medium">집계 기준</legend>
+                <div className="inline-flex w-fit gap-0.5 rounded-lg border bg-background p-0.5">
+                  {BY_CHOICES.map((item) => (
+                    <label
+                      key={item.value}
+                      className="relative inline-flex h-8 items-center rounded-md px-3 text-sm text-muted-foreground has-checked:bg-muted has-checked:font-semibold has-checked:text-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50 pointer-coarse:h-10"
+                    >
+                      <input
+                        type="radio"
+                        name="usage-by"
+                        value={item.value}
+                        checked={by === item.value}
+                        onChange={() => setBy(item.value)}
+                        className="absolute inset-0 cursor-pointer appearance-none rounded-md opacity-0"
+                      />
+                      {item.label}
+                    </label>
+                  ))}
+                </div>
+              </fieldset>
+              <Button
+                type="submit"
+                size="lg"
+                disabled={!isPeriodComplete(choice.period)}
+                className="self-start sm:self-auto"
+              >
                 <SearchIcon data-icon="inline-start" />
                 집계
               </Button>
@@ -89,52 +244,70 @@ export function UsageView() {
           </form>
         </CardContent>
       </Card>
+      {applied !== null && bucket === null && (
+        <NoChartNotice timeZone={timeZone} />
+      )}
+      {trend.isError && <ErrorAlert error={trend.error} />}
+      {applied !== null && bucket !== null && trend.isPending && (
+        <Skeleton className="h-80 w-full" />
+      )}
+      {trend.isSuccess && bucket !== null && (
+        <UsageTrends
+          data={trend.data}
+          fetching={trend.isFetching || trend.isPlaceholderData}
+        />
+      )}
+      {keyTrend.isError && <ErrorAlert error={keyTrend.error} />}
+      {keyTrend.isSuccess && bucket !== null && (
+        <KeyTrends
+          data={keyTrend.data}
+          fetching={keyTrend.isFetching || keyTrend.isPlaceholderData}
+        />
+      )}
       {applied !== null && summary.isPending && (
         <Skeleton className="h-48 w-full" />
       )}
       {summary.isError && <ErrorAlert error={summary.error} />}
       {summary.isSuccess && (
         <>
-          <p className="text-sm text-muted-foreground">
-            {summary.data.by} 별{" "}
-            <span data-testid="usage-row-count">{rows.length}</span>개
+          <p role="status" className="text-sm text-muted-foreground">
+            {shownBy?.label ?? summary.data.by}{" "}
+            <span data-testid="usage-row-count">{rows.length}</span>개 · 요청
+            많은 순 · 성공률 {LOW_SUCCESS_RATE_PERCENT}% 미만은 낮음
           </p>
           {rows.length > 0 && (
-            <Table scrollLabel="사용량 집계 표">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>{summary.data.by}</TableHead>
-                  <TableHead className="text-right">요청</TableHead>
-                  <TableHead className="text-right">성공</TableHead>
-                  <TableHead className="text-right">total_tokens</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {rows.map((row) => (
-                  <TableRow key={row.key} data-usage-key={row.key}>
-                    <TableCell className="font-mono">{row.key}</TableCell>
-                    <TableCell
-                      className="text-right tabular-nums"
-                      data-column="requests"
-                    >
-                      {row.requests}
-                    </TableCell>
-                    <TableCell
-                      className="text-right tabular-nums"
-                      data-column="successes"
-                    >
-                      {row.successes}
-                    </TableCell>
-                    <TableCell
-                      className="text-right tabular-nums"
-                      data-column="total_tokens"
-                    >
-                      {row.total_tokens}
-                    </TableCell>
+            <div className="rounded-lg border bg-card">
+              <Table scrollLabel="사용량 순위 표">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>{shownBy?.column ?? summary.data.by}</TableHead>
+                    <TableHead>요청</TableHead>
+                    <TableHead>토큰 (total_tokens)</TableHead>
+                    <TableHead>성공률</TableHead>
                   </TableRow>
-                ))}
-              </TableBody>
-            </Table>
+                </TableHeader>
+                <TableBody>
+                  {rows.map((row) => (
+                    <TableRow key={row.key} data-usage-key={row.key}>
+                      <TableCell className="font-mono text-xs">
+                        {row.key}
+                      </TableCell>
+                      <BarCell
+                        value={row.requests}
+                        max={maxRequests}
+                        column="requests"
+                      />
+                      <BarCell
+                        value={row.total_tokens}
+                        max={maxTokens}
+                        column="total_tokens"
+                      />
+                      <SuccessCell row={row} />
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </div>
           )}
         </>
       )}

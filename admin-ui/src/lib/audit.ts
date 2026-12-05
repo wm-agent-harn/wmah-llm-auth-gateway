@@ -1,0 +1,74 @@
+// How an audit event is shown: its outcome in the table, a one-line summary in the key
+// drawer, and every field in the event drawer. Pure: the event in.
+
+import type { AuditFilters } from "@/lib/api"
+import type { AuditEvent } from "@/lib/api-types"
+import { formatActor } from "@/lib/format"
+import { ACTION_LABELS, EVENT_KIND_LABELS, labelOf } from "@/lib/labels"
+
+/** The result column: the outcome fields that are set, joined. */
+export function eventOutcome(event: AuditEvent): string {
+  return (
+    [event.result, event.http_status, event.status_after]
+      .filter((part) => part !== null && part !== "")
+      .join(" · ") || "—"
+  )
+}
+
+/** One line for the key drawer's history: what happened, then the outcome and who did it. */
+export function eventSummary(event: AuditEvent): string {
+  const what = event.action
+    ? labelOf(ACTION_LABELS, event.action)
+    : (event.route ?? labelOf(EVENT_KIND_LABELS, event.event_kind))
+  const detail = [event.result, event.actor ? formatActor(event.actor) : null]
+    .filter((part): part is string => part !== null && part !== "")
+    .join(", ")
+  return detail ? `${what} · ${detail}` : what
+}
+
+export type EventField = {
+  // The backend's own field name; the actor's two parts as actor.kind and actor.id.
+  name: string
+  value: string | null
+  // The search filter this value can be put into, when there is one.
+  filter?: keyof AuditFilters
+}
+
+/** Every field of an event, in the backend's order, for the event drawer. */
+export function eventFields(event: AuditEvent): EventField[] {
+  const text = (value: string | number | null): string | null =>
+    value === null || value === "" ? null : String(value)
+  return [
+    { name: "stream_entry_id", value: event.stream_entry_id },
+    { name: "event_kind", value: event.event_kind },
+    { name: "phase", value: text(event.phase) },
+    { name: "occurred_at", value: event.occurred_at },
+    { name: "correlation_id", value: text(event.correlation_id) },
+    { name: "route", value: text(event.route) },
+    { name: "kid", value: text(event.kid), filter: "kid" },
+    { name: "owner", value: text(event.owner), filter: "owner" },
+    { name: "team", value: text(event.team), filter: "team" },
+    { name: "project", value: text(event.project) },
+    { name: "model", value: text(event.model) },
+    { name: "result", value: text(event.result) },
+    { name: "http_status", value: text(event.http_status) },
+    { name: "error_category", value: text(event.error_category) },
+    { name: "provider_status_code", value: text(event.provider_status_code) },
+    {
+      name: "provider_usage",
+      value:
+        event.provider_usage === null
+          ? null
+          : JSON.stringify(event.provider_usage),
+    },
+    { name: "action", value: text(event.action) },
+    { name: "actor.kind", value: text(event.actor?.kind ?? null) },
+    {
+      name: "actor.id",
+      value: text(event.actor?.id ?? null),
+      filter: "actor_id",
+    },
+    { name: "status_after", value: text(event.status_after) },
+    { name: "label", value: text(event.label) },
+  ]
+}

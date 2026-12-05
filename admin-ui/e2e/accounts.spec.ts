@@ -18,6 +18,9 @@ import {
 
 const TEAM = "e2e-team"
 
+// Base UI's toast viewport: the one live region every action result is announced in.
+const ANNOUNCEMENTS = { name: "Notifications" } as const
+
 test("create → offboard: the temporary password shown once, the person's keys revoked with the account", async ({
   page,
   lane,
@@ -44,6 +47,10 @@ test("create → offboard: the temporary password shown once, the person's keys 
   await expect(createDialog.getByTestId("one-time-value")).toHaveText(
     created.temporary_password
   )
+  // The result is announced by username — never by the temporary password.
+  const announced = page.getByRole("region", ANNOUNCEMENTS)
+  await expect(announced).toContainText(`${username} 생성됨`)
+  await expect(announced).not.toContainText(created.temporary_password)
   let events = await ledger.since(mark)
   expect(
     events.map((event) => [event.fields.action, event.fields.owner])
@@ -74,18 +81,32 @@ test("create → offboard: the temporary password shown once, the person's keys 
   await page.getByRole("button", { name: `${username} 오프보딩` }).click()
   const confirm = page.getByRole("alertdialog", { name: "오프보딩" })
   await expect(confirm).toContainText(username)
-  await confirm.getByRole("button", { name: "취소" }).click()
+  await confirm.getByRole("button", { name: "유지", exact: true }).click()
   await settle(page)
   expect(await ledger.since(mark)).toEqual([])
 
+  // The rare, severe action: confirmed only by typing the username exactly.
   await page.getByRole("button", { name: `${username} 오프보딩` }).click()
-  await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+  const typed = confirm.getByRole("textbox")
+  const confirmButton = confirm.getByRole("button", {
+    name: "오프보딩",
+    exact: true,
+  })
+  await expect(typed).toHaveValue("")
+  await expect(confirmButton).toBeDisabled()
+  await typed.fill(username.slice(0, -1))
+  await expect(confirmButton).toBeDisabled()
+  await typed.fill(username)
+  await confirmButton.click()
   await expect(confirm).toBeHidden()
   const result = page.getByTestId("offboard-result")
   await expect(result).toContainText(`${username} 오프보딩 완료`)
   await expect(result.getByTestId("offboard-revoked-count")).toHaveText("1")
   await expect(result).toContainText(held.kid)
   await expect(page.locator(`tr[data-username="${username}"]`)).toHaveCount(0)
+  // The row that opened the confirmation is gone: focus lands on the result.
+  await expect(result).toBeFocused()
+  await expect(announced).toContainText(`${username} 오프보딩 완료`)
 
   const route = `${ACCOUNTS_PATH}/${username}/offboard`
   events = await ledger.since(mark)
@@ -149,9 +170,11 @@ test("reset shows a new temporary password once; delete needs the confirmation a
   const since = Date.now()
   await page.getByRole("button", { name: `${username} 삭제` }).click()
   const confirm = page.getByRole("alertdialog", { name: "계정 삭제" })
-  await confirm.getByRole("button", { name: "삭제 확인" }).click()
+  await confirm.getByRole("button", { name: "계정 삭제", exact: true }).click()
   await expect(confirm).toBeHidden()
   await expect(page.locator(`tr[data-username="${username}"]`)).toHaveCount(0)
+  // The row that opened the confirmation is gone: focus lands on the account count.
+  await expect(page.getByTestId("account-count").locator("..")).toBeFocused()
   expect(
     traffic
       .apiRequests(since)
@@ -191,7 +214,8 @@ test("an offboarding the vault cannot finish keeps the confirmation open, names 
   const unjam = await ledger.jamRevokeOf(held.kid)
   try {
     await page.getByRole("button", { name: `${username} 오프보딩` }).click()
-    await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+    await confirm.getByRole("textbox").fill(username)
+    await confirm.getByRole("button", { name: "오프보딩", exact: true }).click()
     const refusal = confirm.locator('[data-error-code="offboard_incomplete"]')
     await expect(refusal).toContainText("오프보딩이 끝나지 않았습니다")
     await expect(refusal).toContainText(`남음: ${held.kid}`)
@@ -204,7 +228,7 @@ test("an offboarding the vault cannot finish keeps the confirmation open, names 
     await unjam()
   }
 
-  await confirm.getByRole("button", { name: "오프보딩 확인" }).click()
+  await confirm.getByRole("button", { name: "오프보딩", exact: true }).click()
   await expect(confirm).toBeHidden()
   const result = page.getByTestId("offboard-result")
   await expect(result).toContainText(`${username} 오프보딩 완료`)
