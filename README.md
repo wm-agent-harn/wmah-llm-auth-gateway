@@ -252,6 +252,18 @@ ASVS §6.2.5(역시 L1)가 문자 종류 강제를 금지하므로 위 검사 �
 
 목록의 출처·라이선스(SecLists, MIT)·선정 규칙·재현 명령은 데이터 파일 옆의 [`common_passwords.NOTICE.md`](src/llm_auth_gateway/data/common_passwords.NOTICE.md)에 있습니다. 게이트웨이 런타임은 이 목록을 네트워크에서 가져오지 않습니다 — `tests/security/test_password_check_is_offline.py`가 새 인터프리터에서 임포트해 네트워크 모듈이 하나도 적재되지 않는지 확인합니다.
 
+### 개발자 콘솔 페이지 전달
+
+`/console`은 외부 origin을 하나도 쓰지 않는 단일 HTML 페이지입니다. 페이지와 함께 오가는 것은 아래가 전부입니다.
+
+| 항목 | 내용 |
+|---|---|
+| `GET /console` 응답 헤더 | `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`. 1회성 secret과 key 폐기 확인 dialog가 있는 페이지라, 다른 사이트가 iframe에 넣고 그 위를 덮어 누르게 하는 것(clickjacking)을 막습니다. `<meta>` CSP는 `frame-ancestors`를 담을 수 없어 응답 헤더로 보내며, 헤더 CSP에는 이 지시어 하나만 있고 나머지 정책은 meta CSP에 있습니다 — 브라우저는 둘 다 적용합니다. `X-Frame-Options`는 `frame-ancestors`를 모르는 브라우저용입니다 |
+| 페이지 CSP(meta) | `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'`. 폰트 때문에 늘어난 것은 `font-src 'self'` 하나이고, 외부 origin과 `data:`는 없습니다 |
+| `GET /console/fonts/pretendard-std-1.3.9.woff2` | 화면 글꼴(Pretendard Std variable, woff2 한 파일 291,680 B)을 **같은 origin**에서 서빙합니다. `content-type: font/woff2`, `cache-control: public, max-age=31536000, immutable`, `x-content-type-options: nosniff`. **경로에 버전이 있는 이유**: 1년 immutable 캐시라 한 URL 뒤의 바이트는 바뀌면 안 됩니다. 파일을 바꿀 때는 새 버전 경로와 NOTICE의 버전·sha256을 한 변경에서 함께 바꾸며, 테스트가 경로의 버전을 NOTICE의 Package 행과 대조합니다(`tests/unit/test_console_font_route.py`). 세션 없이 응답합니다. 라우터 수준의 Origin 검사는 이 경로에도 걸리지만 GET은 상태를 바꾸지 않으므로 그대로 통과합니다. 핸들러가 인자를 받지 않아 함께 실려 오는 콘솔 쿠키(`path=/console`)를 읽지 않으며 `set-cookie`도 내지 않습니다. 파일이 패키지에 없으면 게이트웨이는 import 시점에 기동을 거부합니다(흔한 비밀번호 목록과 같은 fail-fast). 출처·재현 절차·sha256은 [`src/llm_auth_gateway/data/fonts/PretendardStd.NOTICE.md`](src/llm_auth_gateway/data/fonts/PretendardStd.NOTICE.md), 라이선스는 SIL Open Font License 1.1(OFL-1.1, 같은 폴더의 `PretendardStd.LICENSE.txt`)입니다 |
+| key 응답의 `remaining_days` | `GET /console/keys`, `POST /console/keys`, `POST /console/keys/{kid}/revoke`가 돌려주는 각 key에 `remaining_days`(정수 또는 `null`)가 있습니다. 활성 key만 값이 있고(남은 시간을 일 단위로 올림 — 활성이면 1 이상), 그 밖의 상태는 `null`입니다. 응답 시점의 서버 시계로 계산하며 관리 앱의 남은 일수와 같은 규칙입니다(`vault.remaining_days`, `tests/unit/test_key_remaining_days.py`). 화면은 이 값이 7 이하인 활성 key에 「만료 임박」 badge를 붙입니다 — 관리 앱 `EXPIRING_SOON_DAYS`와 같은 수이며 테스트로 고정되어 있습니다 |
+| 1회성 secret의 「복사」 | 「복사」는 secret을 **OS 클립보드**에 넣으므로, 그 뒤로는 클립보드 기록이나 기기 간 클립보드 동기화에 남을 수 있고 이 페이지는 그것을 지울 수 없습니다 — 사람이 직접 누를 때만 일어나는, 알고 받아들인 동작입니다. 복사가 거부되면 그 사실을 알리고 secret은 화면에 남아 직접 선택할 수 있습니다 |
+
 ### 개발자 콘솔의 의도적 트레이드오프
 
 MVP에서 아래 네 가지는 **알고 받아들인 잔여 위험**입니다. 누락이 아니므로, 고치려면 먼저 이 절을 갱신하세요.
@@ -301,22 +313,22 @@ in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니
 
 ## 개발자 콘솔 접근성
 
-`/console` 페이지는 **WCAG 2.2 Level AA에 적합**합니다(2026-08-20 평가).
+`/console` 페이지는 **WCAG 2.2 Level AA에 적합**합니다(2026-12-05 평가 — 한국어 화면·B 팔레트·폐기 확인 dialog·1회성 secret 패널로 바뀐 뒤 다시 잰 결과. 최초 평가 2026-08-20).
 
 WCAG 2.2 §5.2.1은 적합성 레벨을 *"met in full"*로 규정하고 §5.2.2는 *"cannot be achieved if part of a web page is excluded"*라고 못박습니다. 따라서 이 선언은 일부 항목만 고친 결과가 아니라 Level A·AA 전 항목을 훑은 결과입니다. 공식 부분 적합성 진술(§5.4 third-party content / §5.5 language)은 둘 다 *"does not conform"*으로 시작하는 비준수 선언이라 여기에 해당하지 않습니다.
 
 | 항목 | 내용 |
 |---|---|
-| 대상 | `GET /console` 단일 페이지. 로그인 → 키 발급 → 폐기 → 비밀번호 변경 흐름이 이 한 페이지 안에서 닫히므로 §5.2.3(complete processes)상 자기완결적입니다 |
+| 대상 | `GET /console` 단일 페이지(글꼴 `GET /console/fonts/…`는 이 페이지의 리소스). 로그인 → key 발급과 1회성 secret 복사·닫기 → 확인 dialog를 거친 key 폐기 → 비밀번호 변경(성공하면 모든 session에서 로그아웃)까지 이 한 페이지 안에서 닫히므로 §5.2.3(complete processes)상 자기완결적입니다 |
 | 범위 밖 | `/admin/*`는 `curl` 전용이라 UI가 없습니다. [관리 앱](#관리-앱)(`admin-ui/`)은 별도 프로세스가 별도 origin에서 서빙하는 별개 페이지라 이 선언에 들지 않으며, **접근성 평가를 하지 않았습니다**. `wmah-ops-console`은 별도 제품입니다 |
-| 평가 방법 | Chromium 실측(대비·타깃 크기·포커스 표시·포커스 순서·reflow·텍스트 확대) + 마크업 검사(레이블·role·autocomplete·언어) + 해당없음 판정(미디어·다중 페이지 SC) |
-| 회귀 방지 | `tests/security/test_console_page_invariants.py` — **마크업만** 고정합니다. 아래 측정값은 렌더링 결과라 이 테스트가 지키지 못하므로, CSS를 바꾸면 다시 재야 합니다 |
+| 평가 방법 | 실제 게이트웨이(일회용 Redis)에 Chromium(headless shell 153.0.8010.12)으로 접속한 실측 — 대비·타깃 크기·포커스 표시·포커스 순서·reflow·텍스트 확대(1.4.4)·텍스트 간격(1.4.12)·포커스 가림(2.4.11). 밝은/어두운 테마 각각, 로그인 전·로그인 후·secret 패널 열림(비밀번호 변경 펼침)·폐기 dialog 열림 네 상태에서 잽니다 + 마크업 검사(레이블·role·autocomplete·언어) + 해당없음 판정(미디어·다중 페이지 SC) |
+| 회귀 방지 | `tests/security/test_console_page_invariants.py`, `tests/security/test_console_page_presentation.py`, `tests/unit/test_console_page_behaviour.py` — **마크업·CSS·스크립트의 모양만** 고정합니다. 아래 측정값은 렌더링 결과라 이 테스트가 지키지 못하므로, CSS를 바꾸면 다시 재야 합니다 |
 
 WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. 그 형식으로 다시 적으면:
 
 | 필수 항목 | 값 |
 |---|---|
-| 선언 일자 | 2026-08-20 |
+| 선언 일자 | 2026-12-05 |
 | 지침 제목·버전·URI | Web Content Accessibility Guidelines (WCAG) 2.2, W3C Recommendation — https://www.w3.org/TR/WCAG22/ |
 | 충족 등급 | Level AA |
 | 대상 웹 페이지 | `GET /console` — 개발자 셀프서비스 콘솔 단일 페이지 |
@@ -324,25 +336,60 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 
 의존 기술은 모두 접근성 지원(accessibility-supported) 기술이며, 스크립트가 비활성일 때 이 페이지는 기능하지 않습니다 — 콘솔은 스크립트에 의존하는 애플리케이션입니다.
 
-감사에서 **4건이 실패**했고 모두 수정했습니다.
+최초 감사(2026-08-20)에서 **4건이 실패**했고 모두 수정했습니다. 수정 칸은 지금의 구현입니다.
 
 | SC | 등급 | 실패 내용 | 수정 |
 |---|---|---|---|
-| 4.1.3 Status Messages | AA | 동적 텍스트가 쓰이는 6곳 중 4곳에 live region이 없었습니다. 가장 무거운 사례는 **1회성 secret** — 한 번만 표시되고 다시 꺼낼 수 없는 값이 보조기술에 무음으로 나타났습니다 | 에러에 `role="alert"`, secret·상태에 `role="status"`를 **정적 마크업에** 선언 |
-| 4.1.2 Name, Role, Value | A | 키 표의 Revoke 버튼이 전부 접근명 `"Revoke"` 하나였습니다(실측: 버튼 2개, distinct 1개) | 버튼마다 `aria-label="Revoke key <kid>"` |
+| 4.1.3 Status Messages | AA | 동적 텍스트가 쓰이는 6곳 중 4곳에 live region이 없었습니다. 가장 무거운 사례는 **1회성 secret** — 한 번만 표시되고 다시 꺼낼 수 없는 값이 보조기술에 무음으로 나타났습니다 | 에러에 `role="alert"`, secret·상태에 `role="status"`를 **정적 마크업에** 선언. secret 영역(`#secret-box`)에는 경고 문구와 secret만 두고, 복사 결과는 그 밖의 `#copy-status`(`role="status"`)에 알립니다 — `role="status"`는 암묵적으로 `aria-atomic`이라 영역 안의 글자가 바뀌면 secret 전체를 다시 읽기 때문입니다(실측: secret을 쓴 뒤 복사 성공·거부를 거치는 동안 `#secret-box` 변경 0건) |
+| 4.1.2 Name, Role, Value | A | 키 표의 Revoke 버튼이 전부 접근명 `"Revoke"` 하나였습니다(실측: 버튼 2개, distinct 1개) | 버튼마다 `aria-label="key 폐기: <kid>"` — 보이는 글자 「폐기」를 포함합니다(2.5.3) |
 | 1.4.10 Reflow | AA | 320px에서 페이지 전체가 가로 스크롤됐습니다(`scrollWidth` 690). 6열 표는 2차원 레이아웃 예외에 해당하지만 **페이지는 예외가 아닙니다** | 표를 `overflow-x` 컨테이너에 담고 `fieldset { min-width: 0 }`. `overflow-x`만으로는 부족합니다 — fieldset 기본값 `min-inline-size: min-content`가 표의 고유 너비까지 늘어나 스크롤 컨테이너가 내용보다 좁아지지 않습니다. 수정 후 `scrollWidth` 320 |
-| 3.3.4 Error Prevention | AA | 키 폐기가 확인 없이 즉시 실행됐습니다. 되돌릴 수 없고, 그 키를 쓰던 모든 소비자를 다시 발급해야 합니다 | 실행 전 확인 절차(SC가 허용하는 reversible / checked / **confirmed** 중 confirmed) |
+| 3.3.4 Error Prevention | AA | 키 폐기가 확인 없이 즉시 실행됐습니다. 되돌릴 수 없고, 그 키를 쓰던 모든 소비자를 다시 발급해야 합니다 | 실행 전 확인 절차(SC가 허용하는 reversible / checked / **confirmed** 중 confirmed). 네이티브 `<dialog>`(`showModal()`)가 kid와 결과(되돌릴 수 없음, 그 key를 쓰는 모든 곳이 즉시 인증 실패)를 보여 주고, 결과로 이름 붙인 두 버튼 「유지」(처음 포커스)와 「key 폐기」 중 「key 폐기」만 폐기합니다. **Esc는 취소**이며 포커스는 그 행의 「폐기」 버튼으로 돌아갑니다(실측: Esc 뒤 `POST …/revoke` 0건) |
 
-통과한 항목의 실측값입니다. 이 페이지는 `color-scheme: light dark`를 선언하므로 **두 렌더링 모두**가 선언 범위에 들어갑니다 — 둘 다 쟀습니다.
+2026-12-05 재평가에서는 **2건이 실패**하고 **1건의 결함**이 나왔으며, 모두 고친 뒤 다시 쟀습니다.
+
+| SC | 등급 | 실패·결함 내용 | 수정 |
+|---|---|---|---|
+| 1.4.10 Reflow | AA | 실패. 로그인 후 320px에서 페이지가 다시 가로 스크롤됐습니다(`scrollWidth` 513). 만료 칸의 날짜와 남은 일수 사이에 둔 화면 밖 텍스트(`.visually-hidden`, `position: absolute`)는 기준이 될 위치 지정 조상이 없어 페이지 기준으로 놓였고, 그래서 표 스크롤 컨테이너의 clip을 벗어나 페이지 폭을 늘렸습니다 | `.table-scroll`에 `position: relative` — 그 텍스트의 containing block이 되어 clip 안으로 들어옵니다. 수정 후 네 상태 모두 `scrollWidth` 320 |
+| 1.4.3 Contrast (Minimum) | AA | 실패. 입력란 placeholder가 브라우저 기본 회색 한 색(`#757575`)이라 어두운 테마 배경 `#0E141D`에서 4.01:1이었습니다 | `input::placeholder`에 `.note`와 같은 색(밝음 `#5A6472`, 어두움 `#9AA6B5`)과 `opacity: 1`. 수정 후 6:1 / 7.48:1 |
+| 1.4.4 Resize Text | AA | 결함(브라우저 확대로는 충족). 글자 크기만 키우는 확대(루트 `font-size: 200%`)에서 본문·버튼·입력란이 15px 그대로였고 표 칸만 커졌습니다 — 본문 글꼴 크기가 `15px`로 고정돼 있었습니다 | 본문을 `.9375rem`(기본 크기에서는 그대로 15px)으로 바꾸고, 모든 글꼴 크기를 rem/em으로 고정(`test_every_font_size_follows_the_readers_text_size`). 수정 후 같은 확대에서 본문·버튼·입력란 15→30px |
+
+통과한 항목의 실측값입니다. 이 페이지는 `color-scheme: light dark`를 선언하므로 **두 렌더링 모두**가 선언 범위에 들어갑니다 — 둘 다 쟀습니다. 대비는 각 항목에서 잰 값 중 가장 낮은 값입니다.
 
 | 항목 | 밝은 테마 | 어두운 테마 | 요구 |
 |---|---|---|---|
-| 1.4.3 본문 대비 | 21:1 | 18.73:1 | 4.5:1 |
-| 1.4.3 반투명 `.note` (12.8px) | 10.41:1 | 10.71:1 | 4.5:1 |
-| 1.4.11 input 테두리 | 4.54:1 | 5.08:1 | 3:1 |
-| UA canvas | `#ffffff` | `#121212` | — |
+| 1.4.3 본문(label·legend·표 칸·「비밀번호 변경」·오류 문구) | 18.05:1 | 15.42:1 | 4.5:1 |
+| 1.4.3 `.note`·표 머리글·「N일 남음」 (13.6px) | 6:1 | 7.48:1 | 4.5:1 |
+| 1.4.3 placeholder | 6:1 | 7.48:1 | 4.5:1 |
+| 1.4.3 badge 「활성」 글자/바탕 | 4.71:1 | 7.01:1 | 4.5:1 |
+| 1.4.3 badge 「만료 임박」 | 4.83:1 | 5.27:1 | 4.5:1 |
+| 1.4.3 badge 「교체됨」·「폐기됨」·「만료됨」 | 5.6:1 | 6.85:1 | 4.5:1 |
+| 1.4.3 주 버튼(로그인·발급·비밀번호 바꾸기) | 5.18:1 | 5.54:1 | 4.5:1 |
+| 1.4.3 행 「폐기」(파괴적, 테두리형) | 5.52:1 | 5.8:1 | 4.5:1 |
+| 1.4.3 dialog 「key 폐기」(파괴적, 채움) | 5.52:1 | 6.33:1 | 4.5:1 |
+| 1.4.3 dialog 제목·본문·「유지」 | 18.05:1 | 14.14:1 | 4.5:1 |
+| 1.4.3 상단 바(`#16202E`, 두 테마 같은 색): 「로그인 계정」 / 제목·계정 이름·「로그아웃」 | 10.84:1 / 16.4:1 | 10.84:1 / 16.4:1 | 4.5:1 |
+| 1.4.3 secret 패널(두 테마 같은 어두운 면): 경고 / secret 값 / 「복사」 / 「다 저장했어요, 닫기」 | 10.7 / 11.33 / 5.54 / 16.4 :1 | 10.7 / 11.33 / 5.54 / 16.4 :1 | 4.5:1 |
+| 1.4.11 input 테두리(바깥·안쪽 배경 모두) | 6:1 | 5.14:1 | 3:1 |
+| 1.4.11 「비밀번호 표시」 체크박스 경계 — 픽셀 측정(해제 / 선택) | 4.54:1 / 5.18:1 | 5.01:1 / 5.54:1 | 3:1 |
+| 1.4.11 포커스 표시 대 인접 배경 — 계산값 최소 | 5.18:1 | 5.08:1 | 3:1 |
+| 1.4.11 포커스 표시 — 픽셀 측정(포커스 전후 테두리 밖 1–5px 띠, 바뀐 픽셀 대비의 중앙값) 최소 | 5.18:1 | 5.08:1 | 3:1 |
+| 페이지 배경 | `#FFFFFF` | `#0E141D` | — |
 
-테마 무관 항목: 타깃 크기 최소 80×39(요구 24×24), 보이는 focusable **10/10** 포커스 표시자, 로그인 전 숨은 영역 도달 **0건**.
+배치·조작 항목은 두 테마에서 같은 결과였습니다(어두운 테마 측정 때는 key가 하나 더 있어 정지점이 하나씩 많습니다).
+
+| 항목 | 결과 | 요구 |
+|---|---|---|
+| 2.5.8 타깃 크기 | 최소 24×24(「비밀번호 표시」 체크박스). 이번에 생긴 컨트롤: 「비밀번호 변경」 `<summary>` 594×46.5, 「복사」 58.8×37.3, 「다 저장했어요, 닫기」 154.8×37.3, 「유지」 58.8×37.3, 「key 폐기」 87.8×37.3, 행 「폐기」 48.8×36, 「로그아웃」 86.8×37.3 | 24×24 |
+| 2.4.7 포커스 표시 | 네 상태의 Tab 정지점 전부 — 밝음 34/34, 어두움 36/36(계산값과 픽셀 측정 모두) | 전부 |
+| 2.4.3 포커스 순서 | Tab 순서 = DOM 순서 = 읽는 순서, 네 상태 모두 일치. 900px 이상 두 열에서도 왼쪽 열(「내 API key」 → 「비밀번호 변경」) 다음 오른쪽 열(「새 API key 발급」 → secret 패널)이며 CSS로 순서를 바꾸지 않습니다. 로그인 후: 「로그아웃」 → key 표(스크롤 영역) → 행 「폐기」들 → 「비밀번호 변경」(펼치면 세 입력란 → 「비밀번호 표시」 → 「비밀번호 바꾸기」) → project → label → 「발급」 → 「복사」 → 「다 저장했어요, 닫기」. dialog가 열리면 Tab은 「유지」와 「key 폐기」만 돕니다(한 바퀴에 한 번 `<body>`를 지남 — 포커스가 브라우저 UI로 나가는 자리이며 JS focus trap은 두지 않았습니다) | 예상 순서 |
+| 2.4.11 Focus Not Obscured | 포커스된 요소의 중심을 hit-test하면 그 요소 자신 — 34/34, 36/36. 상단 바는 sticky/fixed가 아닙니다 | 전부 |
+| 1.4.10 Reflow | 320px: 네 상태 모두 `scrollWidth` 320. 900px·1280px: 가로 스크롤 없음 | 320 |
+| 1.4.4 (i) 640px 뷰포트·기본 글자 크기(1280px 화면의 200% 확대와 같음) | 잘린 글자 0, 겹친 글자 0, 잃은 컨트롤 0, `scrollWidth` 640(네 상태) | 0 |
+| 1.4.4 (ii) 1280px·루트 `font-size: 200%`(글자만 확대) | 잘림 0, 겹침 0, 잃은 컨트롤 0. 본문·버튼·입력란 15→30px, 표 칸 12.8→25.6px | 0 |
+| 1.4.12 Text Spacing(줄 간격 1.5, 문단 뒤 2em, 자간 .12em, 어간 .16em; 320px·1280px) | `overflow: hidden`/`clip`인 요소(`.visually-hidden` 제외) 중 내용이 넘친 것 0, 잘림·겹침·잃은 컨트롤 0 | 0 |
+| 숨은 영역 도달 | 로그인 전 0, 로그아웃되어 로그인 폼으로 돌아온 뒤 0 | 0 |
+
+**언어(3.1.1·3.1.2)**: 페이지는 `<html lang="ko">`입니다. 화면에 섞인 영어 낱말(key, kid, project, label, session, secret, API key)은 3.1.2가 예외로 두는 *technical terms*라 `lang`을 따로 달지 않습니다.
 
 `#who`(로그인 사용자 표시)에는 live region을 두지 않았습니다. 로그인 성공은 화면 전체가 바뀌는 **컨텍스트 변경**이지 그 자리에서 일어나는 상태 변경이 아니라, 4.1.3이 겨냥하는 대상이 아닙니다.
 
