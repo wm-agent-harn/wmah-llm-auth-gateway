@@ -187,7 +187,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 
 ### 관리 앱 조회 API (감사 DB)
 
-모두 세션이 필요한 `GET`이고, `since`·`until`(UTC 오프셋 포함, `since` 포함·`until` 제외)이 필수입니다. 읽기 전용 트랜잭션으로 `lag_audit.usage_events`만 읽습니다(`admin_app/audit_pg.py`).
+모두 세션이 필요한 `GET`이고, `since`·`until`(UTC 오프셋 포함, `since` 포함·`until` 제외)이 필수입니다. 읽기 전용 트랜잭션으로 `lag_audit.usage_events`만 읽습니다(`admin_app/audit_pg.py`). 감사 DB 조회는 모두 — 차트뿐 아니라 `/api/audit`·`/api/usage/summary`도 — 그 트랜잭션에 한정된 `statement_timeout` 10초(`PG_STATEMENT_TIMEOUT_SECONDS`)를 걸고 실행하며, 이를 넘긴 조회는 취소되어 `503 audit_database_unavailable`입니다.
 
 | 경로 | 추가 파라미터 | 응답 |
 |---|---|---|
@@ -199,8 +199,8 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 
 - 두 차트 조회(`histogram`, `timeseries`)는 구간을 **운영자의 시간대**(`tz`)에 맞춥니다 — `hour`·`day`는 그 시간대의 정시·자정(`date_trunc(…, tz)`), `6h`는 `since`가 속한 날의 현지 자정부터 6시간씩(`date_bin`)입니다. `start`는 그 시간대의 오프셋을 단 ISO 시각입니다.
 - 빈 구간도 0으로 돌려주므로 축이 끊기지 않습니다. 사용량은 `summary`와 같이 `proxy_usage`의 `outcome`만 세고, 토큰은 `provider_usage.total_tokens`가 숫자일 때만 더합니다.
-- `group_by=kid`는 기간 전체의 요청 수가 많은 kid `top`개를 그 순서대로(같으면 kid 순, `summary`와 같은 순서) 한 계열씩 주고, 나머지 kid는 모두 합친 계열 하나(`other: true`, 합친 kid 수 `folded`)로 줍니다. 나머지가 없으면 그 계열은 없습니다. `summary`처럼 kid가 없는 결과는 세지 않습니다 — 그래서 계열의 합은 묶지 않은 응답보다 작을 수 있습니다. 묶을 열은 코드의 고정 목록에서만 고릅니다.
-- 거부: 이 호스트의 tz 데이터베이스에 없는 이름은 `400 invalid_timezone`, 구간이 744개(한 달치 시간)를 넘으면 `400 period_too_long_for_bucket`, 그 zone 에서 구간이 1년 이전이나 9999년 이후로 넘어가면(예: `since` 0001-01-01Z 를 America/New_York 로) `400 period_out_of_range`, 오프셋 없는 기간은 `400 period_needs_utc_offset`, 끝이 시작보다 앞서면 `400 period_empty`, 없는 `bucket`은 `422`입니다.
+- `group_by=kid`는 기간 전체의 요청 수가 많은 kid `top`개를 그 순서대로(같으면 kid 의 code point 순. `summary`는 동률을 DB collation 으로 정렬하므로, 동률이 top-N 경계에 걸리면 두 응답의 kid 가 다를 수 있습니다) 한 계열씩 주고, 나머지 kid는 모두 합친 계열 하나(`other: true`, 합친 kid 수 `folded`)로 줍니다. 나머지가 없으면 그 계열은 없습니다. `summary`처럼 kid가 없는 결과는 세지 않습니다 — 그래서 계열의 합은 묶지 않은 응답보다 작을 수 있습니다. 묶을 열은 코드의 고정 목록에서만 고릅니다.
+- 거부: 이 호스트 또는 PostgreSQL 의 tz 데이터베이스에 없는 이름(PostgreSQL 쪽은 기간에 행이 있을 때 드러남)과 `UTC` 외에 Area/Location 꼴이 아닌 이름(예: `CET` — PostgreSQL 이 DST 없는 고정 오프셋 약어로 읽음)은 `400 invalid_timezone`, 구간이 744개(한 달치 시간)를 넘으면 `400 period_too_long_for_bucket`, 그 zone 에서 구간이 1년 이전이나 9999년 이후로 넘어가면(예: `since` 0001-01-01Z 를 America/New_York 로) `400 period_out_of_range`, 오프셋 없는 기간은 `400 period_needs_utc_offset`, 끝이 시작보다 앞서거나 같으면 `400 period_empty`, 없는 `bucket`은 `422`입니다.
 
 ### 관리 앱 환경 변수
 
