@@ -315,12 +315,12 @@ async def current_session(
     return {"username": account.username, "team": account.team}
 
 
-def _key_payload(record: SecretRecord) -> dict[str, Any]:
+def _key_payload(record: SecretRecord, now: datetime) -> dict[str, Any]:
     """The console projection of a key. No owner, no team, no verifier — a caller only ever
-    sees their own keys, so echoing the scope back adds nothing and widens the surface."""
-    # One clock for both fields. Read separately, a key expiring between the two reads would
-    # come back "active" with remaining_days None.
-    now = datetime.now(UTC)
+    sees their own keys, so echoing the scope back adds nothing and widens the surface.
+
+    `now` comes from the handler, which reads the clock once per response, as the admin
+    app's `_key(record, now)` does."""
     return {
         "kid": record.kid,
         "project": record.project,
@@ -343,7 +343,11 @@ async def list_my_keys(
     records = await vault.list_secret_records_for_subject(
         team=account.team, owner=account.username
     )
-    return {"keys": [_key_payload(record) for record in records]}
+    # One clock for the whole response, so status and remaining_days agree on every key and
+    # every key is judged at the same instant. Read per key or per field, a key expiring
+    # between two reads would come back "active" with remaining_days None.
+    now = datetime.now(UTC)
+    return {"keys": [_key_payload(record, now) for record in records]}
 
 
 @router.post(
@@ -402,7 +406,7 @@ async def issue_my_key(
         record=record,
     )
 
-    issued = _key_payload(record)
+    issued = _key_payload(record, datetime.now(UTC))
     issued["secret"] = parts.raw_secret
     return issued
 
@@ -436,7 +440,7 @@ async def revoke_my_key(
         correlation_id=new_correlation_id(),
         record=record,
     )
-    return _key_payload(record)
+    return _key_payload(record, datetime.now(UTC))
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
