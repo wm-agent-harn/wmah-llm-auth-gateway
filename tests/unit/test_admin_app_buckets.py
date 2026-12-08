@@ -251,18 +251,18 @@ def _hours(count: int) -> list[datetime]:
     return bucket_starts("hour", since, since + timedelta(hours=count), SEOUL, since)
 
 
-def _row(key: str, hour: int, requests: int, successes: int = 0):
-    # As PostgreSQL returns it: the bucket start in UTC.
+def _row(key: str, rank: int, hour: int, requests: int, successes: int = 0):
+    # As PostgreSQL returns it: the key's rank over the period, the bucket start in UTC.
     start = datetime(2026, 12, 3, hour, 0, tzinfo=SEOUL).astimezone(UTC)
-    return key, start, {"requests": requests, "successes": successes}
+    return key, rank, start, {"requests": requests, "successes": successes}
 
 
-def test_the_keys_with_most_requests_lead_in_order_and_the_rest_fold_into_other() -> None:
+def test_the_keys_ranked_first_lead_in_order_and_the_rest_fold_into_other() -> None:
     rows = [
-        _row("a", 9, 1), _row("a", 10, 1),  # 2
-        _row("b", 9, 5, 5),  # 5
-        _row("c", 10, 3),  # 3
-        _row("d", 9, 1), _row("e", 10, 1, 1),  # 1 each, folded
+        _row("a", 3, 9, 1), _row("a", 3, 10, 1),  # 2
+        _row("b", 1, 9, 5, 5),  # 5
+        _row("c", 2, 10, 3),  # 3
+        _row("d", 4, 9, 1), _row("e", 5, 10, 1, 1),  # 1 each, folded
     ]
 
     series = fold_series(_hours(2), rows, 3, ZERO, SEOUL)
@@ -278,20 +278,21 @@ def test_the_keys_with_most_requests_lead_in_order_and_the_rest_fold_into_other(
     ]
 
 
-def test_a_tie_in_requests_is_ordered_by_key_in_code_point_order() -> None:
-    rows = [_row("zeta", 9, 2), _row("alpha", 9, 2), _row("mid", 9, 1)]
+def test_the_order_is_the_rank_the_query_gave_never_the_keys_own() -> None:
+    # A tie in requests is the database's to break (its collation, as the summary's): here it
+    # ranked "zeta" before "alpha", and neither code-point nor any other key order overrides it.
+    rows = [_row("zeta", 1, 9, 2), _row("alpha", 2, 9, 2), _row("mid", 3, 9, 1)]
 
     series = fold_series(_hours(1), rows, 2, ZERO, SEOUL)
 
-    assert [item["key"] for item in series] == ["alpha", "zeta", None]
+    assert [item["key"] for item in series] == ["zeta", "alpha", None]
     assert series[-1]["folded"] == 1
-    # Code points, not a collation: "B" (U+0042) comes before "a" (U+0061).
-    mixed = fold_series(_hours(1), [_row("ka", 9, 2), _row("kB", 9, 2)], 2, ZERO, SEOUL)
-    assert [item["key"] for item in mixed] == ["kB", "ka"]
+    mixed = fold_series(_hours(1), [_row("kB", 2, 9, 2), _row("ka", 1, 9, 2)], 2, ZERO, SEOUL)
+    assert [item["key"] for item in mixed] == ["ka", "kB"]
 
 
 def test_no_other_series_when_every_key_leads_and_none_at_all_without_rows() -> None:
-    rows = [_row("a", 9, 1), _row("b", 10, 2)]
+    rows = [_row("a", 2, 9, 1), _row("b", 1, 10, 2)]
 
     series = fold_series(_hours(2), rows, 3, ZERO, SEOUL)
 
@@ -301,22 +302,22 @@ def test_no_other_series_when_every_key_leads_and_none_at_all_without_rows() -> 
 
 
 def test_every_series_has_every_bucket_and_they_add_up_to_the_rows() -> None:
-    rows = [_row(key, 9 + index % 3, index + 1) for index, key in enumerate("abcdefg")]
+    rows = [_row(key, 7 - index, 9 + index % 3, index + 1) for index, key in enumerate("abcdefg")]
 
     series = fold_series(_hours(3), rows, 3, ZERO, SEOUL)
 
     assert all(len(item["points"]) == 3 for item in series)
     total = sum(point["requests"] for item in series for point in item["points"])
-    assert total == sum(counts["requests"] for _key, _start, counts in rows)
+    assert total == sum(counts["requests"] for _key, _rank, _start, counts in rows)
 
 
 def test_a_start_only_one_key_has_is_in_every_series_so_all_share_one_axis() -> None:
     # 09:30 starts no hour: a bucket the query found that the axis did not predict.
     stray = datetime(2026, 12, 3, 9, 30, tzinfo=SEOUL).astimezone(UTC)
     rows = [
-        _row("a", 9, 3), ("a", stray, {"requests": 1, "successes": 0}),  # 4
-        _row("b", 10, 2),  # 2
-        _row("c", 9, 1),  # 1, folded
+        _row("a", 1, 9, 3), ("a", 1, stray, {"requests": 1, "successes": 0}),  # 4
+        _row("b", 2, 10, 2),  # 2
+        _row("c", 3, 9, 1),  # 1, folded
     ]
 
     series = fold_series(_hours(2), rows, 2, ZERO, SEOUL)

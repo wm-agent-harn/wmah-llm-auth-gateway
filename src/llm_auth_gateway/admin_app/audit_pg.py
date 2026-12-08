@@ -221,26 +221,25 @@ def fill_buckets(
 
 def fold_series(
     starts: list[datetime],
-    rows: Iterable[tuple[str, datetime, Mapping[str, int]]],
+    rows: Iterable[tuple[str, int, datetime, Mapping[str, int]]],
     top: int,
     zero: Mapping[str, int],
     zone: ZoneInfo,
 ) -> list[dict[str, Any]]:
-    """Per-key series from (key, bucket start, counts) rows: the `top` keys with the most
-    requests over the whole period (ties by key in code-point order; summary() orders its ties
-    in SQL, by the database's collation, so on a tie at the top-N edge the two can differ),
-    each its own series in that order, then one "other" series summing every remaining key --
-    with how many keys it folded -- when there is any. Every series is zero-filled like the
-    rest, over one axis, so all have the same starts."""
+    """Per-key series from (key, rank, bucket start, counts) rows. The rank is the query's
+    (`_bucket_rows`): 1 for the key with the most outcomes over the whole period, ties by key in
+    the database's collation -- the order summary() lists the same keys in, so the leading keys
+    and their order are the summary's. The `top` keys ranked first each get a series, in rank
+    order, then one "other" series sums every remaining key -- with how many keys it folded --
+    when there is any. Every series is zero-filled like the rest, over one axis, so all have the
+    same starts."""
     rows = list(rows)
-    totals: dict[str, int] = {}
-    for key, _start, counts in rows:
-        totals[key] = totals.get(key, 0) + counts["requests"]
-    ranked = sorted(totals, key=lambda key: (-totals[key], key))
+    ranks = {key: rank for key, rank, _start, _counts in rows}
+    ranked = sorted(ranks, key=ranks.__getitem__)
     leaders, folded = ranked[:top], ranked[top:]
     found: dict[str | None, dict[datetime, dict[str, int]]] = {key: {} for key in leaders}
     found[None] = {}
-    for key, start, counts in rows:
+    for key, _rank, start, counts in rows:
         series = found[key] if key in found else found[None]
         merged = series.setdefault(start.astimezone(UTC), dict(zero))
         for name in zero:
@@ -422,7 +421,12 @@ limit %(limit)s
         group: str | None = None,
     ) -> tuple[list[datetime], list[dict[str, Any]]]:
         """The bucket starts of the period and the query's rows: one per bucket, or per
-        bucket and `group` value (as `key`) when a group column is given."""
+        bucket and `group` value (as `key`) when a group column is given.
+
+        A grouped row also carries its key's `rank` over the whole period, ranked as
+        summary() orders its rows -- most outcomes first, ties by key -- and in the same SQL,
+        so a tie is broken by the database's collation on both reads, never by Python's
+        code-point order on one of them."""
         # Computed before any connection: a period too long for its bucket, or one whose
         # buckets reach past the years a datetime holds, costs no query. The starts are kept
         # as the UTC instants the buckets are keyed by, so a start that has none (the first
@@ -437,12 +441,22 @@ limit %(limit)s
             raise PeriodOutOfRangeError(bucket) from None
         conditions = ["occurred_at >= %(since)s", "occurred_at < %(until)s", *where]
         keyed = "" if group is None else f", {group} as key"
+        # The key's outcomes over the period: its count in every bucket, summed per key.
+        period_total = (
+            "" if group is None else f", sum(count(*)) over (partition by {group}) as period_total"
+        )
         query = (
-            f"select {BUCKET_SQL[bucket]} as start{keyed}, {select} "
+            f"select {BUCKET_SQL[bucket]} as start{keyed}, {select}{period_total} "
             "from lag_audit.usage_events "
             f"where {' and '.join(conditions)} "
             f"group by {'1' if group is None else '1, 2'}"
         )
+        if group is not None:
+            # dense_rank: every row of one key gets that key's one rank.
+            query = (
+                "select by_bucket.*, dense_rank() over (order by period_total desc, key) as rank "
+                f"from ({query}) as by_bucket"
+            )
         bound = {"since": since, "until": until, "tz": zone.key, "origin": origin, **params}
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, bound)).fetchall()
@@ -520,7 +534,10 @@ limit %(limit)s
         )
         series = fold_series(
             starts,
-            ((row["key"], row["start"], {name: row[name] for name in zero}) for row in rows),
+            (
+                (row["key"], row["rank"], row["start"], {name: row[name] for name in zero})
+                for row in rows
+            ),
             top,
             zero,
             zone,

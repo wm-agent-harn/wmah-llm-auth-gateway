@@ -428,6 +428,43 @@ def test_the_timeseries_by_kid_gives_the_leading_keys_and_folds_the_rest(
         ).status_code == 422
 
 
+# Tied kids whose order in this database's collation is not their code-point order: case,
+# `-` and `_` weigh differently in each (en_US.utf8 sets punctuation and case aside first).
+TIED_KIDS = ["kid-b", "kid_a", "KID-c", "Kid_d", "kidA", "kidb"]
+
+
+def test_the_leading_keys_and_their_tie_order_are_the_summarys(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # One key ahead of the rest, then six tied at two outcomes each.
+    rows = [_outcome(f"lead-{n}", _seoul(1, 9, n), "lead", "dan", "success", 1) for n in range(3)]
+    for index, kid in enumerate(TIED_KIDS):
+        rows += [
+            _outcome(f"{index}-{hour}", _seoul(1, hour, 5), kid, "dan", "success", 1)
+            for hour in (9, 10)
+        ]
+    _seed(lag_audit_dsn, rows)
+    period = {"since": _seoul(1, 9).isoformat(), "until": _seoul(1, 11).isoformat()}
+
+    summary = audit_admin.get("/api/usage/summary", params={**period, "by": "kid"})
+    assert summary.status_code == 200, summary.text
+    ordered = [row["key"] for row in summary.json()["rows"]]
+    # The case the test is for: the summary's tie order is not the code-point one.
+    assert ordered[0] == "lead"
+    assert ordered[1:] != sorted(TIED_KIDS)
+    for top in (1, 3, 5, len(ordered)):
+        response = audit_admin.get(
+            "/api/usage/timeseries",
+            params={**period, "bucket": "hour", "tz": "Asia/Seoul", "group_by": "kid", "top": top},
+        )
+        assert response.status_code == 200, response.text
+        series = response.json()["series"]
+        leaders = [item["key"] for item in series if not item["other"]]
+        assert leaders == ordered[:top], top
+        folded = [item["folded"] for item in series if item["other"]]
+        assert folded == ([len(ordered) - top] if top < len(ordered) else []), top
+
+
 def test_a_day_is_the_operators_day_not_utcs(audit_admin, lag_audit_dsn) -> None:
     # 23:30 on 1 Oct and 08:00 on 2 Oct in Seoul are both 1 Oct in UTC.
     _seed(
