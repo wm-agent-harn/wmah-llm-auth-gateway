@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import hashlib
 from typing import Final
 
 from llm_auth_gateway.schemas import (
@@ -24,20 +26,23 @@ CONSOLE_EXPIRING_SOON_DAYS: Final = 7
 # that briefly lives in this page's memory.
 #
 # Rendering rule: every value that came from a user (label, project, kid) is written with
-# textContent. There is no innerHTML anywhere in this file, and a security test asserts that
-# — with script-src 'unsafe-inline' required for an inline handler-free bundle, DOM injection
-# would otherwise be the one remaining hole.
+# textContent. There is no innerHTML anywhere in this file, and a security test asserts that.
+# The CSP admits this page's one inline <script> and one inline <style> by the sha256 of
+# each, with no 'unsafe-inline', so markup injected into the page could not run script or
+# style of its own; textContent-only rendering is what keeps a crafted label from becoming
+# markup in the first place.
 #
 # The password-policy numbers, the expiry threshold and the font path are placeholders
 # substituted below rather than interpolated: this body is mostly JavaScript, and an f-string
-# would have to escape every brace in it.
+# would have to escape every brace in it. The two CSP hashes are placeholders too, filled in
+# last, from the page those substitutions produce.
 _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+      content="default-src 'none'; script-src __CONSOLE_SCRIPT_HASH__; style-src __CONSOLE_STYLE_HASH__; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
 <title>LAG 개발자 콘솔</title>
 <style>
   @font-face { font-family: "Pretendard Std Variable"; src: url("__CONSOLE_FONT_PATH__") format("woff2"); font-weight: 45 920; font-display: swap; }
@@ -856,8 +861,24 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 """
 
 
-CONSOLE_PAGE_HTML = _CONSOLE_PAGE_TEMPLATE.replace(
+def _inline_source(page: str, tag: str) -> str:
+    """The CSP source admitting the page's inline <tag> element: the sha256 of exactly the
+    characters between its tags, UTF-8 encoded, which is what the browser hashes."""
+    content = page.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0]
+    digest = hashlib.sha256(content.encode("utf-8")).digest()
+    return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
+
+
+_CONSOLE_PAGE_FILLED = _CONSOLE_PAGE_TEMPLATE.replace(
     "__PASSWORD_MIN_LENGTH__", str(CONSOLE_PASSWORD_MIN_LENGTH)
 ).replace("__PASSWORD_MAX_LENGTH__", str(CONSOLE_PASSWORD_MAX_LENGTH)).replace(
     "__CONSOLE_FONT_PATH__", CONSOLE_FONT_PATH
 ).replace("__CONSOLE_EXPIRING_SOON_DAYS__", str(CONSOLE_EXPIRING_SOON_DAYS))
+
+# Hashed after every value above is in place, so the hash is of the script and stylesheet the
+# browser receives. Both placeholders sit in the meta tag, outside the hashed elements, so
+# filling them changes nothing that was hashed. Editing the inline code needs no hand-kept
+# hash; tests/security/test_console_page_presentation.py recomputes both from this page.
+CONSOLE_PAGE_HTML = _CONSOLE_PAGE_FILLED.replace(
+    "__CONSOLE_SCRIPT_HASH__", _inline_source(_CONSOLE_PAGE_FILLED, "script")
+).replace("__CONSOLE_STYLE_HASH__", _inline_source(_CONSOLE_PAGE_FILLED, "style"))

@@ -8,6 +8,8 @@ can hold is the markup and CSS that produced them, so a later edit cannot quietl
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import re
 
 from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
@@ -27,11 +29,11 @@ EMPTY_STATE = "아직 key가 없습니다. 새 API key 발급에서 첫 key를 �
 BUSY = "console이 바쁩니다. 잠시 후 다시 시도하세요."
 TOP_BAR_COLOUR = "#16202E"
 DESTRUCTIVE_RED = "#C4320A"
-# The policy before the font route, plus exactly the one directive the font needs.
+# The policy before the font route, plus exactly the one directive the font needs. script-src
+# and style-src are not written here: each is the hash of the page's one inline element, and
+# _inline_hash_source computes it from the delivered page.
 EXPECTED_CSP = {
     "default-src": "'none'",
-    "script-src": "'unsafe-inline'",
-    "style-src": "'unsafe-inline'",
     "font-src": "'self'",
     "connect-src": "'self'",
     "base-uri": "'none'",
@@ -277,6 +279,19 @@ def test_two_columns_from_900px_in_reading_order() -> None:
     assert order == sorted(order), "the markup no longer reads left column, then right"
 
 
+def _inline_hash_source(tag: str) -> str:
+    """The CSP source for the page's one inline <tag>, computed here from the delivered page.
+
+    Read out of the page rather than from page.py's own helper: a hash that page.py got wrong
+    would otherwise agree with itself. The browser hashes the UTF-8 of exactly the characters
+    between the tags.
+    """
+    bodies = re.findall(rf"<{tag}\b[^>]*>(.*?)</{tag}>", CONSOLE_PAGE_HTML, re.S)
+    assert len(bodies) == 1, f"the page has {len(bodies)} <{tag}> elements; the CSP admits one"
+    digest = hashlib.sha256(bodies[0].encode("utf-8")).digest()
+    return f"'sha256-{base64.b64encode(digest).decode('ascii')}'"
+
+
 def test_the_csp_widens_only_by_a_same_origin_font_source() -> None:
     match = re.search(
         r'<meta http-equiv="Content-Security-Policy"\s+content="([^"]*)"', STATIC_MARKUP
@@ -286,8 +301,37 @@ def test_the_csp_widens_only_by_a_same_origin_font_source() -> None:
     directives = dict(
         directive.strip().split(" ", 1) for directive in policy.split(";") if directive.strip()
     )
-    assert directives == EXPECTED_CSP
+    assert directives == {
+        **EXPECTED_CSP,
+        "script-src": _inline_hash_source("script"),
+        "style-src": _inline_hash_source("style"),
+    }
     assert "data:" not in policy
+
+
+def test_inline_code_runs_by_its_hash_alone() -> None:
+    """No 'unsafe-inline' (#81): one inline script and one inline stylesheet, each admitted by
+    the hash of its content, and nothing else inline that a hash could not admit.
+
+    A hash admits an element's content, never an attribute -- a style="" or an onclick="" would
+    need 'unsafe-inline' back -- so the markup carries neither, and the script never creates
+    one through setAttribute.
+    """
+    assert "'unsafe-inline'" not in CONSOLE_PAGE_HTML
+    assert "'unsafe-hashes'" not in CONSOLE_PAGE_HTML
+    for tag in ("script", "style"):
+        assert len(re.findall(rf"<{tag}\b", CONSOLE_PAGE_HTML)) == 1, f"more than one <{tag}>"
+        assert f"<{tag}>" in CONSOLE_PAGE_HTML, f"the <{tag}> element carries attributes"
+
+    markup = re.sub(r"<(script|style)>.*?</\1>|<!--.*?-->", "", CONSOLE_PAGE_HTML, flags=re.S)
+    tags = re.findall(r"<[a-z][^>]*>", markup)
+    # Elements from the top and the bottom of <body>, so the scan reached both ends.
+    for element_id in ("session-bar", "revoke-dialog"):
+        assert any(f'id="{element_id}"' in tag for tag in tags), f"#{element_id} was not read"
+    for tag in tags:
+        assert not re.search(r"\sstyle\s*=", tag, re.IGNORECASE), f"inline style: {tag}"
+        assert not re.search(r"\son[a-z]+\s*=", tag, re.IGNORECASE), f"inline handler: {tag}"
+    assert not re.search(r"""setAttribute\(\s*["'](?:style|on[a-z]+)["']""", page_code())
 
 
 def test_the_only_thing_the_stylesheet_loads_is_the_bundled_font() -> None:
