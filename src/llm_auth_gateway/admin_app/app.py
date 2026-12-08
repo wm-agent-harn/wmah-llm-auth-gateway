@@ -51,6 +51,7 @@ from llm_auth_gateway.admin_app.audit_pg import (
     BucketLimitError,
     HistogramBucket,
     PeriodOutOfRangeError,
+    TimeseriesGroup,
     UsageBucket,
     resolve_time_zone,
 )
@@ -839,7 +840,7 @@ def _add_audit_routes(app: FastAPI) -> None:
         tz: TimeZoneQuery,
         kid: FilterQuery = None,
         owner: FilterQuery = None,
-        group_by: Literal["kid"] | None = None,
+        group_by: TimeseriesGroup | None = None,
         top: Annotated[int, Query(ge=1, le=TIMESERIES_TOP_MAX)] = TIMESERIES_TOP_DEFAULT,
     ) -> dict[str, Any]:
         """Proxy outcomes per bucket of the period: requests, successes, tokens -- or, with

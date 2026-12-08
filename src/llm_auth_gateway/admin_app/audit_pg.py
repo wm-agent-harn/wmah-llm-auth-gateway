@@ -76,6 +76,10 @@ SUMMARY_GROUPS = {"kid": "kid", "owner": "owner"}
 # never from the request text -- and how many leading keys get a series of their own (the
 # rest are folded into one "other" series).
 TIMESERIES_GROUPS = {"kid": "kid"}
+# The group_by values the route takes: the keys above, so a group added there is accepted
+# with no second list to keep. A static type checker cannot follow a Literal built at run
+# time; FastAPI, which validates the query, can.
+TimeseriesGroup = Literal[tuple(TIMESERIES_GROUPS)]
 TIMESERIES_TOP_DEFAULT = 3
 TIMESERIES_TOP_MAX = 10
 

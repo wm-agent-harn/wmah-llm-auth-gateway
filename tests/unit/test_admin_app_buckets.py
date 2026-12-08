@@ -12,7 +12,7 @@ import operator
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import get_args
+from typing import Any, Literal, get_args, get_origin
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -27,6 +27,7 @@ from llm_auth_gateway.admin_app.audit_pg import (
     USAGE_BUCKETS,
     AuditReader,
     BucketLimitError,
+    TIMESERIES_GROUPS,
     PeriodOutOfRangeError,
     _known_time_zones,
     bucket_starts,
@@ -396,6 +397,26 @@ def test_the_histogram_takes_exactly_the_searchs_filters(tmp_path: Path) -> None
     histogram = query_names(f"{API_PREFIX}/audit/histogram") - AUDIT_HISTOGRAM_OWN_PARAMS
 
     assert search == histogram == set(FILTER_NAMES)
+
+
+def _literal_values(annotation: Any) -> set[str]:
+    """Every value the Literals in `annotation` -- alone or in a union, `| None` among them --
+    admit."""
+    if get_origin(annotation) is Literal:
+        return set(get_args(annotation))
+    return {value for arg in get_args(annotation) for value in _literal_values(arg)}
+
+
+def test_the_timeseries_route_takes_exactly_the_groups_it_can_group_by(tmp_path: Path) -> None:
+    # A group the route took and TIMESERIES_GROUPS lacked would be a KeyError, a 500; one
+    # TIMESERIES_GROUPS gained and the route did not take would be refused as a 422.
+    (tmp_path / "index.html").write_text("<!doctype html>")
+    route = _route(tmp_path, f"{API_PREFIX}/usage/timeseries")
+    (field,) = [f for f in route.dependant.query_params if f.name == "group_by"]
+
+    assert TIMESERIES_GROUPS
+    assert _literal_values(field.field_info.annotation) == set(TIMESERIES_GROUPS)
+    assert field.field_info.is_required() is False
 
 
 def test_every_bucket_has_its_sql_and_no_sql_lacks_a_bucket() -> None:
