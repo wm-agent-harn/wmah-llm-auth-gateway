@@ -6,7 +6,10 @@ tests/integration/test_admin_app_audit_pg.py.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import operator
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import get_args
@@ -397,3 +400,41 @@ def test_the_histogram_takes_exactly_the_searchs_filters(tmp_path: Path) -> None
 
 def test_every_bucket_has_its_sql_and_no_sql_lacks_a_bucket() -> None:
     assert set(BUCKET_SQL) == set(HISTOGRAM_BUCKETS) | set(USAGE_BUCKETS)
+
+
+# --- the admin UI's copy of the bucket cap --------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+# Read, never written: the UI's copy of MAX_BUCKETS, which picks a coarser bucket (or no
+# chart) before a read the backend would refuse.
+UI_CONSTANTS = REPO_ROOT / "admin-ui" / "src" / "lib" / "constants.ts"
+UI_MAX_CHART_BUCKETS = re.compile(r"^export const MAX_CHART_BUCKETS = (.+?);?$", re.MULTILINE)
+_ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
+
+
+def _integer_arithmetic(text: str) -> int:
+    """`text` as integer literals joined by +, - and * (`31 * 24`): parsed and folded here,
+    never run as code. Anything else -- a name, a call, another operator -- is refused."""
+
+    def fold(node: ast.expr) -> int:
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
+            return _ARITHMETIC[type(node.op)](fold(node.left), fold(node.right))
+        raise ValueError(f"not integer arithmetic: {ast.unparse(node)}")
+
+    return fold(ast.parse(text.strip(), mode="eval").body)
+
+
+def test_the_uis_chart_bucket_cap_is_the_backends() -> None:
+    match = UI_MAX_CHART_BUCKETS.search(UI_CONSTANTS.read_text(encoding="utf-8"))
+
+    assert match, f"{UI_CONSTANTS} no longer exports MAX_CHART_BUCKETS"
+    assert _integer_arithmetic(match.group(1)) == MAX_BUCKETS
+
+
+@pytest.mark.parametrize("text", ["MAX_BUCKETS", "31 * days()", "2 ** 10", "31 * 24.0", "'744'"])
+def test_the_cap_is_read_only_from_integer_arithmetic(text: str) -> None:
+    assert _integer_arithmetic("31 * 24") == 744
+    with pytest.raises(ValueError, match="not integer arithmetic"):
+        _integer_arithmetic(text)
