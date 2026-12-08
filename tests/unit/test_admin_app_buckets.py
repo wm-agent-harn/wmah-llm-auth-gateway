@@ -10,6 +10,7 @@ import ast
 import asyncio
 import operator
 import re
+import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal, get_args, get_origin
@@ -459,3 +460,22 @@ def test_the_cap_is_read_only_from_integer_arithmetic(text: str) -> None:
     assert _integer_arithmetic("31 * 24") == 744
     with pytest.raises(ValueError, match="not integer arithmetic"):
         _integer_arithmetic(text)
+
+
+# --- the tz database the zone check and the axis read ---------------------------------------
+
+REQUIREMENT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def test_the_admin_extra_brings_its_own_tz_database() -> None:
+    # zoneinfo reads the host's tz database and falls back to the tzdata package; a host
+    # without one (a slim image, Windows) would otherwise refuse every zone as unknown.
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    admin = pyproject["project"]["optional-dependencies"]["admin"]
+    names = set()
+    for requirement in admin:
+        match = REQUIREMENT_NAME.match(requirement)
+        assert match, requirement
+        names.add(match.group(0).lower())
+
+    assert "tzdata" in names

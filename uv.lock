@@ -236,6 +236,7 @@ dependencies = [
 [package.optional-dependencies]
 admin = [
     { name = "psycopg", extra = ["binary"] },
+    { name = "tzdata" },
 ]
 
 [package.dev-dependencies]
@@ -252,6 +253,7 @@ requires-dist = [
     { name = "psycopg", extras = ["binary"], marker = "extra == 'admin'", specifier = ">=3.3.6" },
     { name = "pydantic-settings", specifier = ">=2.7.0" },
     { name = "redis", specifier = ">=5.2.0" },
+    { name = "tzdata", marker = "extra == 'admin'", specifier = ">=2026.5" },
     { name = "uvicorn", specifier = ">=0.32.0" },
 ]
 provides-extras = ["admin"]

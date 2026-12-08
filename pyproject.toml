@@ -20,6 +20,10 @@ wmah-lag-admin-credential = "llm_auth_gateway.admin_app.credential:main"
 [project.optional-dependencies]
 admin = [
     "psycopg[binary]>=3.3.6",
+    # The tz database the chart reads' zone check and bucket axis use (audit_pg.py), so they
+    # do not depend on whether this host ships one. The floor is the release the tests ran
+    # with: an older one carries older zone rules.
+    "tzdata>=2026.5",
 ]
 
 [dependency-groups]
