@@ -16,5 +16,10 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["e2e", "playwright.config.ts"]
+  "include": [
+    "e2e",
+    "console-e2e",
+    "playwright.config.ts",
+    "playwright.console.config.ts"
+  ]
 }

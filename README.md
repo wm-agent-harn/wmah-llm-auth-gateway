@@ -315,6 +315,7 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 | 관리 앱 감사(PG) | `LAG_ADMIN_REQUIRE_PG=1 uv run pytest tests/integration -q` |
 | 관리 앱 UI | `cd admin-ui && npm ci && npm run build && npm test` |
 | 관리 앱 브라우저 E2E | `cd admin-ui && LAG_ADMIN_REQUIRE_E2E=1 npm run e2e` |
+| 개발자 콘솔 브라우저 E2E | `cd admin-ui && LAG_CONSOLE_REQUIRE_E2E=1 npm run e2e:console` |
 
 Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
 없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다.
@@ -324,6 +325,13 @@ Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 
 Docker·`uv`·Chromium이 없으면 **조용히 SKIP**합니다 — `LAG_ADMIN_REQUIRE_PG=1` /
 `LAG_ADMIN_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다. 브라우저 레인의 구성은
 [`admin-ui/README.md`](admin-ui/README.md)에 있습니다.
+
+개발자 콘솔(`/console`)의 브라우저 회귀 시험은 관리 앱과 같은 `admin-ui` 도구(Playwright)를 쓰는
+**별도 레인**입니다(`admin-ui/console-e2e/`). 실제 게이트웨이(`uv run uvicorn`)를 버리는 Redis
+컨테이너 위에 띄우고 Chromium으로 로그인, 발급, 복사, 닫기, 폐기 확인(「유지」·Esc·「key 폐기」),
+비밀번호 표시, teardown, 로그아웃 뒤 늦게 도착한 응답, back/forward cache 복원을 확인합니다.
+PostgreSQL과 migration은 필요 없고 Docker·`uv`·Chromium만 있으면 됩니다. 없으면 SKIP하며,
+`LAG_CONSOLE_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다.
 
 실제 OpenAI 호환 Provider credential이 없으면 Provider E2E(AC-7)는 **BLOCKED**입니다.
 BLOCKED는 PASSED가 아니며, 이 README는 streaming, multi-provider, 운영 dashboard,
