@@ -15,12 +15,9 @@ from fastapi.testclient import TestClient
 from llm_auth_gateway.admin_app.app import CSRF_HEADER_NAME, create_app
 from llm_auth_gateway.admin_app.operators import format_operator
 from llm_auth_gateway.admin_app.settings import AdminAppSettings
-from tests.conftest import SENTINEL_PEPPER
+from tests.conftest import ADMIN_PORT, SENTINEL_PEPPER, UNUSED_DSN
 
-ADMIN_PORT = 18006
 ADMIN_BASE_URL = f"https://127.0.0.1:{ADMIN_PORT}"
-# Never connected to unless a test asks for the audit database.
-UNUSED_DSN = "postgresql://wm_user:unused@127.0.0.1:1/wm_db"
 
 ALICE_PASSWORD = "alice-admin-password-for-tests"
 BOB_PASSWORD = "bob-admin-password-for-tests"

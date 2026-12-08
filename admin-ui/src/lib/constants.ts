@@ -43,6 +43,7 @@ export const CONSOLE_USERNAME_PATTERN = "^[a-z0-9][a-z0-9._-]{1,31}$"
 export const AUDIT_PAGE_MAX_LIMIT = 200
 
 // audit_pg.py MAX_BUCKETS: the most buckets one chart read returns; more is a 400.
+// tests/unit/test_admin_app_buckets.py reads this line and fails when the two differ.
 export const MAX_CHART_BUCKETS = 31 * 24
 
 // The values the backend writes into these fields (usage.py, schemas.py).

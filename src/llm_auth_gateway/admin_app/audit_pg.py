@@ -36,8 +36,10 @@ import psycopg
 from psycopg.rows import dict_row
 
 PG_CONNECT_TIMEOUT_SECONDS = 5
-# How long one statement of a read may run before PostgreSQL cancels it (QueryCanceled, an
-# OperationalError: the same 503 as an unreachable database). The database is shared with
+# How long one statement of a read may run before PostgreSQL cancels it. The cancellation is
+# QueryCanceled, an OperationalError, but app.py answers it with its own 504
+# audit_query_timeout rather than the 503 of an unreachable database: the database answered,
+# the period was too much for it, and the UI says to shorten it. The database is shared with
 # wmah-data, and a day-bucket chart may span MAX_BUCKETS days.
 PG_STATEMENT_TIMEOUT_SECONDS = 10
 SEARCH_DEFAULT_LIMIT = 50
@@ -74,6 +76,10 @@ SUMMARY_GROUPS = {"kid": "kid", "owner": "owner"}
 # never from the request text -- and how many leading keys get a series of their own (the
 # rest are folded into one "other" series).
 TIMESERIES_GROUPS = {"kid": "kid"}
+# The group_by values the route takes: the keys above, so a group added there is accepted
+# with no second list to keep. A static type checker cannot follow a Literal built at run
+# time; FastAPI, which validates the query, can.
+TimeseriesGroup = Literal[tuple(TIMESERIES_GROUPS)]
 TIMESERIES_TOP_DEFAULT = 3
 TIMESERIES_TOP_MAX = 10
 
@@ -98,9 +104,21 @@ USAGE_BUCKETS: tuple[str, ...] = get_args(UsageBucket)
 HISTOGRAM_BUCKETS: tuple[str, ...] = get_args(HistogramBucket)
 _STEP = {"hour": timedelta(hours=1), "6h": timedelta(hours=6)}
 
-# A number in provider_usage.total_tokens, summed; anything else counts as nothing.
-_TOTAL_TOKENS_SQL = """coalesce(sum(case when jsonb_typeof(provider_usage->'total_tokens') = 'number'
-                         then (provider_usage->>'total_tokens')::numeric end), 0)::bigint"""
+# The largest total_tokens a read reports: PostgreSQL's bigint, which the JSON answer carries.
+TOTAL_TOKENS_MAX = 2**63 - 1
+# The tokens of a period, as summary() and timeseries() both count them. provider_usage is
+# what the provider sent, so nothing bounds it:
+#   - a total_tokens that is a JSON number in [0, TOTAL_TOKENS_MAX] is counted;
+#   - anything else -- not a number, negative, or past bigint -- counts as nothing;
+#   - the period's sum stops at TOTAL_TOKENS_MAX instead of overflowing.
+# Without the last two, one absurd provider value made the ::bigint cast fail, and every
+# usage read of the period with it (a 500). The inner CASE is nested, not an AND: PostgreSQL
+# does not promise to evaluate an AND left to right, and a string is no ::numeric.
+_TOTAL_TOKENS_SQL = f"""least(coalesce(sum(
+    case when jsonb_typeof(provider_usage->'total_tokens') = 'number' then
+        case when (provider_usage->>'total_tokens')::numeric between 0 and {TOTAL_TOKENS_MAX}
+             then (provider_usage->>'total_tokens')::numeric end
+    end), 0), {TOTAL_TOKENS_MAX})::bigint"""
 
 # The search filters: (SQL column, parameter name). Values are always bound parameters.
 _FILTER_COLUMNS = (
@@ -124,11 +142,24 @@ class PeriodOutOfRangeError(ValueError):
     datetime holds (1 to 9999): a `since` near year 1 or an `until` near year 9999."""
 
 
-# The zone names taken without an Area/ part. PostgreSQL reads a bare name as a time zone
-# abbreviation before it looks in its tz database, and CET, EET, MET and WET are both: as
-# abbreviations they keep one offset all year where the zones keep DST, so a day bucket would
-# start an hour off the axis computed here. UTC reads the same either way.
-ZONES_WITHOUT_AREA = frozenset({"UTC"})
+# The bare zone names -- no Area/ part -- that PostgreSQL reads as time zone ABBREVIATIONS.
+# Given a zone as text (date_trunc's third argument), it looks the name up among the
+# abbreviations of its timezone_abbreviations set (Default), case-insensitively, before its tz
+# database. An abbreviation keeps one offset all year, and CET, EET, MET and WET are also zones
+# with DST: a summer day bucket would start an hour off the axis computed here. This is this
+# host's bare names that pg_timezone_abbrevs lists, measured on postgres:17 -- a static set,
+# which tests/integration/test_admin_app_audit_pg.py fails on when the two drift apart.
+# Every other bare name is taken. Some are not in PostgreSQL's tz database at all (the
+# postgres:17 image ships none of the legacy names): EST5EDT, PST8PDT and CST6CDT it then reads
+# as POSIX zone specs with today's US DST rule -- the IANA zones' rule from 2007 on, and the
+# ledger holds no earlier rows -- and a name it cannot read either way, such as Japan, it
+# refuses (app.py: a 400).
+PG_ABBREVIATION_ZONES = frozenset(
+    {"CET", "EET", "EST", "GMT", "HST", "MET", "MST", "UCT", "UTC", "WET", "Zulu"}
+)
+# Of those, the ones taken all the same: UTC reads alike either way, and it is the name the
+# UI sends for a UTC host.
+ABBREVIATION_ZONES_TAKEN = frozenset({"UTC"})
 
 
 @functools.cache
@@ -137,11 +168,14 @@ def _known_time_zones() -> frozenset[str]:
 
 
 def resolve_time_zone(name: str) -> ZoneInfo:
-    """An IANA zone of this host's tz database, by its exact Area/Location name (Etc/GMT-9
-    among them), or UTC. Anything else -- a path, `localtime`, a typo, a bare name such as
-    CET -- is refused, so the zone the SQL is given is always a real one, read alike there."""
+    """An IANA zone of this host's tz database, by its exact name: Area/Location (Etc/GMT-9
+    among them), UTC, or a bare one PostgreSQL does not read as an abbreviation (EST5EDT).
+    Anything else -- a path, `localtime`, a typo, a name PostgreSQL reads as an abbreviation
+    such as CET -- is refused, so the zone the SQL is given is a real one, read alike there. A
+    zone this host has that PostgreSQL reads neither from its tz database nor as a POSIX zone
+    spec is refused by PostgreSQL (app.py: still a 400)."""
     if name not in _known_time_zones() or (
-        "/" not in name and name not in ZONES_WITHOUT_AREA
+        name in PG_ABBREVIATION_ZONES and name not in ABBREVIATION_ZONES_TAKEN
     ):
         raise ValueError("unknown time zone")
     return ZoneInfo(name)
@@ -221,26 +255,25 @@ def fill_buckets(
 
 def fold_series(
     starts: list[datetime],
-    rows: Iterable[tuple[str, datetime, Mapping[str, int]]],
+    rows: Iterable[tuple[str, int, datetime, Mapping[str, int]]],
     top: int,
     zero: Mapping[str, int],
     zone: ZoneInfo,
 ) -> list[dict[str, Any]]:
-    """Per-key series from (key, bucket start, counts) rows: the `top` keys with the most
-    requests over the whole period (ties by key in code-point order; summary() orders its ties
-    in SQL, by the database's collation, so on a tie at the top-N edge the two can differ),
-    each its own series in that order, then one "other" series summing every remaining key --
-    with how many keys it folded -- when there is any. Every series is zero-filled like the
-    rest, over one axis, so all have the same starts."""
+    """Per-key series from (key, rank, bucket start, counts) rows. The rank is the query's
+    (`_bucket_rows`): 1 for the key with the most outcomes over the whole period, ties by key in
+    the database's collation -- the order summary() lists the same keys in, so the leading keys
+    and their order are the summary's. The `top` keys ranked first each get a series, in rank
+    order, then one "other" series sums every remaining key -- with how many keys it folded --
+    when there is any. Every series is zero-filled like the rest, over one axis, so all have the
+    same starts."""
     rows = list(rows)
-    totals: dict[str, int] = {}
-    for key, _start, counts in rows:
-        totals[key] = totals.get(key, 0) + counts["requests"]
-    ranked = sorted(totals, key=lambda key: (-totals[key], key))
+    ranks = {key: rank for key, rank, _start, _counts in rows}
+    ranked = sorted(ranks, key=ranks.__getitem__)
     leaders, folded = ranked[:top], ranked[top:]
     found: dict[str | None, dict[datetime, dict[str, int]]] = {key: {} for key in leaders}
     found[None] = {}
-    for key, start, counts in rows:
+    for key, _rank, start, counts in rows:
         series = found[key] if key in found else found[None]
         merged = series.setdefault(start.astimezone(UTC), dict(zero))
         for name in zero:
@@ -422,7 +455,12 @@ limit %(limit)s
         group: str | None = None,
     ) -> tuple[list[datetime], list[dict[str, Any]]]:
         """The bucket starts of the period and the query's rows: one per bucket, or per
-        bucket and `group` value (as `key`) when a group column is given."""
+        bucket and `group` value (as `key`) when a group column is given.
+
+        A grouped row also carries its key's `rank` over the whole period, ranked as
+        summary() orders its rows -- most outcomes first, ties by key -- and in the same SQL,
+        so a tie is broken by the database's collation on both reads, never by Python's
+        code-point order on one of them."""
         # Computed before any connection: a period too long for its bucket, or one whose
         # buckets reach past the years a datetime holds, costs no query. The starts are kept
         # as the UTC instants the buckets are keyed by, so a start that has none (the first
@@ -437,12 +475,22 @@ limit %(limit)s
             raise PeriodOutOfRangeError(bucket) from None
         conditions = ["occurred_at >= %(since)s", "occurred_at < %(until)s", *where]
         keyed = "" if group is None else f", {group} as key"
+        # The key's outcomes over the period: its count in every bucket, summed per key.
+        period_total = (
+            "" if group is None else f", sum(count(*)) over (partition by {group}) as period_total"
+        )
         query = (
-            f"select {BUCKET_SQL[bucket]} as start{keyed}, {select} "
+            f"select {BUCKET_SQL[bucket]} as start{keyed}, {select}{period_total} "
             "from lag_audit.usage_events "
             f"where {' and '.join(conditions)} "
             f"group by {'1' if group is None else '1, 2'}"
         )
+        if group is not None:
+            # dense_rank: every row of one key gets that key's one rank.
+            query = (
+                "select by_bucket.*, dense_rank() over (order by period_total desc, key) as rank "
+                f"from ({query}) as by_bucket"
+            )
         bound = {"since": since, "until": until, "tz": zone.key, "origin": origin, **params}
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, bound)).fetchall()
@@ -520,7 +568,10 @@ limit %(limit)s
         )
         series = fold_series(
             starts,
-            ((row["key"], row["start"], {name: row[name] for name in zero}) for row in rows),
+            (
+                (row["key"], row["rank"], row["start"], {name: row[name] for name in zero})
+                for row in rows
+            ),
             top,
             zero,
             zone,

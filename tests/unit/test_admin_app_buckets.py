@@ -6,10 +6,14 @@ tests/integration/test_admin_app_audit_pg.py.
 
 from __future__ import annotations
 
+import ast
 import asyncio
+import operator
+import re
+import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import get_args
+from typing import Any, Literal, get_args, get_origin
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -21,6 +25,8 @@ from llm_auth_gateway.admin_app.audit_pg import (
     FILTER_NAMES,
     HISTOGRAM_BUCKETS,
     MAX_BUCKETS,
+    PG_ABBREVIATION_ZONES,
+    TIMESERIES_GROUPS,
     USAGE_BUCKETS,
     AuditReader,
     BucketLimitError,
@@ -32,9 +38,9 @@ from llm_auth_gateway.admin_app.audit_pg import (
     local_midnight,
     resolve_time_zone,
 )
+from llm_auth_gateway.admin_app.operators import format_operator
 from llm_auth_gateway.admin_app.settings import AdminAppSettings
-from tests.conftest import SENTINEL_PEPPER, UNUSED_REDIS_URL
-from tests.integration.admin_app_harness import ADMIN_PORT, ALICE, UNUSED_DSN
+from tests.conftest import ADMIN_PORT, SENTINEL_PEPPER, UNUSED_DSN, UNUSED_REDIS_URL
 
 SEOUL = ZoneInfo("Asia/Seoul")
 NEW_YORK = ZoneInfo("America/New_York")
@@ -61,15 +67,23 @@ def test_anything_else_is_refused(name: str) -> None:
         resolve_time_zone(name)
 
 
-# Zones of this host's tz database that are not Area/Location names. PostgreSQL reads CET,
-# EET, MET and WET as abbreviations first -- a fixed offset, where the zone keeps DST -- so a
-# summer day bucket would start an hour off the axis; the rest are refused by the same rule.
-@pytest.mark.parametrize("name", ["CET", "EET", "MET", "WET", "EST5EDT", "GMT", "Japan"])
-def test_a_bare_zone_name_other_than_utc_is_refused_like_an_unknown_one(name: str) -> None:
+# Bare zone names of this host's tz database that PostgreSQL reads as abbreviations first --
+# one offset all year, where CET, EET, MET and WET keep DST -- so a summer day bucket would
+# start an hour off the axis. UTC reads alike either way and stays taken (above).
+@pytest.mark.parametrize("name", sorted(PG_ABBREVIATION_ZONES - {"UTC"}))
+def test_a_bare_zone_name_postgresql_reads_as_an_abbreviation_is_refused(name: str) -> None:
     assert name in _known_time_zones()
 
     with pytest.raises(ValueError, match="unknown time zone"):
         resolve_time_zone(name)
+
+
+# Bare names PostgreSQL does not read as abbreviations: zones on both sides, DST included.
+@pytest.mark.parametrize("name", ["EST5EDT", "PST8PDT", "CST6CDT", "Japan", "Cuba"])
+def test_any_other_bare_zone_name_is_taken(name: str) -> None:
+    assert name not in PG_ABBREVIATION_ZONES
+
+    assert resolve_time_zone(name).key == name
 
 
 def test_hours_are_aligned_on_the_operators_clock() -> None:
@@ -183,13 +197,12 @@ FIRST_DAY = (datetime(1, 1, 1, tzinfo=UTC), datetime(1, 1, 2, tzinfo=UTC), NEW_Y
 LAST_DAY = (datetime(9999, 12, 31, tzinfo=UTC), datetime(9999, 12, 31, 23, 59, tzinfo=UTC), SEOUL)
 # Year 1 in Tokyo, but its first local midnight is still year 0 in UTC.
 FIRST_DAY_EAST = (datetime(1, 1, 1, tzinfo=UTC), datetime(1, 1, 2, tzinfo=UTC), TOKYO)
-# Never connected to: the refusal comes before any connection is opened.
-UNREACHABLE_DSN = "postgresql://nobody@127.0.0.1:1/none"
 
 
 def _chart_reads(bucket: str, since: datetime, until: datetime, zone: ZoneInfo):
-    """Every chart read that takes `bucket`, each as a call that starts it."""
-    reader = AuditReader(UNREACHABLE_DSN)
+    """Every chart read that takes `bucket`, each as a call that starts it. The DSN is never
+    connected to: the refusal comes before any connection is opened."""
+    reader = AuditReader(UNUSED_DSN)
     period = {"bucket": bucket, "since": since, "until": until, "zone": zone}
     reads = [lambda: reader.histogram(**period, filters={})]
     if bucket in USAGE_BUCKETS:
@@ -251,18 +264,18 @@ def _hours(count: int) -> list[datetime]:
     return bucket_starts("hour", since, since + timedelta(hours=count), SEOUL, since)
 
 
-def _row(key: str, hour: int, requests: int, successes: int = 0):
-    # As PostgreSQL returns it: the bucket start in UTC.
+def _row(key: str, rank: int, hour: int, requests: int, successes: int = 0):
+    # As PostgreSQL returns it: the key's rank over the period, the bucket start in UTC.
     start = datetime(2026, 12, 3, hour, 0, tzinfo=SEOUL).astimezone(UTC)
-    return key, start, {"requests": requests, "successes": successes}
+    return key, rank, start, {"requests": requests, "successes": successes}
 
 
-def test_the_keys_with_most_requests_lead_in_order_and_the_rest_fold_into_other() -> None:
+def test_the_keys_ranked_first_lead_in_order_and_the_rest_fold_into_other() -> None:
     rows = [
-        _row("a", 9, 1), _row("a", 10, 1),  # 2
-        _row("b", 9, 5, 5),  # 5
-        _row("c", 10, 3),  # 3
-        _row("d", 9, 1), _row("e", 10, 1, 1),  # 1 each, folded
+        _row("a", 3, 9, 1), _row("a", 3, 10, 1),  # 2
+        _row("b", 1, 9, 5, 5),  # 5
+        _row("c", 2, 10, 3),  # 3
+        _row("d", 4, 9, 1), _row("e", 5, 10, 1, 1),  # 1 each, folded
     ]
 
     series = fold_series(_hours(2), rows, 3, ZERO, SEOUL)
@@ -278,20 +291,21 @@ def test_the_keys_with_most_requests_lead_in_order_and_the_rest_fold_into_other(
     ]
 
 
-def test_a_tie_in_requests_is_ordered_by_key_in_code_point_order() -> None:
-    rows = [_row("zeta", 9, 2), _row("alpha", 9, 2), _row("mid", 9, 1)]
+def test_the_order_is_the_rank_the_query_gave_never_the_keys_own() -> None:
+    # A tie in requests is the database's to break (its collation, as the summary's): here it
+    # ranked "zeta" before "alpha", and neither code-point nor any other key order overrides it.
+    rows = [_row("zeta", 1, 9, 2), _row("alpha", 2, 9, 2), _row("mid", 3, 9, 1)]
 
     series = fold_series(_hours(1), rows, 2, ZERO, SEOUL)
 
-    assert [item["key"] for item in series] == ["alpha", "zeta", None]
+    assert [item["key"] for item in series] == ["zeta", "alpha", None]
     assert series[-1]["folded"] == 1
-    # Code points, not a collation: "B" (U+0042) comes before "a" (U+0061).
-    mixed = fold_series(_hours(1), [_row("ka", 9, 2), _row("kB", 9, 2)], 2, ZERO, SEOUL)
-    assert [item["key"] for item in mixed] == ["kB", "ka"]
+    mixed = fold_series(_hours(1), [_row("kB", 2, 9, 2), _row("ka", 1, 9, 2)], 2, ZERO, SEOUL)
+    assert [item["key"] for item in mixed] == ["ka", "kB"]
 
 
 def test_no_other_series_when_every_key_leads_and_none_at_all_without_rows() -> None:
-    rows = [_row("a", 9, 1), _row("b", 10, 2)]
+    rows = [_row("a", 2, 9, 1), _row("b", 1, 10, 2)]
 
     series = fold_series(_hours(2), rows, 3, ZERO, SEOUL)
 
@@ -301,22 +315,22 @@ def test_no_other_series_when_every_key_leads_and_none_at_all_without_rows() -> 
 
 
 def test_every_series_has_every_bucket_and_they_add_up_to_the_rows() -> None:
-    rows = [_row(key, 9 + index % 3, index + 1) for index, key in enumerate("abcdefg")]
+    rows = [_row(key, 7 - index, 9 + index % 3, index + 1) for index, key in enumerate("abcdefg")]
 
     series = fold_series(_hours(3), rows, 3, ZERO, SEOUL)
 
     assert all(len(item["points"]) == 3 for item in series)
     total = sum(point["requests"] for item in series for point in item["points"])
-    assert total == sum(counts["requests"] for _key, _start, counts in rows)
+    assert total == sum(counts["requests"] for _key, _rank, _start, counts in rows)
 
 
 def test_a_start_only_one_key_has_is_in_every_series_so_all_share_one_axis() -> None:
     # 09:30 starts no hour: a bucket the query found that the axis did not predict.
     stray = datetime(2026, 12, 3, 9, 30, tzinfo=SEOUL).astimezone(UTC)
     rows = [
-        _row("a", 9, 3), ("a", stray, {"requests": 1, "successes": 0}),  # 4
-        _row("b", 10, 2),  # 2
-        _row("c", 9, 1),  # 1, folded
+        _row("a", 1, 9, 3), ("a", 1, stray, {"requests": 1, "successes": 0}),  # 4
+        _row("b", 2, 10, 2),  # 2
+        _row("c", 3, 9, 1),  # 1, folded
     ]
 
     series = fold_series(_hours(2), rows, 2, ZERO, SEOUL)
@@ -337,11 +351,14 @@ def test_a_start_only_one_key_has_is_in_every_series_so_all_share_one_axis() -> 
 
 # --- the bucket sets: one source each -------------------------------------------------------
 
+# An app built only for its routes needs an operator; formatting one is a scrypt run.
+OPERATOR = format_operator("alice", "alice-password-for-unit-tests")
+
 
 def _route(ui_dist: Path, path: str) -> APIRoute:
     app = create_app(
         AdminAppSettings(
-            operators=ALICE,
+            operators=OPERATOR,
             secret_pepper=SENTINEL_PEPPER,
             redis_url=UNUSED_REDIS_URL,
             database_url=UNUSED_DSN,
@@ -394,5 +411,82 @@ def test_the_histogram_takes_exactly_the_searchs_filters(tmp_path: Path) -> None
     assert search == histogram == set(FILTER_NAMES)
 
 
+def _literal_values(annotation: Any) -> set[str]:
+    """Every value the Literals in `annotation` -- alone or in a union, `| None` among them --
+    admit."""
+    if get_origin(annotation) is Literal:
+        return set(get_args(annotation))
+    return {value for arg in get_args(annotation) for value in _literal_values(arg)}
+
+
+def test_the_timeseries_route_takes_exactly_the_groups_it_can_group_by(tmp_path: Path) -> None:
+    # A group the route took and TIMESERIES_GROUPS lacked would be a KeyError, a 500; one
+    # TIMESERIES_GROUPS gained and the route did not take would be refused as a 422.
+    (tmp_path / "index.html").write_text("<!doctype html>")
+    route = _route(tmp_path, f"{API_PREFIX}/usage/timeseries")
+    (field,) = [f for f in route.dependant.query_params if f.name == "group_by"]
+
+    assert TIMESERIES_GROUPS
+    assert _literal_values(field.field_info.annotation) == set(TIMESERIES_GROUPS)
+    assert field.field_info.is_required() is False
+
+
 def test_every_bucket_has_its_sql_and_no_sql_lacks_a_bucket() -> None:
     assert set(BUCKET_SQL) == set(HISTOGRAM_BUCKETS) | set(USAGE_BUCKETS)
+
+
+# --- the admin UI's copy of the bucket cap --------------------------------------------------
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+# Read, never written: the UI's copy of MAX_BUCKETS, which picks a coarser bucket (or no
+# chart) before a read the backend would refuse.
+UI_CONSTANTS = REPO_ROOT / "admin-ui" / "src" / "lib" / "constants.ts"
+UI_MAX_CHART_BUCKETS = re.compile(r"^export const MAX_CHART_BUCKETS = (.+?);?$", re.MULTILINE)
+_ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
+
+
+def _integer_arithmetic(text: str) -> int:
+    """`text` as integer literals joined by +, - and * (`31 * 24`): parsed and folded here,
+    never run as code. Anything else -- a name, a call, another operator -- is refused."""
+
+    def fold(node: ast.expr) -> int:
+        if isinstance(node, ast.Constant) and type(node.value) is int:
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in _ARITHMETIC:
+            return _ARITHMETIC[type(node.op)](fold(node.left), fold(node.right))
+        raise ValueError(f"not integer arithmetic: {ast.unparse(node)}")
+
+    return fold(ast.parse(text.strip(), mode="eval").body)
+
+
+def test_the_uis_chart_bucket_cap_is_the_backends() -> None:
+    match = UI_MAX_CHART_BUCKETS.search(UI_CONSTANTS.read_text(encoding="utf-8"))
+
+    assert match, f"{UI_CONSTANTS} no longer exports MAX_CHART_BUCKETS"
+    assert _integer_arithmetic(match.group(1)) == MAX_BUCKETS
+
+
+@pytest.mark.parametrize("text", ["MAX_BUCKETS", "31 * days()", "2 ** 10", "31 * 24.0", "'744'"])
+def test_the_cap_is_read_only_from_integer_arithmetic(text: str) -> None:
+    assert _integer_arithmetic("31 * 24") == 744
+    with pytest.raises(ValueError, match="not integer arithmetic"):
+        _integer_arithmetic(text)
+
+
+# --- the tz database the zone check and the axis read ---------------------------------------
+
+REQUIREMENT_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
+def test_the_admin_extra_brings_its_own_tz_database() -> None:
+    # zoneinfo reads the host's tz database and falls back to the tzdata package; a host
+    # without one (a slim image, Windows) would otherwise refuse every zone as unknown.
+    pyproject = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    admin = pyproject["project"]["optional-dependencies"]["admin"]
+    names = set()
+    for requirement in admin:
+        match = REQUIREMENT_NAME.match(requirement)
+        assert match, requirement
+        names.add(match.group(0).lower())
+
+    assert "tzdata" in names

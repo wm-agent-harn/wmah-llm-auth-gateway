@@ -18,9 +18,9 @@ import pytest
 from llm_auth_gateway.routers import console
 from llm_auth_gateway.vault import SecretStatus, remaining_days
 
-# The record builder and the fixed instant the remaining-days parity test already uses, so
-# both files judge the same records against the same clock.
-from tests.unit.test_key_remaining_days import N_DAYS, NOW, _record
+# The record builder and the fixed instant the remaining-days rule's tests use too, so both
+# files judge the same records against the same clock.
+from tests.conftest import KEY_N_DAYS, KEY_NOW, key_record
 
 
 ONE_SECOND = timedelta(seconds=1)
@@ -52,7 +52,7 @@ def _clock_reads(tree: ast.AST) -> int:
 
 
 def test_a_key_one_second_from_expiry_is_active_with_one_day_left() -> None:
-    payload = console._key_payload(_record(ONE_SECOND), NOW)
+    payload = console._key_payload(key_record(ONE_SECOND), KEY_NOW)
 
     assert payload["status"] == SecretStatus.ACTIVE.value
     assert payload["remaining_days"] == 1
@@ -62,8 +62,8 @@ def test_a_key_one_second_from_expiry_is_active_with_one_day_left() -> None:
     "past_expiry", [timedelta(0), ONE_SECOND], ids=["at-expiry", "after-expiry"]
 )
 def test_a_key_at_or_after_its_expiry_is_expired_with_no_days(past_expiry: timedelta) -> None:
-    # The record expires one second after NOW; the handler's `now` is what moves past it.
-    payload = console._key_payload(_record(ONE_SECOND), NOW + ONE_SECOND + past_expiry)
+    # The record expires one second after KEY_NOW; the handler's `now` is what moves past it.
+    payload = console._key_payload(key_record(ONE_SECOND), KEY_NOW + ONE_SECOND + past_expiry)
 
     assert payload["status"] == SecretStatus.EXPIRED.value
     assert payload["remaining_days"] is None
@@ -75,22 +75,22 @@ def test_a_key_at_or_after_its_expiry_is_expired_with_no_days(past_expiry: timed
         timedelta(days=-1),
         timedelta(0),
         ONE_SECOND,
-        timedelta(days=N_DAYS),
-        timedelta(days=N_DAYS) + ONE_SECOND,
+        timedelta(days=KEY_N_DAYS),
+        timedelta(days=KEY_N_DAYS) + ONE_SECOND,
     ],
     ids=["expired-a-day-ago", "expiring-now", "one-second-left", "n-days", "n-days-plus-1s"],
 )
 def test_status_and_remaining_days_follow_the_now_they_are_given(expires_in: timedelta) -> None:
     """One record judged at two instants: each payload is the vault's rule at that instant.
 
-    The check this replaces judged each record at NOW alone and asked only that status and
-    remaining_days agree. A projection that ignored `now` and read one clock of its own for
-    both fields passed it -- they still agreed, about a different instant. N_DAYS before NOW
-    every record here is active with more days left, so the two payloads differ, and one that
-    did not would be ignoring the instant it was given.
+    The check this replaces judged each record at KEY_NOW alone and asked only that status
+    and remaining_days agree. A projection that ignored `now` and read one clock of its own for
+    both fields passed it -- they still agreed, about a different instant. KEY_N_DAYS before
+    KEY_NOW every record here is active with more days left, so the two payloads differ, and
+    one that did not would be ignoring the instant it was given.
     """
-    record = _record(expires_in)
-    instants = (NOW - timedelta(days=N_DAYS), NOW)
+    record = key_record(expires_in)
+    instants = (KEY_NOW - timedelta(days=KEY_N_DAYS), KEY_NOW)
     payloads = [console._key_payload(record, at) for at in instants]
 
     for at, payload in zip(instants, payloads, strict=True):

@@ -18,6 +18,8 @@ import os
 import time
 import zoneinfo
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -30,13 +32,16 @@ from psycopg.types.json import Jsonb
 
 from llm_auth_gateway.admin_app.audit_pg import (
     HISTOGRAM_BUCKETS,
+    PG_ABBREVIATION_ZONES,
     PG_STATEMENT_TIMEOUT_SECONDS,
     USAGE_BUCKETS,
     AuditReader,
     _known_time_zones,
+    bucket_starts,
     local_midnight,
     resolve_time_zone,
 )
+from llm_auth_gateway.admin_app.app import CHART_READ_WAIT_SECONDS, CHART_READS_MAX
 from tests.integration.admin_app_harness import sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
@@ -319,6 +324,48 @@ def test_the_summary_counts_outcomes_and_tokens_per_key_and_per_owner(
     assert audit_admin.get("/api/usage/summary", params=_period(by="team")).status_code == 422
 
 
+BIGINT_MAX = 2**63 - 1
+
+
+def test_a_token_count_past_bigint_counts_as_nothing_and_a_sum_past_it_stops_there(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # k1: one sane count and three a provider should never send -- one past bigint, a
+    # negative one and an absurd float. k2: two counts each in range whose sum is not.
+    _seed(
+        lag_audit_dsn,
+        [
+            _outcome("1-0", _seoul(1, 9, 5), "k1", "dan", "success", 10),
+            _outcome("2-0", _seoul(1, 9, 10), "k1", "dan", "success", BIGINT_MAX + 1),
+            _outcome("3-0", _seoul(1, 9, 15), "k1", "dan", "success", -5),
+            _outcome("4-0", _seoul(1, 9, 20), "k1", "dan", "success", 1e30),
+            _outcome("5-0", _seoul(1, 10, 5), "k2", "dan", "success", BIGINT_MAX),
+            _outcome("6-0", _seoul(1, 10, 10), "k2", "dan", "success", BIGINT_MAX),
+        ],
+    )
+    period = {"since": _seoul(1, 9).isoformat(), "until": _seoul(1, 11).isoformat()}
+    chart = {**period, "bucket": "hour", "tz": "Asia/Seoul"}
+
+    by_kid = audit_admin.get("/api/usage/summary", params={**period, "by": "kid"})
+    by_owner = audit_admin.get("/api/usage/summary", params={**period, "by": "owner"})
+    usage = audit_admin.get("/api/usage/timeseries", params=chart)
+    keys = audit_admin.get("/api/usage/timeseries", params={**chart, "group_by": "kid"})
+
+    for response in (by_kid, by_owner, usage, keys):
+        assert response.status_code == 200, response.text
+    assert [(row["key"], row["total_tokens"]) for row in by_kid.json()["rows"]] == [
+        ("k1", 10), ("k2", BIGINT_MAX),
+    ]
+    assert [(row["key"], row["total_tokens"]) for row in by_owner.json()["rows"]] == [
+        ("dan", BIGINT_MAX),
+    ]
+    assert [point["total_tokens"] for point in usage.json()["points"]] == [10, BIGINT_MAX]
+    assert [
+        (item["key"], [point["total_tokens"] for point in item["points"]])
+        for item in keys.json()["series"]
+    ] == [("k1", [10, 0]), ("k2", [0, BIGINT_MAX])]
+
+
 def test_an_unreachable_audit_database_is_a_503_not_a_500(make_admin_client) -> None:
     client, _settings = make_admin_client(
         database_url="postgresql://wm_user:unused@127.0.0.1:1/wm_db"
@@ -426,6 +473,43 @@ def test_the_timeseries_by_kid_gives_the_leading_keys_and_folds_the_rest(
         assert audit_admin.get(
             "/api/usage/timeseries", params={**period, **refused}
         ).status_code == 422
+
+
+# Tied kids whose order in this database's collation is not their code-point order: case,
+# `-` and `_` weigh differently in each (en_US.utf8 sets punctuation and case aside first).
+TIED_KIDS = ["kid-b", "kid_a", "KID-c", "Kid_d", "kidA", "kidb"]
+
+
+def test_the_leading_keys_and_their_tie_order_are_the_summarys(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # One key ahead of the rest, then six tied at two outcomes each.
+    rows = [_outcome(f"lead-{n}", _seoul(1, 9, n), "lead", "dan", "success", 1) for n in range(3)]
+    for index, kid in enumerate(TIED_KIDS):
+        rows += [
+            _outcome(f"{index}-{hour}", _seoul(1, hour, 5), kid, "dan", "success", 1)
+            for hour in (9, 10)
+        ]
+    _seed(lag_audit_dsn, rows)
+    period = {"since": _seoul(1, 9).isoformat(), "until": _seoul(1, 11).isoformat()}
+
+    summary = audit_admin.get("/api/usage/summary", params={**period, "by": "kid"})
+    assert summary.status_code == 200, summary.text
+    ordered = [row["key"] for row in summary.json()["rows"]]
+    # The case the test is for: the summary's tie order is not the code-point one.
+    assert ordered[0] == "lead"
+    assert ordered[1:] != sorted(TIED_KIDS)
+    for top in (1, 3, 5, len(ordered)):
+        response = audit_admin.get(
+            "/api/usage/timeseries",
+            params={**period, "bucket": "hour", "tz": "Asia/Seoul", "group_by": "kid", "top": top},
+        )
+        assert response.status_code == 200, response.text
+        series = response.json()["series"]
+        leaders = [item["key"] for item in series if not item["other"]]
+        assert leaders == ordered[:top], top
+        folded = [item["folded"] for item in series if item["other"]]
+        assert folded == ([len(ordered) - top] if top < len(ordered) else []), top
 
 
 def test_a_day_is_the_operators_day_not_utcs(audit_admin, lag_audit_dsn) -> None:
@@ -642,6 +726,119 @@ def test_a_zone_postgresql_reads_as_a_fixed_offset_abbreviation_is_refused(
         ), path
 
 
+def test_the_refused_bare_names_are_this_hosts_that_postgresql_reads_as_abbreviations(
+    lag_audit_dsn,
+) -> None:
+    # PostgreSQL looks a zone string up among its abbreviations first, case-insensitively.
+    with psycopg.connect(lag_audit_dsn) as connection:
+        setting = connection.execute("show timezone_abbreviations").fetchone()
+        abbreviations = {
+            abbrev.lower()
+            for (abbrev,) in connection.execute("select abbrev from pg_timezone_abbrevs")
+        }
+    bare = {name for name in _known_time_zones() if "/" not in name}
+
+    assert setting == ("Default",)
+    assert PG_ABBREVIATION_ZONES == {name for name in bare if name.lower() in abbreviations}
+
+
+def test_a_refused_bare_name_is_a_400_on_both_chart_reads(audit_admin, lag_audit_dsn) -> None:
+    _seed(lag_audit_dsn, [_outcome("1-0", _seoul(1, 9, 10), "k1", "dan", "success", 1)])
+    day = {"since": _seoul(1, 0).isoformat(), "until": _seoul(2, 0).isoformat(), "bucket": "day"}
+
+    for name in sorted(PG_ABBREVIATION_ZONES - {"UTC"}):
+        for path in ("/api/usage/timeseries", "/api/audit/histogram"):
+            response = audit_admin.get(path, params={**day, "tz": name})
+            assert (response.status_code, response.json()) == (
+                400, {"error": "invalid_timezone"}
+            ), (name, path)
+
+
+def _postgresql_knows(dsn: str, name: str) -> bool:
+    with psycopg.connect(dsn) as connection:
+        try:
+            connection.execute("select date_trunc('day', now(), %s)", (name,))
+        except psycopg.errors.InvalidParameterValue:
+            return False
+    return True
+
+
+def test_every_bare_name_taken_is_served_or_refused_by_postgresql_never_a_500(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # One row in the period: an empty scan never evaluates the zone.
+    _seed(lag_audit_dsn, [_outcome("1-0", _seoul(1, 9, 10), "k1", "dan", "success", 1)])
+    day = {"since": _seoul(1, 0).isoformat(), "until": _seoul(2, 0).isoformat(), "bucket": "day"}
+    taken = sorted(
+        name for name in _known_time_zones()
+        if "/" not in name and name not in PG_ABBREVIATION_ZONES
+    )
+
+    assert taken
+    for name in taken:
+        expected = (200, None) if _postgresql_knows(lag_audit_dsn, name) else (
+            400, {"error": "invalid_timezone"}
+        )
+        for path in ("/api/usage/timeseries", "/api/audit/histogram"):
+            response = audit_admin.get(path, params={**day, "tz": name})
+            body = None if response.status_code == 200 else response.json()
+            assert (response.status_code, body) == expected, (name, path)
+
+
+# A bare name PostgreSQL does not read as an abbreviation, whose zone keeps DST. On 1 Nov 2026
+# it falls back at 02:00 EDT (-04:00) to 01:00 EST (-05:00): that day is 25 hours long.
+# postgres:17 has no EST5EDT in its tz database and reads the name as a POSIX zone spec with
+# today's US DST rule, which is the IANA zone's from 2007 on -- what this period exercises.
+DST_BARE_ZONE = "EST5EDT"
+
+
+def test_a_bare_zone_with_dst_buckets_its_days_alike_in_python_and_postgresql(
+    audit_admin, lag_audit_dsn
+) -> None:
+    zone = ZoneInfo(DST_BARE_ZONE)
+    since = datetime(2026, 10, 31, 0, tzinfo=zone)
+    until = datetime(2026, 11, 3, 0, tzinfo=zone)
+    # Every half hour of the period, as instants: each side's day for each.
+    instants = [
+        since.astimezone(UTC) + timedelta(minutes=30 * n)
+        for n in range(int((until - since) / timedelta(minutes=30)))
+    ]
+    with psycopg.connect(lag_audit_dsn) as connection:
+        sql_days = [
+            row[0]
+            for row in connection.execute(
+                "select date_trunc('day', t, %s) from unnest(%s::timestamptz[]) as t",
+                (DST_BARE_ZONE, instants),
+            ).fetchall()
+        ]
+    assert sql_days == [local_midnight(instant, zone) for instant in instants]
+
+    # And through the app: the axis computed here is the one the query's rows land on --
+    # an hour off on either side would add a bucket rather than fill one.
+    at = [
+        datetime(2026, 10, 31, 23, 30, tzinfo=zone),
+        datetime(2026, 11, 1, 1, 30, tzinfo=zone),  # the first 01:30, EDT
+        datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=zone),  # the second, EST
+        datetime(2026, 11, 1, 23, 30, tzinfo=zone),
+        datetime(2026, 11, 2, 0, 30, tzinfo=zone),
+    ]
+    _seed(
+        lag_audit_dsn,
+        [_outcome(f"{n}-0", instant, "k1", "dan", "success", 1) for n, instant in enumerate(at)],
+    )
+    axis = bucket_starts("day", since, until, zone, local_midnight(since, zone))
+    params = {"since": since.isoformat(), "until": until.isoformat(), "bucket": "day",
+              "tz": DST_BARE_ZONE}
+
+    usage = audit_admin.get("/api/usage/timeseries", params=params)
+    histogram = audit_admin.get("/api/audit/histogram", params=params)
+
+    assert usage.status_code == histogram.status_code == 200, (usage.text, histogram.text)
+    expected = list(zip([start.isoformat() for start in axis], [1, 3, 1], strict=True))
+    assert [(p["start"], p["requests"]) for p in usage.json()["points"]] == expected
+    assert [(p["start"], p["count"]) for p in histogram.json()["points"]] == expected
+
+
 AZORES = "Atlantic/Azores"
 
 
@@ -761,6 +958,9 @@ def test_a_zone_python_knows_and_postgresql_lacks_is_a_400_not_a_500(
             path: audit_admin.get(path, params=params)
             for path in ("/api/usage/timeseries", "/api/audit/histogram")
         }
+        # The 6h SQL carries no zone -- date_bin's origin is computed here -- so PostgreSQL
+        # never reads it, and the read is served from this host's tz database alone.
+        six_hours = audit_admin.get("/api/audit/histogram", params={**params, "bucket": "6h"})
     finally:
         zoneinfo.reset_tzpath(to=original)
         _known_time_zones.cache_clear()
@@ -773,6 +973,8 @@ def test_a_zone_python_knows_and_postgresql_lacks_is_a_400_not_a_500(
         assert (response.status_code, response.json()) == (
             400, {"error": "invalid_timezone"}
         ), path
+    assert six_hours.status_code == 200, six_hours.text
+    assert six_hours.json()["points"] == [{"start": "2026-10-01T06:00:00+09:00", "count": 1}]
 
 
 # --- the statement timeout: local to each read's transaction --------------------------------
@@ -806,3 +1008,83 @@ def test_a_reads_statement_timeout_ends_with_its_transaction_even_a_committed_on
     assert inside == f"{PG_STATEMENT_TIMEOUT_SECONDS}s"
     assert default != inside
     assert after_commit == default
+
+
+@contextmanager
+def _usage_events_locked(dsn: str) -> Iterator[None]:
+    """lag_audit.usage_events held under ACCESS EXCLUSIVE by another session: every read of
+    it waits, as it would behind a long write, until the block ends."""
+    with psycopg.connect(dsn) as connection:
+        connection.execute("lock table lag_audit.usage_events in access exclusive mode")
+        try:
+            yield
+        finally:
+            connection.rollback()
+
+
+def test_a_read_cancelled_by_its_statement_timeout_is_a_504_not_a_database_outage(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    chart = _period(bucket="hour", tz="UTC")
+
+    with _usage_events_locked(lag_audit_dsn):
+        started = time.monotonic()
+        response = audit_admin.get("/api/usage/timeseries", params=chart)
+        waited = time.monotonic() - started
+
+    # PostgreSQL cancelled it (QueryCanceled, an OperationalError), after the timeout.
+    assert (response.status_code, response.json()) == (504, {"error": "audit_query_timeout"})
+    assert waited >= PG_STATEMENT_TIMEOUT_SECONDS
+    # The lock gone, the same read is served: nothing was left broken.
+    assert audit_admin.get("/api/usage/timeseries", params=chart).status_code == 200
+
+
+def _reads_waiting_on_a_lock(dsn: str) -> int:
+    with psycopg.connect(dsn) as connection:
+        row = connection.execute(
+            "select count(*) from pg_stat_activity where datname = current_database() "
+            "and wait_event_type = 'Lock' and pid <> pg_backend_pid()"
+        ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_a_chart_read_past_the_cap_waits_briefly_then_is_a_503_and_the_cap_is_shared(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    chart = _period(bucket="hour", tz="UTC")
+    paths = ("/api/usage/timeseries", "/api/audit/histogram")
+
+    with ThreadPoolExecutor(max_workers=CHART_READS_MAX) as pool:
+        with _usage_events_locked(lag_audit_dsn):
+            # Every slot taken by a read of either kind, each held inside PostgreSQL behind
+            # the lock -- well before its statement timeout would end it.
+            held = [
+                pool.submit(audit_admin.get, paths[n % 2], params=chart)
+                for n in range(CHART_READS_MAX)
+            ]
+            deadline = time.monotonic() + PG_STATEMENT_TIMEOUT_SECONDS / 2
+            while _reads_waiting_on_a_lock(lag_audit_dsn) < CHART_READS_MAX:
+                assert time.monotonic() < deadline, "the reads never reached PostgreSQL"
+                time.sleep(0.05)
+
+            refused = []
+            for path in paths:
+                started = time.monotonic()
+                response = audit_admin.get(path, params=chart)
+                refused.append((path, response, time.monotonic() - started))
+            # None of the refused reads got as far as PostgreSQL.
+            assert _reads_waiting_on_a_lock(lag_audit_dsn) == CHART_READS_MAX
+        served = [future.result() for future in held]
+
+    for path, response, waited in refused:
+        assert (response.status_code, response.json()) == (
+            503, {"error": "audit_reads_busy"}
+        ), path
+        assert waited >= CHART_READ_WAIT_SECONDS, path
+    assert [response.status_code for response in served] == [200] * CHART_READS_MAX
+    # The slots came back with the reads that held them.
+    for path in paths:
+        assert audit_admin.get(path, params=chart).status_code == 200, path
