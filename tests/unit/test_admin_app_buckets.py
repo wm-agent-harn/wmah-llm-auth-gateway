@@ -38,9 +38,9 @@ from llm_auth_gateway.admin_app.audit_pg import (
     local_midnight,
     resolve_time_zone,
 )
+from llm_auth_gateway.admin_app.operators import format_operator
 from llm_auth_gateway.admin_app.settings import AdminAppSettings
-from tests.conftest import SENTINEL_PEPPER, UNUSED_REDIS_URL
-from tests.integration.admin_app_harness import ADMIN_PORT, ALICE, UNUSED_DSN
+from tests.conftest import ADMIN_PORT, SENTINEL_PEPPER, UNUSED_DSN, UNUSED_REDIS_URL
 
 SEOUL = ZoneInfo("Asia/Seoul")
 NEW_YORK = ZoneInfo("America/New_York")
@@ -197,13 +197,12 @@ FIRST_DAY = (datetime(1, 1, 1, tzinfo=UTC), datetime(1, 1, 2, tzinfo=UTC), NEW_Y
 LAST_DAY = (datetime(9999, 12, 31, tzinfo=UTC), datetime(9999, 12, 31, 23, 59, tzinfo=UTC), SEOUL)
 # Year 1 in Tokyo, but its first local midnight is still year 0 in UTC.
 FIRST_DAY_EAST = (datetime(1, 1, 1, tzinfo=UTC), datetime(1, 1, 2, tzinfo=UTC), TOKYO)
-# Never connected to: the refusal comes before any connection is opened.
-UNREACHABLE_DSN = "postgresql://nobody@127.0.0.1:1/none"
 
 
 def _chart_reads(bucket: str, since: datetime, until: datetime, zone: ZoneInfo):
-    """Every chart read that takes `bucket`, each as a call that starts it."""
-    reader = AuditReader(UNREACHABLE_DSN)
+    """Every chart read that takes `bucket`, each as a call that starts it. The DSN is never
+    connected to: the refusal comes before any connection is opened."""
+    reader = AuditReader(UNUSED_DSN)
     period = {"bucket": bucket, "since": since, "until": until, "zone": zone}
     reads = [lambda: reader.histogram(**period, filters={})]
     if bucket in USAGE_BUCKETS:
@@ -352,11 +351,14 @@ def test_a_start_only_one_key_has_is_in_every_series_so_all_share_one_axis() -> 
 
 # --- the bucket sets: one source each -------------------------------------------------------
 
+# An app built only for its routes needs an operator; formatting one is a scrypt run.
+OPERATOR = format_operator("alice", "alice-password-for-unit-tests")
+
 
 def _route(ui_dist: Path, path: str) -> APIRoute:
     app = create_app(
         AdminAppSettings(
-            operators=ALICE,
+            operators=OPERATOR,
             secret_pepper=SENTINEL_PEPPER,
             redis_url=UNUSED_REDIS_URL,
             database_url=UNUSED_DSN,

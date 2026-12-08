@@ -20,9 +20,9 @@ import psycopg
 
 from llm_auth_gateway import admin_app
 from llm_auth_gateway.admin_app.app import create_app
+from llm_auth_gateway.admin_app.operators import format_operator
 from llm_auth_gateway.admin_app.settings import AdminAppSettings
-from tests.conftest import SENTINEL_PEPPER, UNUSED_REDIS_URL
-from tests.integration.admin_app_harness import ADMIN_PORT, ALICE, UNUSED_DSN
+from tests.conftest import ADMIN_PORT, SENTINEL_PEPPER, UNUSED_DSN, UNUSED_REDIS_URL
 
 ADMIN_APP_DIR = Path(admin_app.__file__).parent
 BANNED_KEYWORDS = frozenset({"options", "server_settings"})
@@ -221,7 +221,7 @@ def test_a_cancelled_statement_has_its_own_handler_ahead_of_the_database_outage_
     (tmp_path / "index.html").write_text("<!doctype html>")
     handlers = create_app(
         AdminAppSettings(
-            operators=ALICE,
+            operators=format_operator("alice", "alice-password-for-unit-tests"),
             secret_pepper=SENTINEL_PEPPER,
             redis_url=UNUSED_REDIS_URL,
             database_url=UNUSED_DSN,

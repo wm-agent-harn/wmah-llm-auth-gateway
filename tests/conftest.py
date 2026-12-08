@@ -31,6 +31,11 @@ UNUSED_REDIS_URL = "redis://127.0.0.1:1/0"
 # under, and a provider nothing calls.
 UNUSED_REDIS_KEY_PREFIX = "lagtest"
 UNUSED_PROVIDER_BASE_URL = "https://provider.example.com/v1"
+# The admin app's (#64) counterparts, for the unit and integration tiers alike: a database
+# nothing connects to unless a test asks for the audit database -- a read refused before it
+# opens a connection, or an app built only for its routes -- and the port the app is built for.
+UNUSED_DSN = "postgresql://wm_user:unused@127.0.0.1:1/wm_db"
+ADMIN_PORT = 18006
 
 
 @dataclass
