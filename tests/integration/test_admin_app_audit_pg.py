@@ -956,6 +956,9 @@ def test_a_zone_python_knows_and_postgresql_lacks_is_a_400_not_a_500(
             path: audit_admin.get(path, params=params)
             for path in ("/api/usage/timeseries", "/api/audit/histogram")
         }
+        # The 6h SQL carries no zone -- date_bin's origin is computed here -- so PostgreSQL
+        # never reads it, and the read is served from this host's tz database alone.
+        six_hours = audit_admin.get("/api/audit/histogram", params={**params, "bucket": "6h"})
     finally:
         zoneinfo.reset_tzpath(to=original)
         _known_time_zones.cache_clear()
@@ -968,6 +971,8 @@ def test_a_zone_python_knows_and_postgresql_lacks_is_a_400_not_a_500(
         assert (response.status_code, response.json()) == (
             400, {"error": "invalid_timezone"}
         ), path
+    assert six_hours.status_code == 200, six_hours.text
+    assert six_hours.json()["points"] == [{"start": "2026-10-01T06:00:00+09:00", "count": 1}]
 
 
 # --- the statement timeout: local to each read's transaction --------------------------------
