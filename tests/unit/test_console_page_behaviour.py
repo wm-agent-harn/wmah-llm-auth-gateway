@@ -613,6 +613,26 @@ def test_the_teardown_masks_every_field_again() -> None:
         assert f'$("{switch}").checked = false;' in teardown, f"#{switch} stays on after sign-out"
 
 
+def test_every_page_load_starts_with_both_switches_off() -> None:
+    """Firefox restores a checkbox's checked state across a reload, while each field's type
+    comes fresh from the markup, so a switch can load checked beside a masked field. Logout
+    reloads rather than calling returnToSignIn, so the teardown's reset never sees that load:
+    a reset counts here only where it runs when the script does -- inside no function but the
+    script's own wrapper."""
+    wrapper = CODE.index('(function () {\n  "use strict";') + 1
+    functions = _function_literals()
+    assert any(start == wrapper for start, _, _ in functions), "the script's wrapper moved"
+    for switch in ("login-show-password", "change-show-passwords"):
+        reset = re.escape(f'$("{switch}").checked = false;')
+        resets = [match.start() for match in re.finditer(reset, CODE)]
+        on_load = [
+            index
+            for index in resets
+            if all(start == wrapper for start, body, end in functions if body <= index <= end)
+        ]
+        assert on_load, f"#{switch} is reset only inside a function, never when the page loads"
+
+
 # --- AC-45 / AC-46: badges and the threshold --------------------------------------------------
 
 

@@ -839,6 +839,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     });
   });
 
+  // Firefox carries a checkbox's checked state across a reload (logout reloads), but each
+  // field's type comes fresh from the markup, so a switch could load checked beside a masked
+  // field. Every load starts both off, agreeing with the markup.
+  $("login-show-password").checked = false;
+  $("change-show-passwords").checked = false;
+
   // A live session means the page can go straight to the key list.
   api("/console/session").then(function (response) {
     if (response.ok) { return response.json().then(showApp); }
