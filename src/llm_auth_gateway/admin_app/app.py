@@ -19,7 +19,6 @@ from __future__ import annotations
 import asyncio
 import hmac
 import logging
-import math
 import secrets
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
@@ -93,7 +92,7 @@ from llm_auth_gateway.vault import (
     SecretLifecycleConflictError,
     SecretNotFoundError,
     SecretRecord,
-    SecretStatus,
+    remaining_days,
 )
 
 ADMIN_ACTOR_KIND = "admin_ui"
@@ -481,13 +480,6 @@ def _add_auth_routes(app: FastAPI) -> None:
 # --- keys -----------------------------------------------------------------------------------
 
 
-def _remaining_days(record: SecretRecord, now: datetime) -> int | None:
-    if record.effective_status(at=now) is not SecretStatus.ACTIVE:
-        return None
-    expires_at = datetime.fromisoformat(record.expires_at)
-    return max(0, math.ceil((expires_at - now).total_seconds() / SECONDS_PER_DAY))
-
-
 def _key(record: SecretRecord, now: datetime) -> dict[str, Any]:
     return {
         "kid": record.kid,
@@ -498,7 +490,8 @@ def _key(record: SecretRecord, now: datetime) -> dict[str, Any]:
         "status": record.effective_status(at=now).value,
         "created_at": record.created_at,
         "expires_at": record.expires_at,
-        "remaining_days": _remaining_days(record, now),
+        # The vault's rule, which the console's key list reads too: one number per key.
+        "remaining_days": remaining_days(record, now),
         "revoked_at": record.revoked_at,
         "superseded_at": record.superseded_at,
         "superseded_by_kid": record.superseded_by_kid,

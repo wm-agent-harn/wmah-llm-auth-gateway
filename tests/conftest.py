@@ -6,6 +6,7 @@ import threading
 import time
 import warnings
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from uuid import uuid4
@@ -16,6 +17,7 @@ from redis import Redis
 
 from llm_auth_gateway.app import create_app
 from llm_auth_gateway.config import Settings
+from llm_auth_gateway.vault import SecretRecord, SecretStatus
 
 
 SENTINEL_PROVIDER_KEY = "provider-secret-sentinel-value"
@@ -36,6 +38,39 @@ UNUSED_PROVIDER_BASE_URL = "https://provider.example.com/v1"
 # opens a connection, or an app built only for its routes -- and the port the app is built for.
 UNUSED_DSN = "postgresql://wm_user:unused@127.0.0.1:1/wm_db"
 ADMIN_PORT = 18006
+
+# A key record judged against a fixed clock: the remaining-days rule's tests and the console's
+# projection judge the same records against the same instant. Any whole number of days works
+# for the boundary cases; the day count is not the point.
+KEY_NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
+KEY_N_DAYS = 7
+KEY_LIFETIME = timedelta(days=30)
+
+
+def key_record(
+    expires_in: timedelta,
+    *,
+    revoked: bool = False,
+    superseded: bool = False,
+) -> SecretRecord:
+    """A key expiring `expires_in` after KEY_NOW, revoked or superseded at KEY_NOW if asked."""
+    expires_at = KEY_NOW + expires_in
+    stamp = KEY_NOW.isoformat()
+    return SecretRecord(
+        kid="kid0000000000001",
+        owner="alice",
+        team="wm-team",
+        project_key="",
+        label=None,
+        secret_hash="0" * 64,
+        status=SecretStatus.SUPERSEDED if superseded else SecretStatus.ACTIVE,
+        created_at=(expires_at - KEY_LIFETIME).isoformat(),
+        expires_at=expires_at.isoformat(),
+        revoked_at=stamp if revoked else None,
+        superseded_at=stamp if superseded else None,
+        superseded_by_kid="kid0000000000002" if superseded else None,
+        supersedes_kid=None,
+    )
 
 
 @dataclass

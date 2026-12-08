@@ -1,5 +1,7 @@
 """What a unit test may reach (#80): not the integration tier, whose modules build apps against
-real Redis and PostgreSQL. A constant both tiers share lives in tests/conftest.py instead.
+real Redis and PostgreSQL; and, for the console's unit tests, not the admin app either -- the
+console is the gateway's, which cannot import the admin app (its psycopg is only an extra). A
+constant or builder two of them share lives in tests/conftest.py instead.
 
 Read from the import statements under tests/, followed through every test module they name --
 and through tests.conftest, which pytest imports before any test -- so a module that reaches
@@ -16,6 +18,7 @@ import pytest
 TESTS_DIR = Path(__file__).resolve().parents[1]
 UNIT_DIR = TESTS_DIR / "unit"
 INTEGRATION_TIER = "tests.integration"
+ADMIN_APP = "llm_auth_gateway.admin_app"
 
 
 def _module_name(path: Path) -> str:
@@ -55,6 +58,15 @@ def test_no_unit_test_reaches_the_integration_tier(path: Path) -> None:
     reached = _reached(_module_name(path))
 
     assert sorted(name for name in reached if name.startswith(INTEGRATION_TIER)) == []
+
+
+@pytest.mark.parametrize(
+    "path", sorted(UNIT_DIR.glob("test_console_*.py")), ids=lambda path: path.name
+)
+def test_no_console_unit_test_reaches_the_admin_app(path: Path) -> None:
+    reached = _reached(_module_name(path))
+
+    assert sorted(name for name in reached if name.startswith(ADMIN_APP)) == []
 
 
 def test_the_scan_follows_a_test_module_to_what_it_imports() -> None:
