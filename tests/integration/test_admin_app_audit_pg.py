@@ -787,6 +787,8 @@ def test_every_bare_name_taken_is_served_or_refused_by_postgresql_never_a_500(
 
 # A bare name PostgreSQL does not read as an abbreviation, whose zone keeps DST. On 1 Nov 2026
 # it falls back at 02:00 EDT (-04:00) to 01:00 EST (-05:00): that day is 25 hours long.
+# postgres:17 has no EST5EDT in its tz database and reads the name as a POSIX zone spec with
+# today's US DST rule, which is the IANA zone's from 2007 on -- what this period exercises.
 DST_BARE_ZONE = "EST5EDT"
 
 

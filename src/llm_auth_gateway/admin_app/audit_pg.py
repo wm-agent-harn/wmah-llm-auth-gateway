@@ -149,7 +149,11 @@ class PeriodOutOfRangeError(ValueError):
 # with DST: a summer day bucket would start an hour off the axis computed here. This is this
 # host's bare names that pg_timezone_abbrevs lists, measured on postgres:17 -- a static set,
 # which tests/integration/test_admin_app_audit_pg.py fails on when the two drift apart.
-# Every other bare name (EST5EDT, PST8PDT, Japan, ...) is a zone on both sides and is taken.
+# Every other bare name is taken. Some are not in PostgreSQL's tz database at all (the
+# postgres:17 image ships none of the legacy names): EST5EDT, PST8PDT and CST6CDT it then reads
+# as POSIX zone specs with today's US DST rule -- the IANA zones' rule from 2007 on, and the
+# ledger holds no earlier rows -- and a name it cannot read either way, such as Japan, it
+# refuses (app.py: a 400).
 PG_ABBREVIATION_ZONES = frozenset(
     {"CET", "EET", "EST", "GMT", "HST", "MET", "MST", "UCT", "UTC", "WET", "Zulu"}
 )
@@ -165,10 +169,11 @@ def _known_time_zones() -> frozenset[str]:
 
 def resolve_time_zone(name: str) -> ZoneInfo:
     """An IANA zone of this host's tz database, by its exact name: Area/Location (Etc/GMT-9
-    among them), UTC, or a bare one PostgreSQL also reads as a zone (EST5EDT). Anything else
-    -- a path, `localtime`, a typo, a name PostgreSQL reads as an abbreviation such as CET --
-    is refused, so the zone the SQL is given is a real one, read alike there. A zone this host
-    has and PostgreSQL's tz database lacks is refused by PostgreSQL (app.py: still a 400)."""
+    among them), UTC, or a bare one PostgreSQL does not read as an abbreviation (EST5EDT).
+    Anything else -- a path, `localtime`, a typo, a name PostgreSQL reads as an abbreviation
+    such as CET -- is refused, so the zone the SQL is given is a real one, read alike there. A
+    zone this host has that PostgreSQL reads neither from its tz database nor as a POSIX zone
+    spec is refused by PostgreSQL (app.py: still a 400)."""
     if name not in _known_time_zones() or (
         name in PG_ABBREVIATION_ZONES and name not in ABBREVIATION_ZONES_TAKEN
     ):
