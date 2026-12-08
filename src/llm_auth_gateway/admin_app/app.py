@@ -16,11 +16,12 @@ trust (`main.py`), so a forwarded header cannot stand in for one either.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import logging
 import math
 import secrets
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
@@ -111,6 +112,17 @@ JSON_MEDIA_TYPE = "application/json"
 # Logged in place of a sign-in name that is not an operator's. What arrives in that field
 # can be a password typed one box early, and log extras are not redacted (logging.py).
 UNKNOWN_OPERATOR = "unknown"
+# How many chart reads (/api/usage/timeseries, /api/audit/histogram) may be running against
+# PostgreSQL at once, all operators together. Each holds a connection to the database
+# wmah-data shares, for up to audit_pg.PG_STATEMENT_TIMEOUT_SECONDS. One admin-ui screen sends
+# at most two at once -- the usage screen its trend and its per-key trend; the audit screen
+# one histogram -- and the UI does not abort a read a newer one replaced, which keeps its slot
+# until it ends. Eight is four such screens at once.
+CHART_READS_MAX = 8
+# How long a chart read past the cap waits for a slot before it is refused with 503
+# audit_reads_busy. A chart read normally ends in milliseconds: one that finds every slot
+# taken for a whole second is queued behind reads the database is already slow on.
+CHART_READ_WAIT_SECONDS = 1.0
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _LOGGER = logging.getLogger("llm_auth_gateway.audit")
@@ -333,6 +345,7 @@ def create_app(settings: AdminAppSettings) -> FastAPI:
             # Built here, not at module level: a loop-bound primitive would leak between the
             # apps a test process builds (the same reason as the gateway's).
             app.state.hash_slots = HashSlots(settings.hash_slots)
+            app.state.chart_read_slots = asyncio.Semaphore(CHART_READS_MAX)
             app.state.audit = AuditReader(settings.database_url)
             yield
         finally:
@@ -706,6 +719,23 @@ def _time_zone(name: str) -> ZoneInfo:
         raise ApiError(400, "invalid_timezone") from None
 
 
+@asynccontextmanager
+async def _chart_read_slot(request: Request) -> AsyncIterator[None]:
+    """One of the CHART_READS_MAX slots for the length of a chart read, waited for at most
+    CHART_READ_WAIT_SECONDS; past that the read is refused before it opens a connection."""
+    slots: asyncio.Semaphore = request.app.state.chart_read_slots
+    try:
+        async with asyncio.timeout(CHART_READ_WAIT_SECONDS):
+            await slots.acquire()
+    except TimeoutError:
+        _LOGGER.warning("lag_admin_audit_reads_busy", extra={"lag_route": request.url.path})
+        raise ApiError(503, "audit_reads_busy") from None
+    try:
+        yield
+    finally:
+        slots.release()
+
+
 def _no_nul(*values: str | None) -> None:
     # PostgreSQL text cannot hold U+0000: refused here rather than met as a driver error.
     if any("\x00" in value for value in values if value is not None):
@@ -787,9 +817,10 @@ def _add_audit_routes(app: FastAPI) -> None:
         }
         _no_nul(*filters.values())
         try:
-            return await request.app.state.audit.histogram(
-                bucket=bucket, since=since, until=until, zone=zone, filters=filters
-            )
+            async with _chart_read_slot(request):
+                return await request.app.state.audit.histogram(
+                    bucket=bucket, since=since, until=until, zone=zone, filters=filters
+                )
         except BucketLimitError:
             raise ApiError(400, "period_too_long_for_bucket") from None
         except PeriodOutOfRangeError:
@@ -817,16 +848,17 @@ def _add_audit_routes(app: FastAPI) -> None:
         zone = _time_zone(tz)
         _no_nul(kid, owner)
         try:
-            return await request.app.state.audit.timeseries(
-                bucket=bucket,
-                since=since,
-                until=until,
-                zone=zone,
-                kid=kid,
-                owner=owner,
-                group_by=group_by,
-                top=top,
-            )
+            async with _chart_read_slot(request):
+                return await request.app.state.audit.timeseries(
+                    bucket=bucket,
+                    since=since,
+                    until=until,
+                    zone=zone,
+                    kid=kid,
+                    owner=owner,
+                    group_by=group_by,
+                    top=top,
+                )
         except BucketLimitError:
             raise ApiError(400, "period_too_long_for_bucket") from None
         except PeriodOutOfRangeError:

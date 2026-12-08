@@ -42,6 +42,7 @@ describe("describeApiError", () => {
     [503, "busy", "busy"],
     [503, "redis_unavailable", "unavailable"],
     [503, "audit_database_unavailable", "unavailable"],
+    [503, "audit_reads_busy", "busy"],
     [504, "audit_query_timeout", "timeout"],
     [0, NETWORK_ERROR_CODE, "network"],
   ]
@@ -85,6 +86,16 @@ describe("describeApiError", () => {
     // Not the database-outage notice: the database answered.
     expect(description.title).not.toBe(
       describeApiError(new ApiError(503, "audit_database_unavailable")).title
+    )
+  })
+
+  it("a chart read refused past the concurrency cap says to retry shortly", () => {
+    const description = describeApiError(new ApiError(503, "audit_reads_busy"))
+    expect(description.title).toContain("조회가 몰려")
+    expect(description.detail).toContain("잠시 후 다시")
+    // Not the password-hashing notice the other 503 busy gets.
+    expect(description.title).not.toBe(
+      describeApiError(new ApiError(503, "busy")).title
     )
   })
 

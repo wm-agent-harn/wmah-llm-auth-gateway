@@ -18,6 +18,7 @@ import os
 import time
 import zoneinfo
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -38,6 +39,7 @@ from llm_auth_gateway.admin_app.audit_pg import (
     local_midnight,
     resolve_time_zone,
 )
+from llm_auth_gateway.admin_app.app import CHART_READ_WAIT_SECONDS, CHART_READS_MAX
 from tests.integration.admin_app_harness import sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
@@ -916,3 +918,53 @@ def test_a_read_cancelled_by_its_statement_timeout_is_a_504_not_a_database_outag
     assert waited >= PG_STATEMENT_TIMEOUT_SECONDS
     # The lock gone, the same read is served: nothing was left broken.
     assert audit_admin.get("/api/usage/timeseries", params=chart).status_code == 200
+
+
+def _reads_waiting_on_a_lock(dsn: str) -> int:
+    with psycopg.connect(dsn) as connection:
+        row = connection.execute(
+            "select count(*) from pg_stat_activity where datname = current_database() "
+            "and wait_event_type = 'Lock' and pid <> pg_backend_pid()"
+        ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_a_chart_read_past_the_cap_waits_briefly_then_is_a_503_and_the_cap_is_shared(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    chart = _period(bucket="hour", tz="UTC")
+    paths = ("/api/usage/timeseries", "/api/audit/histogram")
+
+    with ThreadPoolExecutor(max_workers=CHART_READS_MAX) as pool:
+        with _usage_events_locked(lag_audit_dsn):
+            # Every slot taken by a read of either kind, each held inside PostgreSQL behind
+            # the lock -- well before its statement timeout would end it.
+            held = [
+                pool.submit(audit_admin.get, paths[n % 2], params=chart)
+                for n in range(CHART_READS_MAX)
+            ]
+            deadline = time.monotonic() + PG_STATEMENT_TIMEOUT_SECONDS / 2
+            while _reads_waiting_on_a_lock(lag_audit_dsn) < CHART_READS_MAX:
+                assert time.monotonic() < deadline, "the reads never reached PostgreSQL"
+                time.sleep(0.05)
+
+            refused = []
+            for path in paths:
+                started = time.monotonic()
+                response = audit_admin.get(path, params=chart)
+                refused.append((path, response, time.monotonic() - started))
+            # None of the refused reads got as far as PostgreSQL.
+            assert _reads_waiting_on_a_lock(lag_audit_dsn) == CHART_READS_MAX
+        served = [future.result() for future in held]
+
+    for path, response, waited in refused:
+        assert (response.status_code, response.json()) == (
+            503, {"error": "audit_reads_busy"}
+        ), path
+        assert waited >= CHART_READ_WAIT_SECONDS, path
+    assert [response.status_code for response in served] == [200] * CHART_READS_MAX
+    # The slots came back with the reads that held them.
+    for path in paths:
+        assert audit_admin.get(path, params=chart).status_code == 200, path

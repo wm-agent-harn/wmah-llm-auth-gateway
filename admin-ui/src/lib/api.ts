@@ -159,6 +159,12 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "감사 DB 에 연결할 수 없습니다",
         "PostgreSQL lag_audit 에 닿지 못했습니다."
       )
+    case "audit_reads_busy":
+      return make(
+        "busy",
+        "그래프 조회가 몰려 있습니다",
+        "감사 DB 에 동시에 걸린 그래프 조회가 많습니다. 잠시 후 다시 조회하세요. 표 조회는 이 제한을 받지 않습니다."
+      )
     case "audit_query_timeout":
       return make(
         "timeout",
