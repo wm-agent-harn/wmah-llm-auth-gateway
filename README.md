@@ -276,7 +276,7 @@ ASVS §6.2.5(역시 L1)가 문자 종류 강제를 금지하므로 위 검사 �
 | 항목 | 내용 |
 |---|---|
 | `GET /console` 응답 헤더 | `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`. 1회성 secret과 key 폐기 확인 dialog가 있는 페이지라, 다른 사이트가 iframe에 넣고 그 위를 덮어 누르게 하는 것(clickjacking)을 막습니다. `<meta>` CSP는 `frame-ancestors`를 담을 수 없어 응답 헤더로 보내며, 헤더 CSP에는 이 지시어 하나만 있고 나머지 정책은 meta CSP에 있습니다 — 브라우저는 둘 다 적용합니다. `X-Frame-Options`는 `frame-ancestors`를 모르는 브라우저용입니다 |
-| 페이지 CSP(meta) | `default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'`. 폰트 때문에 늘어난 것은 `font-src 'self'` 하나이고, 외부 origin과 `data:`는 없습니다 |
+| 페이지 CSP(meta) | `default-src 'none'; script-src 'sha256-…'; style-src 'sha256-…'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'`. `'unsafe-inline'`은 없습니다. 페이지의 inline `<script>`와 `<style>`은 하나씩이고, 각각 그 내용의 sha256 hash로만 허용되므로 페이지에 끼어든 다른 script·style은 실행되지 않습니다. hash는 `page.py`가 import 시점에 자리표시자를 모두 채운 페이지에서 계산해 meta에 넣습니다. 그래서 inline 코드를 고칠 때 손으로 맞출 hash는 없고, `tests/security/test_console_page_presentation.py`가 페이지에서 두 요소를 따로 꺼내 hash를 다시 계산해 meta와 대조합니다. hash는 속성을 허용하지 못하므로 `style="…"` 속성과 inline 이벤트 핸들러(`onclick="…"` 등)는 쓰지 않으며, 같은 테스트가 이를 확인합니다. 폰트 때문에 늘어난 것은 `font-src 'self'` 하나이고, 외부 origin과 `data:`는 없습니다 |
 | `GET /console/fonts/pretendard-std-1.3.9.woff2` | 화면 글꼴(Pretendard Std variable, woff2 한 파일 291,680 B)을 **같은 origin**에서 서빙합니다. `content-type: font/woff2`, `cache-control: public, max-age=31536000, immutable`, `x-content-type-options: nosniff`. **경로에 버전이 있는 이유**: 1년 immutable 캐시라 한 URL 뒤의 바이트는 바뀌면 안 됩니다. 파일을 바꿀 때는 새 버전 경로와 NOTICE의 버전·sha256을 한 변경에서 함께 바꾸며, 테스트가 경로의 버전을 NOTICE의 Package 행과 대조합니다(`tests/unit/test_console_font_route.py`). 세션 없이 응답합니다. 라우터 수준의 Origin 검사는 이 경로에도 걸리지만 GET은 상태를 바꾸지 않으므로 그대로 통과합니다. 핸들러가 인자를 받지 않아 함께 실려 오는 콘솔 쿠키(`path=/console`)를 읽지 않으며 `set-cookie`도 내지 않습니다. 파일이 패키지에 없으면 게이트웨이는 import 시점에 기동을 거부합니다(흔한 비밀번호 목록과 같은 fail-fast). 출처·재현 절차·sha256은 [`src/llm_auth_gateway/data/fonts/PretendardStd.NOTICE.md`](src/llm_auth_gateway/data/fonts/PretendardStd.NOTICE.md), 라이선스는 SIL Open Font License 1.1(OFL-1.1, 같은 폴더의 `PretendardStd.LICENSE.txt`)입니다 |
 | key 응답의 `remaining_days` | `GET /console/keys`, `POST /console/keys`, `POST /console/keys/{kid}/revoke`가 돌려주는 각 key에 `remaining_days`(정수 또는 `null`)가 있습니다. 활성 key만 값이 있고(남은 시간을 일 단위로 올림 — 활성이면 1 이상), 그 밖의 상태는 `null`입니다. 응답 시점의 서버 시계로 계산하며 관리 앱의 남은 일수와 같은 규칙입니다(`vault.remaining_days`, `tests/unit/test_key_remaining_days.py`). 화면은 이 값이 7 이하인 활성 key에 「만료 임박」 badge를 붙입니다 — 관리 앱 `EXPIRING_SOON_DAYS`와 같은 수이며 테스트로 고정되어 있습니다 |
 | 1회성 secret의 「복사」 | 「복사」는 secret을 **OS 클립보드**에 넣습니다. 그 뒤에 남는 위험은 아래 [의도적 트레이드오프](#개발자-콘솔의-의도적-트레이드오프)의 **1회성 secret 클립보드 잔존** 행에 있습니다 |
@@ -315,6 +315,7 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 | 관리 앱 감사(PG) | `LAG_ADMIN_REQUIRE_PG=1 uv run pytest tests/integration -q` |
 | 관리 앱 UI | `cd admin-ui && npm ci && npm run build && npm test` |
 | 관리 앱 브라우저 E2E | `cd admin-ui && LAG_ADMIN_REQUIRE_E2E=1 npm run e2e` |
+| 개발자 콘솔 브라우저 E2E | `cd admin-ui && LAG_CONSOLE_REQUIRE_E2E=1 npm run e2e:console` |
 
 Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
 없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다.
@@ -324,6 +325,13 @@ Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 
 Docker·`uv`·Chromium이 없으면 **조용히 SKIP**합니다 — `LAG_ADMIN_REQUIRE_PG=1` /
 `LAG_ADMIN_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다. 브라우저 레인의 구성은
 [`admin-ui/README.md`](admin-ui/README.md)에 있습니다.
+
+개발자 콘솔(`/console`)의 브라우저 회귀 시험은 관리 앱과 같은 `admin-ui` 도구(Playwright)를 쓰는
+**별도 레인**입니다(`admin-ui/console-e2e/`). 실제 게이트웨이(`uv run uvicorn`)를 버리는 Redis
+컨테이너 위에 띄우고 Chromium으로 로그인, 발급, 복사, 닫기, 폐기 확인(「유지」·Esc·「key 폐기」),
+비밀번호 표시, teardown, 로그아웃 뒤 늦게 도착한 응답, back/forward cache 복원을 확인합니다.
+PostgreSQL과 migration은 필요 없고 Docker·`uv`·Chromium만 있으면 됩니다. 없으면 SKIP하며,
+`LAG_CONSOLE_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다.
 
 실제 OpenAI 호환 Provider credential이 없으면 Provider E2E(AC-7)는 **BLOCKED**입니다.
 BLOCKED는 PASSED가 아니며, 이 README는 streaming, multi-provider, 운영 dashboard,

@@ -51,7 +51,14 @@ COPIED_LABEL = "복사됨"
 COPIED = "secret을 클립보드에 복사했습니다."
 COPY_FAILED = "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요."
 SHOW_PASSWORD = "비밀번호 표시"
-PASSWORD_INPUTS = ("password", "current-password", "new-password", "new-password-confirm")
+# Every password input the page delivers, by id, in document order. Read from the markup, not
+# listed here: leaving and the teardown have to mask every one, so a field added to the page
+# has to join each check below that covers them all.
+PASSWORD_INPUT_TAGS = re.findall(r"""<input\b[^>]*\btype=["']?password\b[^>]*>""", STATIC_MARKUP)
+PASSWORD_INPUTS = tuple(re.findall(r'\bid="([\w-]+)"', "".join(PASSWORD_INPUT_TAGS)))
+# The same ids as the page's script writes a list of fields.
+PASSWORD_INPUT_ARRAY = "[" + ", ".join(f'"{field}"' for field in PASSWORD_INPUTS) + "]"
+PASSWORD_SWITCHES = ("login-show-password", "change-show-passwords")
 STATUS_LABELS = {
     "active": "활성",
     "expiring": "만료 임박",
@@ -64,6 +71,7 @@ NEW_HELPERS = (
     "yieldRevokeDialog",
     "openRevokeDialog",
     "hideSecretPanel",
+    "hideSecrets",
     "statusBadge",
     "expiryDate",
     "expiryCell",
@@ -79,6 +87,8 @@ NEW_LISTENERS = (
 )
 
 GUARD = "if (generation !== signedInGeneration) { return; }"
+# A copy outcome's second guard (#81): the secret it copied is still the one on screen.
+SAME_SECRET = 'if ($("secret-value").textContent !== copied) { return; }'
 REVOKE_PREFIX = (
     "{ var confirmed = confirmedRevokeKid; confirmedRevokeKid = null; "
     "if (kid !== confirmed) { return; }"
@@ -111,6 +121,9 @@ TOP_LEVEL_LISTENER = re.compile(
     re.S,
 )
 FUNCTION_LITERAL = re.compile(r"\bfunction\b\s*[\w$]*\s*\([^)]*\)\s*\{")
+# `["a", "b"].forEach(function (id) { ... });`: how the script walks a list of fields.
+FIELD_LOOP = re.compile(r"\[([^\[\]]*)\]\.forEach\(function \(id\) \{(.*?)\}\);", re.S)
+MASKED_TYPE = '"password";'
 
 
 def _normalised(text: str) -> str:
@@ -184,6 +197,17 @@ def _without_guard_arm(teardown: str) -> str:
     header = 'if (!$("login-panel").classList.contains("hidden"))'
     assert header in teardown, "the teardown lost its second-arrival guard"
     return teardown.replace(_branch_body(teardown, header), "", 1)
+
+
+def _typed_fields(body: str, value: str) -> list[str]:
+    """Every field id whose type `body` sets to something starting with `value`: inside a
+    loop over a list of ids, or one `$("<id>").type = ` statement at a time."""
+    fields = []
+    for ids, each in FIELD_LOOP.findall(body):
+        if f"$(id).type = {value}" in each:
+            fields += re.findall(r'"([\w-]+)"', ids)
+    fields += re.findall(rf'\$\("([\w-]+)"\)\.type = {re.escape(value)}', body)
+    return fields
 
 
 def _secret_panel_markup() -> str:
@@ -377,7 +401,8 @@ def test_every_callback_writing_outside_the_dialog_yields_to_it_first() -> None:
 
     Every function literal after the first request that is not itself a listener, and whose
     own body writes an error line, the copy result or the secret, opens with the yield --
-    preceded at most by the sign-in guard. That reaches the arms that write after a second
+    preceded at most by the sign-in guard, and for a copy outcome by exactly the sign-in guard
+    and then the same-secret guard (#81). That reaches the arms that write after a second
     await, which no list of call sites written by hand would keep up with.
     """
     functions = _function_literals()
@@ -392,8 +417,11 @@ def test_every_callback_writing_outside_the_dialog_yields_to_it_first() -> None:
         if not written:
             continue
         first = own.strip()
-        if first.startswith(GUARD):
-            first = first[len(GUARD):].strip()
+        guards = []
+        for guard in (GUARD, SAME_SECRET):
+            if first.startswith(guard):
+                guards.append(guard)
+                first = first[len(guard):].strip()
         statement = YIELD_STATEMENT.match(first)
         assert statement, (
             "a callback writes outside the dialog before yielding to it:\n" + own.strip()[:200]
@@ -401,6 +429,13 @@ def test_every_callback_writing_outside_the_dialog_yields_to_it_first() -> None:
         assert set(written) == {statement.group(1)}, (
             f"the callback yields focus to #{statement.group(1)}, not to #{written[0]}"
         )
+        if statement.group(1) == "copy-button":
+            assert guards == [GUARD, SAME_SECRET], (
+                "a copy outcome is written without checking that its secret and its sign-in are "
+                "still the ones on screen:\n" + own.strip()[:200]
+            )
+        else:
+            assert SAME_SECRET not in guards, own.strip()[:200]
         targets[statement.group(1)] += 1
     assert targets == Counter({"issue-button": 3, "password-button": 3, "copy-button": 2}), targets
 
@@ -527,10 +562,15 @@ def test_the_secret_panel_is_one_fixed_dark_surface() -> None:
 
 def test_copy_uses_the_clipboard_api_and_says_how_it_went() -> None:
     copy = _listener("copy-button", "click")
-    write = 'navigator.clipboard.writeText($("secret-value").textContent).then(function () {'
+    # #81: the secret's text is read once, into the name the outcome is checked against, and
+    # that name is what goes to the clipboard.
+    taken = 'var copied = $("secret-value").textContent;'
+    write = "navigator.clipboard.writeText(copied).then(function () {"
     missing = "if (!navigator.clipboard)"
-    for marker in (write, missing):
+    for marker in (taken, write, missing):
         assert marker in copy, f"{marker} is gone from the copy handler"
+    assert copy.index(taken) < copy.index(write)
+    assert len(re.findall(r"\bcopied\s*=(?!=)", copy)) == 1, "copied is reassigned"
     absent = _branch_body(copy, missing)
     assert f'text($("copy-status"), "{COPY_FAILED}");' in absent and "return;" in absent
 
@@ -562,6 +602,22 @@ def test_each_password_form_has_a_show_password_switch() -> None:
     for dimension in ("width", "height"):
         size = re.fullmatch(r"([\d.]+)rem", box.get(dimension, ""))
         assert size and float(size.group(1)) * 16 >= 24, f"checkbox {dimension} {box.get(dimension)}"
+
+
+def test_the_password_inputs_are_read_from_the_delivered_markup() -> None:
+    """Each has an id of its own, and the field each show switch reveals is one of them: the
+    set the checks below cover is read from the page, so it can only ever grow past the
+    fields the switches name -- never quietly lose one."""
+    assert PASSWORD_INPUTS, "the delivered markup has no password input"
+    assert len(PASSWORD_INPUTS) == len(PASSWORD_INPUT_TAGS), "a password input has no id"
+    assert len(set(PASSWORD_INPUTS)) == len(PASSWORD_INPUTS), PASSWORD_INPUTS
+    revealed = [
+        field for switch in PASSWORD_SWITCHES for field in _typed_fields(_listener(switch, "change"), "")
+    ]
+    assert revealed, "no switch reveals a field"
+    assert set(revealed) <= set(PASSWORD_INPUTS), (
+        f"a switch reveals {sorted(set(revealed) - set(PASSWORD_INPUTS))}, not delivered masked"
+    )
 
 
 def test_no_password_field_goes_to_a_spellchecker() -> None:
@@ -604,7 +660,7 @@ def test_each_switch_governs_the_fields_of_its_own_form() -> None:
 
 def test_the_teardown_masks_every_field_again() -> None:
     teardown = _without_guard_arm(_teardown_body())
-    loop = '["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {'
+    loop = f"{PASSWORD_INPUT_ARRAY}.forEach(function (id) {{"
     assert loop in teardown, "the teardown no longer walks the password fields"
     each = teardown.split(loop, 1)[1].split("});", 1)[0]
     assert '$(id).value = "";' in each
@@ -737,3 +793,88 @@ def test_no_message_is_a_substring_of_another() -> None:
     for one in literals:
         for other in literals - {one}:
             assert one not in other, f"{one!r} is inside {other!r}"
+
+
+# --- #81: leaving the page, and outcomes that outlive what they were about --------------------
+
+HIDE_SECRETS_BODY = (
+    "hideSecretPanel(); "
+    f"{PASSWORD_INPUT_ARRAY}.forEach("
+    'function (id) { $(id).type = "password"; }); '
+    '$("login-show-password").checked = false; $("change-show-passwords").checked = false;'
+)
+LOGOUT_HANDLER = (
+    "signedInGeneration += 1; hideSecrets(); "
+    "var reload = function () { window.location.reload(); }; "
+    'api("/console/logout", { method: "POST" }).then(reload, reload);'
+)
+PAGEHIDE = 'window.addEventListener("pagehide", hideSecrets);'
+
+
+def test_leaving_hides_the_secret_and_masks_both_forms() -> None:
+    """The one piece logout and pagehide share: the panel through its one hiding place, every
+    password field back to type=password, and both switches off to agree with them."""
+    assert _normalised(_function_body("function hideSecrets() {")) == HIDE_SECRETS_BODY
+
+
+def test_leaving_and_the_teardown_mask_every_password_input_the_page_has() -> None:
+    """Exactly the password inputs in the markup, each once: a field added to the page and
+    left out of either list stays shown as text after leaving or signing out."""
+    masked = {
+        "hideSecrets": _typed_fields(_function_body("function hideSecrets() {"), MASKED_TYPE),
+        "returnToSignIn": _typed_fields(_without_guard_arm(_teardown_body()), MASKED_TYPE),
+    }
+    assert {name: sorted(fields) for name, fields in masked.items()} == dict.fromkeys(
+        masked, sorted(PASSWORD_INPUTS)
+    )
+
+
+def test_logout_ends_the_sign_in_before_its_request_leaves() -> None:
+    """Logout used to reload only once its POST answered, and never moved the generation: an
+    issue answer landing in between was taken for the current sign-in's, and its secret went
+    into the page. The generation moves first, then the screen is cleared, then the request
+    goes -- and a rejected logout reloads as surely as a fulfilled one, because a page whose
+    every answer is now ignored must not stay up."""
+    assert _normalised(_listener("logout-button", "click")) == LOGOUT_HANDLER
+
+
+def test_pagehide_clears_the_page_and_nothing_blocks_the_cache() -> None:
+    """A page restored from the back/forward cache comes back as it was hidden, so pagehide
+    is where the secret and a shown password leave. Registered when the script runs -- inside
+    no function but the wrapper -- and no unload or beforeunload listener anywhere."""
+    assert CODE.count(PAGEHIDE) == 1, "pagehide does not hide the secrets, or does it twice"
+    wrapper = CODE.index('(function () {\n  "use strict";') + 1
+    at = CODE.index(PAGEHIDE)
+    enclosing = [start for start, body, end in _function_literals() if body <= at <= end]
+    assert enclosing == [wrapper], "pagehide is registered inside a handler, not on load"
+    assert CODE.count('addEventListener("pagehide"') == 1
+    assert "unload" not in CODE, "an unload or beforeunload listener keeps the page from the cache"
+
+
+def test_a_copy_outcome_is_written_only_for_the_secret_it_copied() -> None:
+    """writeText settles later; by then the panel can be closed, a new secret issued into it,
+    or the sign-in over. Both outcomes check the sign-in and the secret on screen against what
+    was taken when the copy started, before anything -- the dialog's yield included."""
+    copy = _listener("copy-button", "click")
+    write = "navigator.clipboard.writeText(copied).then(function () {"
+    taken = ("var generation = signedInGeneration;", 'var copied = $("secret-value").textContent;')
+    for marker in (*taken, write):
+        assert marker in copy, f"{marker} is gone from the copy handler"
+        assert copy.index(marker) <= copy.index(write)
+    assert len(re.findall(r"\bgeneration\s*=(?!=)", copy)) == 1, "generation is reassigned"
+    outcome = copy.split(write, 1)[1]
+    assert "}, function () {" in outcome, "a refused copy is never handled"
+    succeeded, refused = outcome.split("}, function () {", 1)
+    for callback in (succeeded, refused):
+        assert _normalised(callback).startswith(
+            f'{GUARD} {SAME_SECRET} yieldRevokeDialog($("copy-button"));'
+        ), callback
+
+
+def test_no_switch_is_restored_by_the_browser() -> None:
+    """Measured in Chromium (#81): on a history navigation back, form-state restoration runs
+    after the script's on-load reset and re-checked a switch beside its masked field. A
+    control marked autocomplete="off" is never saved or restored, so the reset is the state
+    every load ends in."""
+    for switch in PASSWORD_SWITCHES:
+        assert 'autocomplete="off"' in _open_tag(switch), f"#{switch} can be restored checked"

@@ -204,6 +204,54 @@ def test_a_list_from_a_replaced_sign_in_is_not_rendered() -> None:
     )
 
 
+GUARD = "if (generation !== signedInGeneration) { return; }"
+
+
+def test_an_issue_answer_from_an_ended_sign_in_writes_nothing() -> None:
+    """The success side for issue (#81), and its 409 arm.
+
+    `handledSessionEnd` places only refusals in a sign-in. The 409 arm ran before it and the
+    success arm after it, so an answer landing once its sign-in had ended -- logout bumps the
+    generation, and a reload is still on its way -- wrote the conflict sentence, or put the
+    one-time secret into the page. The guard is the callback's first statement: before the
+    dialog yields, before either arm.
+    """
+    handler = _handler(KEY_ISSUE)
+    callback = "return response.json().then(function (body) {"
+    assert callback in handler, "the issue answer is no longer read in one callback"
+    body = handler.split(callback, 1)[1]
+    assert body.lstrip().startswith(GUARD), (
+        "something runs before the issue answer is placed in a sign-in"
+    )
+    for later in (
+        'yieldRevokeDialog($("issue-button"));',
+        "response.status === 409",
+        'text($("secret-value"), body.secret)',
+    ):
+        assert later in body, f"{later} is gone from the issue answer"
+        assert body.index(GUARD) < body.index(later)
+
+
+def test_a_revoke_that_lands_after_its_sign_in_ended_says_nothing() -> None:
+    """The success side for revoke (#81): no sentence, no list refresh, no focus moved.
+
+    The refusal arm is placed by `handledSessionEnd`. The success arm had no check at all, so
+    a revoke confirmed before a logout announced itself, refreshed a list and pulled focus in
+    a page about to reload -- or in a view signed in since by someone else.
+    """
+    handler = _handler(KEY_REVOKE)
+    refusal = "if (!response.ok)"
+    assert refusal in handler
+    after = handler.split(_branch_body(handler, refusal), 1)[1]
+    assert after.startswith("}"), "the refusal arm does not end where it was cut"
+    after = after[1:].lstrip()
+    assert after.startswith(GUARD), "the success arm writes before it is placed in a sign-in"
+    steps = (GUARD, 'announce("key를 폐기했습니다: "', "loadKeys();", '$("page-status").focus();')
+    for step in steps:
+        assert step in after, f"{step} is gone from the revoke success arm"
+    assert [after.index(step) for step in steps] == sorted(after.index(step) for step in steps)
+
+
 def test_a_sign_out_does_not_erase_what_a_finished_action_already_reported() -> None:
     """The status line can hold the only record of something that cannot be undone.
 

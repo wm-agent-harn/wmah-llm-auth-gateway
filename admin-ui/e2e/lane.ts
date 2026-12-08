@@ -84,12 +84,14 @@ export function migrationFile(): string {
   return join(raw ? resolve(raw) : DEFAULT_MIGRATION_DIR, V003)
 }
 
-export function laneRequired(): boolean {
-  const flag = (process.env[REQUIRE_E2E_ENV] ?? "").trim()
+/** Whether `flagEnv` makes a lane that cannot run a failure. The console lane
+ * (console-e2e/) asks the same question of its own flag. */
+export function laneRequired(flagEnv: string = REQUIRE_E2E_ENV): boolean {
+  const flag = (process.env[flagEnv] ?? "").trim()
   if (flag === "1") return true
   if (flag === "" || flag === "0") return false
   throw new Error(
-    `${REQUIRE_E2E_ENV} must be '1', '0' or unset (got ${JSON.stringify(flag)})`
+    `${flagEnv} must be '1', '0' or unset (got ${JSON.stringify(flag)})`
   )
 }
 
@@ -100,6 +102,16 @@ function commandWorks(command: string, args: string[]): boolean {
 
 /** Everything the lane needs that is missing, as sentences; empty when it can run. */
 export async function laneProblems(): Promise<string[]> {
+  const problems = await runtimeProblems()
+  const migration = migrationFile()
+  if (!existsSync(migration))
+    problems.push(`no ${migration} (set ${MIGRATION_DIR_ENV})`)
+  return problems
+}
+
+/** What every browser lane here stands on — docker, uv and the Playwright chromium build —
+ * that is missing. The console lane (console-e2e/) needs no migration, so it asks only this. */
+export async function runtimeProblems(): Promise<string[]> {
   const problems: string[] = []
   if (!commandWorks("docker", ["--version"])) {
     problems.push("docker is not installed")
@@ -114,9 +126,6 @@ export async function laneProblems(): Promise<string[]> {
       "the Playwright chromium build is not installed (npx playwright install chromium)"
     )
   }
-  const migration = migrationFile()
-  if (!existsSync(migration))
-    problems.push(`no ${migration} (set ${MIGRATION_DIR_ENV})`)
   return problems
 }
 

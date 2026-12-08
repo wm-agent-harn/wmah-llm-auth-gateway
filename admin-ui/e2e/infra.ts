@@ -46,11 +46,11 @@ export function docker(
 }
 
 /** Thrown from a readiness probe when waiting longer cannot help (the process died). */
-class ProbeFatal extends Error {}
+export class ProbeFatal extends Error {}
 
 /** Poll until `probe` is true. A probe that throws is "not ready yet" — the service is
  * still starting — and the last such error is reported if the deadline passes. */
-async function waitUntil(
+export async function waitUntil(
   what: string,
   timeoutMs: number,
   probe: () => Promise<boolean>
@@ -218,7 +218,7 @@ export function issueOperators(): Operators {
   return { line: entries.join(";"), passwords }
 }
 
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   return await new Promise((resolvePort, reject) => {
     const server = createServer()
     server.unref()

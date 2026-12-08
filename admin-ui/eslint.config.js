@@ -24,7 +24,12 @@ export default defineConfig([
   },
   {
     // Playwright, not React: fixtures are `async ({}, use) => …`, and `use` is not a hook.
-    files: ['e2e/**/*.ts', 'playwright.config.ts'],
+    files: [
+      'e2e/**/*.ts',
+      'console-e2e/**/*.ts',
+      'playwright.config.ts',
+      'playwright.console.config.ts',
+    ],
     languageOptions: {
       globals: globals.node,
     },
