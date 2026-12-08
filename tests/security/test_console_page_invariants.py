@@ -235,6 +235,24 @@ def test_revoking_a_key_is_confirmed_before_it_happens() -> None:
     assert "return;" in declined, "declining the confirm must stop the request in that branch"
 
 
+def test_only_a_person_pressing_confirm_can_satisfy_the_revoke_guard() -> None:
+    """SC 3.3.4, the half the guard above does not hold on its own.
+
+    `if (kid !== confirmed)` means "the person confirmed" only while two facts hold:
+    confirmedRevokeKid gets a value in exactly one place (the dialog's key 폐기 listener), and
+    no script presses a button. A second setter, or a scripted click on key 폐기, would pass
+    the guard for a revoke nobody confirmed -- so the security tier holds both, against
+    comment-stripped code like its neighbours.
+    """
+    code = page_code()
+    assignments = re.findall(r"\bconfirmedRevokeKid\s*=(?!=)\s*([^;]+);", code)
+    assert assignments, "confirmedRevokeKid is never assigned"
+    setters = [value for value in assignments if value.strip() != "null"]
+    assert setters == ["kid"], f"confirmedRevokeKid is given a value {len(setters)} times"
+    assert ".click(" not in code, "a script presses a button for the person"
+    assert "dispatchEvent(" not in code, "a script dispatches an event for the person"
+
+
 def test_revoke_only_announces_success_the_server_granted() -> None:
     """`fetch()` fulfills on 4xx and 5xx, so a bare `.then` reports failures as success.
 
