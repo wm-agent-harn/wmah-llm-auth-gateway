@@ -27,6 +27,10 @@ SENTINEL_PEPPER = "pepper-sentinel-value-for-hmac"
 SENTINEL_CONSOLE_ORIGIN = "https://testserver"
 # Never connected to: an app built only for its routes is never started.
 UNUSED_REDIS_URL = "redis://127.0.0.1:1/0"
+# The other two settings such an app needs only to build: a key prefix nothing is stored
+# under, and a provider nothing calls.
+UNUSED_REDIS_KEY_PREFIX = "lagtest"
+UNUSED_PROVIDER_BASE_URL = "https://provider.example.com/v1"
 
 
 @dataclass

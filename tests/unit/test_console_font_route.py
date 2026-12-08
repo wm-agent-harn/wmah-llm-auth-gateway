@@ -23,7 +23,13 @@ from fastapi.testclient import TestClient
 from llm_auth_gateway.console_sessions import SESSION_COOKIE_NAME, generate_session_id
 from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
 from llm_auth_gateway.routers import console
-from tests.conftest import SENTINEL_CONSOLE_ORIGIN, UNUSED_REDIS_URL, make_settings
+from tests.conftest import (
+    SENTINEL_CONSOLE_ORIGIN,
+    UNUSED_PROVIDER_BASE_URL,
+    UNUSED_REDIS_KEY_PREFIX,
+    UNUSED_REDIS_URL,
+    make_settings,
+)
 
 
 # What data/fonts/PretendardStd.NOTICE.md records for the redistributed file. A different
@@ -57,8 +63,8 @@ def _client() -> TestClient:
     # The routes under test never touch Redis or the provider; the settings only have to build.
     app.state.settings = make_settings(
         redis_url=UNUSED_REDIS_URL,
-        redis_key_prefix="lagtest",
-        provider_base_url="https://provider.example.com/v1",
+        redis_key_prefix=UNUSED_REDIS_KEY_PREFIX,
+        provider_base_url=UNUSED_PROVIDER_BASE_URL,
     )
     app.include_router(console.router)
     return TestClient(app, base_url=SENTINEL_CONSOLE_ORIGIN)

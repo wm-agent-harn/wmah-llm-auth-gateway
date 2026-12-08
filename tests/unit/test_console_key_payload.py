@@ -16,7 +16,7 @@ from datetime import timedelta
 import pytest
 
 from llm_auth_gateway.routers import console
-from llm_auth_gateway.vault import SecretStatus
+from llm_auth_gateway.vault import SecretStatus, remaining_days
 
 # The record builder and the fixed instant the remaining-days parity test already uses, so
 # both files judge the same records against the same clock.
@@ -80,12 +80,31 @@ def test_a_key_at_or_after_its_expiry_is_expired_with_no_days(past_expiry: timed
     ],
     ids=["expired-a-day-ago", "expiring-now", "one-second-left", "n-days", "n-days-plus-1s"],
 )
-def test_status_and_remaining_days_agree_for_the_same_now(expires_in: timedelta) -> None:
-    payload = console._key_payload(_record(expires_in), NOW)
+def test_status_and_remaining_days_follow_the_now_they_are_given(expires_in: timedelta) -> None:
+    """One record judged at two instants: each payload is the vault's rule at that instant.
 
-    assert (payload["status"] == SecretStatus.ACTIVE.value) == (
-        payload["remaining_days"] is not None
-    ), payload
+    The check this replaces judged each record at NOW alone and asked only that status and
+    remaining_days agree. A projection that ignored `now` and read one clock of its own for
+    both fields passed it -- they still agreed, about a different instant. N_DAYS before NOW
+    every record here is active with more days left, so the two payloads differ, and one that
+    did not would be ignoring the instant it was given.
+    """
+    record = _record(expires_in)
+    instants = (NOW - timedelta(days=N_DAYS), NOW)
+    payloads = [console._key_payload(record, at) for at in instants]
+
+    for at, payload in zip(instants, payloads, strict=True):
+        assert payload["status"] == record.effective_status(at=at).value, (at, payload)
+        assert payload["remaining_days"] == remaining_days(record, at), (at, payload)
+        assert (payload["status"] == SecretStatus.ACTIVE.value) == (
+            payload["remaining_days"] is not None
+        ), payload
+    earlier, at_now = payloads
+    assert earlier["status"] == SecretStatus.ACTIVE.value, earlier
+    assert (earlier["status"], earlier["remaining_days"]) != (
+        at_now["status"],
+        at_now["remaining_days"],
+    )
 
 
 def test_the_projection_reads_no_clock_and_takes_the_handlers() -> None:
