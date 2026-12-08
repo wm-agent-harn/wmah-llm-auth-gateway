@@ -4,12 +4,13 @@ import {
   adminIssueKey,
   expect,
   isCall,
-  MASKED,
+  masked,
   maskState,
   newPassword,
   openConsole,
   openPasswordPanel,
-  REVEALED,
+  passwordFields,
+  revealed,
   signIn,
   test,
   watchedPage,
@@ -19,7 +20,6 @@ import {
 import {
   CONSOLE_KEYS_PATH,
   CONSOLE_PASSWORD_PATH,
-  PASSWORD_FIELDS,
   SESSION_ENDED,
 } from "./lane.ts"
 import type { Page } from "@playwright/test"
@@ -54,7 +54,7 @@ async function fieldValues(page: Page): Promise<string[]> {
       fields.map(
         (id) => (document.getElementById(id) as HTMLInputElement).value
       ),
-    [...PASSWORD_FIELDS]
+    [...passwordFields(page)]
   )
 }
 
@@ -97,14 +97,14 @@ test("both show-password switches reveal their fields, and the teardown masks th
   await signIn(page, account, seen)
   await openPasswordPanel(page)
   await page.check("#change-show-passwords")
-  expect(await maskState(page)).toEqual(REVEALED)
+  expect(await maskState(page)).toEqual(revealed(page))
 
   // The teardown this form reaches itself: a changed password ends every session.
   await changePassword(page, account, seen)
 
   await expect(page.locator("#page-status")).toContainText(PASSWORD_CHANGED)
-  expect(await maskState(page)).toEqual(MASKED)
-  expect(await fieldValues(page)).toEqual(PASSWORD_FIELDS.map(() => ""))
+  expect(await maskState(page)).toEqual(masked(page))
+  expect(await fieldValues(page)).toEqual(passwordFields(page).map(() => ""))
 })
 
 test("a session ended in another context sends the next action back to sign-in, torn down", async ({
@@ -120,7 +120,7 @@ test("a session ended in another context sends the next action back to sign-in, 
   await signIn(page, account, seen)
   await openPasswordPanel(page)
   await page.check("#change-show-passwords")
-  expect(await maskState(page)).toEqual(REVEALED)
+  expect(await maskState(page)).toEqual(revealed(page))
 
   const other = await watchedPage(browser, csp)
   await openConsole(other, lane)
@@ -142,6 +142,6 @@ test("a session ended in another context sends the next action back to sign-in, 
   await expect(page.locator("#app")).toBeHidden()
   await expect(page.locator("#session-bar")).toBeHidden()
   await expect(page.locator("#key-rows tr")).toHaveCount(0)
-  expect(await maskState(page)).toEqual(MASKED)
-  expect(await fieldValues(page)).toEqual(PASSWORD_FIELDS.map(() => ""))
+  expect(await maskState(page)).toEqual(masked(page))
+  expect(await fieldValues(page)).toEqual(passwordFields(page).map(() => ""))
 })

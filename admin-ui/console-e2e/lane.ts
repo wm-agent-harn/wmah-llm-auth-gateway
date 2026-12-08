@@ -64,13 +64,8 @@ export const EXPIRING_LABEL = "만료 임박"
 export const revokedSentence = (kid: string) => `key를 폐기했습니다: ${kid}.`
 export const revokeButtonName = (kid: string) => `key 폐기: ${kid}`
 
-// The page's four password inputs and its two switches, by id.
-export const PASSWORD_FIELDS = [
-  "password",
-  "current-password",
-  "new-password",
-  "new-password-confirm",
-] as const
+// The page's two show-password switches, by id. Its password inputs are not listed: each spec
+// reads them from the page it opened (fixtures.ts, passwordFields).
 export const PASSWORD_SWITCHES = [
   "login-show-password",
   "change-show-passwords",

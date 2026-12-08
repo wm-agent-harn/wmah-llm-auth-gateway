@@ -11,19 +11,20 @@
 
 import {
   expect,
-  MASKED,
+  masked,
   maskState,
   newPassword,
   openConsole,
   openPasswordPanel,
-  REVEALED,
+  passwordFields,
+  revealed,
   signIn,
   staysEqual,
   test,
   type Account,
   type Seen,
 } from "./fixtures.ts"
-import { HEALTH_PATH, PASSWORD_FIELDS } from "./lane.ts"
+import { HEALTH_PATH } from "./lane.ts"
 import type { Page } from "@playwright/test"
 
 // Typed into the plain fields before leaving, each to come back where it was typed.
@@ -41,7 +42,7 @@ async function signInRevealed(
   await signIn(page, account, seen)
   await openPasswordPanel(page)
   await page.check("#change-show-passwords")
-  expect(await maskState(page)).toEqual(REVEALED)
+  expect(await maskState(page)).toEqual(revealed(page))
 }
 
 async function values(
@@ -82,7 +83,7 @@ test("after going back and after a reload, both switches are off, every field ma
   await awayAndBack(page, lane.origin)
   await staysEqual(
     () => maskState(page),
-    MASKED,
+    masked(page),
     "a switch came back on after going back"
   )
   // Restoration ran (the plain fields are back where they were typed), and put nothing a
@@ -92,8 +93,8 @@ test("after going back and after a reload, both switches are off, every field ma
     project: TYPED_PROJECT,
     label: TYPED_LABEL,
   })
-  expect(await values(page, PASSWORD_FIELDS)).toEqual(
-    Object.fromEntries(PASSWORD_FIELDS.map((id) => [id, ""]))
+  expect(await values(page, passwordFields(page))).toEqual(
+    Object.fromEntries(passwordFields(page).map((id) => [id, ""]))
   )
 
   await openPasswordPanel(page)
@@ -102,7 +103,7 @@ test("after going back and after a reload, both switches are off, every field ma
   await expect(page.locator("#app")).toBeVisible()
   await staysEqual(
     () => maskState(page),
-    MASKED,
+    masked(page),
     "a switch came back on after a reload"
   )
 })
@@ -135,7 +136,7 @@ test("restoration alone does not turn a switch back on", async ({
   ).toHaveValue(account.username)
   await staysEqual(
     () => maskState(page),
-    MASKED,
+    masked(page),
     "restoration turned a switch back on"
   )
 })

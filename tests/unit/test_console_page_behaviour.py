@@ -51,7 +51,13 @@ COPIED_LABEL = "복사됨"
 COPIED = "secret을 클립보드에 복사했습니다."
 COPY_FAILED = "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요."
 SHOW_PASSWORD = "비밀번호 표시"
-PASSWORD_INPUTS = ("password", "current-password", "new-password", "new-password-confirm")
+# Every password input the page delivers, by id, in document order. Read from the markup, not
+# listed here: leaving and the teardown have to mask every one, so a field added to the page
+# has to join each check below that covers them all.
+PASSWORD_INPUT_TAGS = re.findall(r"""<input\b[^>]*\btype=["']?password\b[^>]*>""", STATIC_MARKUP)
+PASSWORD_INPUTS = tuple(re.findall(r'\bid="([\w-]+)"', "".join(PASSWORD_INPUT_TAGS)))
+# The same ids as the page's script writes a list of fields.
+PASSWORD_INPUT_ARRAY = "[" + ", ".join(f'"{field}"' for field in PASSWORD_INPUTS) + "]"
 PASSWORD_SWITCHES = ("login-show-password", "change-show-passwords")
 STATUS_LABELS = {
     "active": "활성",
@@ -115,6 +121,9 @@ TOP_LEVEL_LISTENER = re.compile(
     re.S,
 )
 FUNCTION_LITERAL = re.compile(r"\bfunction\b\s*[\w$]*\s*\([^)]*\)\s*\{")
+# `["a", "b"].forEach(function (id) { ... });`: how the script walks a list of fields.
+FIELD_LOOP = re.compile(r"\[([^\[\]]*)\]\.forEach\(function \(id\) \{(.*?)\}\);", re.S)
+MASKED_TYPE = '"password";'
 
 
 def _normalised(text: str) -> str:
@@ -188,6 +197,17 @@ def _without_guard_arm(teardown: str) -> str:
     header = 'if (!$("login-panel").classList.contains("hidden"))'
     assert header in teardown, "the teardown lost its second-arrival guard"
     return teardown.replace(_branch_body(teardown, header), "", 1)
+
+
+def _typed_fields(body: str, value: str) -> list[str]:
+    """Every field id whose type `body` sets to something starting with `value`: inside a
+    loop over a list of ids, or one `$("<id>").type = ` statement at a time."""
+    fields = []
+    for ids, each in FIELD_LOOP.findall(body):
+        if f"$(id).type = {value}" in each:
+            fields += re.findall(r'"([\w-]+)"', ids)
+    fields += re.findall(rf'\$\("([\w-]+)"\)\.type = {re.escape(value)}', body)
+    return fields
 
 
 def _secret_panel_markup() -> str:
@@ -584,6 +604,22 @@ def test_each_password_form_has_a_show_password_switch() -> None:
         assert size and float(size.group(1)) * 16 >= 24, f"checkbox {dimension} {box.get(dimension)}"
 
 
+def test_the_password_inputs_are_read_from_the_delivered_markup() -> None:
+    """Each has an id of its own, and the field each show switch reveals is one of them: the
+    set the checks below cover is read from the page, so it can only ever grow past the
+    fields the switches name -- never quietly lose one."""
+    assert PASSWORD_INPUTS, "the delivered markup has no password input"
+    assert len(PASSWORD_INPUTS) == len(PASSWORD_INPUT_TAGS), "a password input has no id"
+    assert len(set(PASSWORD_INPUTS)) == len(PASSWORD_INPUTS), PASSWORD_INPUTS
+    revealed = [
+        field for switch in PASSWORD_SWITCHES for field in _typed_fields(_listener(switch, "change"), "")
+    ]
+    assert revealed, "no switch reveals a field"
+    assert set(revealed) <= set(PASSWORD_INPUTS), (
+        f"a switch reveals {sorted(set(revealed) - set(PASSWORD_INPUTS))}, not delivered masked"
+    )
+
+
 def test_no_password_field_goes_to_a_spellchecker() -> None:
     """Shown as text, a password is what enhanced spellcheck services send off the machine."""
     for field in PASSWORD_INPUTS:
@@ -624,7 +660,7 @@ def test_each_switch_governs_the_fields_of_its_own_form() -> None:
 
 def test_the_teardown_masks_every_field_again() -> None:
     teardown = _without_guard_arm(_teardown_body())
-    loop = '["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {'
+    loop = f"{PASSWORD_INPUT_ARRAY}.forEach(function (id) {{"
     assert loop in teardown, "the teardown no longer walks the password fields"
     each = teardown.split(loop, 1)[1].split("});", 1)[0]
     assert '$(id).value = "";' in each
@@ -763,7 +799,7 @@ def test_no_message_is_a_substring_of_another() -> None:
 
 HIDE_SECRETS_BODY = (
     "hideSecretPanel(); "
-    '["password", "current-password", "new-password", "new-password-confirm"].forEach('
+    f"{PASSWORD_INPUT_ARRAY}.forEach("
     'function (id) { $(id).type = "password"; }); '
     '$("login-show-password").checked = false; $("change-show-passwords").checked = false;'
 )
@@ -779,6 +815,18 @@ def test_leaving_hides_the_secret_and_masks_both_forms() -> None:
     """The one piece logout and pagehide share: the panel through its one hiding place, every
     password field back to type=password, and both switches off to agree with them."""
     assert _normalised(_function_body("function hideSecrets() {")) == HIDE_SECRETS_BODY
+
+
+def test_leaving_and_the_teardown_mask_every_password_input_the_page_has() -> None:
+    """Exactly the password inputs in the markup, each once: a field added to the page and
+    left out of either list stays shown as text after leaving or signing out."""
+    masked = {
+        "hideSecrets": _typed_fields(_function_body("function hideSecrets() {"), MASKED_TYPE),
+        "returnToSignIn": _typed_fields(_without_guard_arm(_teardown_body()), MASKED_TYPE),
+    }
+    assert {name: sorted(fields) for name, fields in masked.items()} == dict.fromkeys(
+        masked, sorted(PASSWORD_INPUTS)
+    )
 
 
 def test_logout_ends_the_sign_in_before_its_request_leaves() -> None:

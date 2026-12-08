@@ -6,11 +6,11 @@
 import {
   expect,
   issueKey,
-  MASKED,
+  masked,
   maskState,
   openConsole,
   openPasswordPanel,
-  REVEALED,
+  revealed,
   signIn,
   test,
 } from "./fixtures.ts"
@@ -34,7 +34,7 @@ test("a page back from the cache shows no secret and no password as text", async
   await openPasswordPanel(page)
   await page.check("#change-show-passwords")
   const issued = await issueKey(page, seen, CACHED_PROJECT)
-  expect(await maskState(page)).toEqual(REVEALED)
+  expect(await maskState(page)).toEqual(revealed(page))
   await expect(page.locator("#secret-box")).toBeVisible()
   await page.evaluate(() => {
     window.addEventListener("pageshow", (event) => {
@@ -52,7 +52,7 @@ test("a page back from the cache shows no secret and no password as text", async
     )
     .toBe(true)
 
-  expect(await maskState(page)).toEqual(MASKED)
+  expect(await maskState(page)).toEqual(masked(page))
   expect(
     await page.evaluate(
       (secret) => ({

@@ -25,7 +25,6 @@ import {
   CONSOLE_PATH,
   consoleLaneState,
   GENERATED_SECRET_BYTES,
-  PASSWORD_FIELDS,
   PASSWORD_SWITCHES,
   revokeButtonName,
   type ConsoleLaneState,
@@ -200,6 +199,21 @@ export async function watchedPage(
   return page
 }
 
+// Each page's password inputs, by id, as openConsole found them when the page loaded: before
+// anything could reveal one, since a revealed field is type=text. Read from the page rather
+// than listed here, so a field added to it is in every check that covers them all.
+const passwordFieldsOf = new WeakMap<Page, readonly string[]>()
+
+/** The password inputs this page had when openConsole loaded it, by id. */
+export function passwordFields(page: Page): readonly string[] {
+  const fields = passwordFieldsOf.get(page)
+  if (fields === undefined)
+    throw new Error(
+      "this page's password inputs were never read: open it with openConsole"
+    )
+  return fields
+}
+
 export async function openConsole(
   page: Page,
   lane: ConsoleLaneState
@@ -207,6 +221,12 @@ export async function openConsole(
   const response = await page.goto(`${lane.origin}${CONSOLE_PATH}`)
   if (response === null) throw new Error("no response for the console page")
   await expect(page.locator("#login-panel")).toBeVisible()
+  const fields = await page
+    .locator("input[type=password]")
+    .evaluateAll((inputs) => inputs.map((input) => input.id))
+  expect(fields.length, "the console has no password input").toBeGreaterThan(0)
+  expect(fields, "a password input has no id").not.toContain("")
+  passwordFieldsOf.set(page, fields)
   return response
 }
 
@@ -315,19 +335,21 @@ export async function maskState(page: Page): Promise<{
         ])
       ),
     }),
-    { fields: [...PASSWORD_FIELDS], switches: [...PASSWORD_SWITCHES] }
+    { fields: [...passwordFields(page)], switches: [...PASSWORD_SWITCHES] }
   )
 }
 
-export const MASKED = {
-  types: Object.fromEntries(PASSWORD_FIELDS.map((id) => [id, "password"])),
+/** Every password input of this page masked, and both switches off. */
+export const masked = (page: Page) => ({
+  types: Object.fromEntries(passwordFields(page).map((id) => [id, "password"])),
   switches: Object.fromEntries(PASSWORD_SWITCHES.map((id) => [id, false])),
-}
+})
 
-export const REVEALED = {
-  types: Object.fromEntries(PASSWORD_FIELDS.map((id) => [id, "text"])),
+/** Every password input of this page shown as text, and both switches on. */
+export const revealed = (page: Page) => ({
+  types: Object.fromEntries(passwordFields(page).map((id) => [id, "text"])),
   switches: Object.fromEntries(PASSWORD_SWITCHES.map((id) => [id, true])),
-}
+})
 
 /** Counts the page's `method` requests to `path` from now on. */
 export function countRequests(
