@@ -33,5 +33,6 @@ one of them `npm run e2e:console` reports the lane as SKIPPED and exits 0;
 each spec checks the gateway's log for every secret it saw; after the gateway stops, the
 teardown checks it again for the run's provider key, pepper and admin token and for any
 `lag_sk_`/`lag_cs_`/`lag_tp_` value, naming what it found but never printing it. The log stays
-in the work dir the run prints. The back/forward-cache spec runs in its own project on the full Chromium build
-(`channel: "chromium"`), because Playwright's headless shell never uses that cache.
+in the work dir the run prints. The back/forward-cache spec runs in its own project on the
+full Chromium build (`channel: "chromium"`), because Playwright's headless shell never uses
+that cache.
