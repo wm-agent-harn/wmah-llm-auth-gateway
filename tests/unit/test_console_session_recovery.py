@@ -30,7 +30,7 @@ import re
 from tests.security.test_console_page_invariants import _branch_body, page_code
 
 
-SESSION_ENDED = "Your session is no longer valid. Sign in again."
+SESSION_ENDED = "session이 더 이상 유효하지 않습니다. 다시 로그인하세요."
 
 
 # The three signed-in fetch calls, by the literal each one opens with.
@@ -344,7 +344,7 @@ def test_a_key_list_refused_for_any_other_reason_is_still_reported() -> None:
     irreversible action with the news that a refresh failed.
     """
     handler = _handler(KEY_LIST)
-    refresh_failed = r'announce\("Could not refresh the key list\.'
+    refresh_failed = r'announce\("key 목록을 새로 고치지 못했습니다\.'
 
     assert re.search(
         r"if \(handledSessionEnd\(response, code, generation\)\) \{ return null; \}\s*"
@@ -356,7 +356,7 @@ def test_a_key_list_refused_for_any_other_reason_is_still_reported() -> None:
         "failure to someone the sign-in form has already been put back up for"
     )
 
-    assert not re.search(r'text\(\$\("page-status"\), "Could not refresh', handler), (
+    assert not re.search(r'text\(\$\("page-status"\), "key 목록을 새로 고치지', handler), (
         "the refresh failure is written over the status line instead of added to it, so a "
         "revoke that succeeded and then failed to refresh loses its own confirmation"
     )
@@ -378,7 +378,7 @@ def test_a_revoke_refused_by_a_dead_session_does_not_blame_the_revoke() -> None:
     )
     assert re.search(
         r"if \(!handledSessionEnd\(response, code, generation\)\) \{\s*"
-        r'announce\("Could not revoke key "',
+        r'announce\("key 폐기에 실패했습니다: "',
         refusal,
     ), "the failure message is not guarded by the session check"
 
@@ -395,7 +395,7 @@ def test_an_issue_refused_by_a_dead_session_does_not_blame_the_issue() -> None:
     assert "handledSessionEnd(response, detailCode(body), generation)" in handler, (
         "issue no longer tells a dead session apart from a refused issue"
     )
-    assert handler.index("handledSessionEnd(") < handler.index('"Could not issue a key."'), (
+    assert handler.index("handledSessionEnd(") < handler.index('"key를 발급하지 못했습니다."'), (
         "the generic message is written first, so the session check is never reached"
     )
 
@@ -409,7 +409,7 @@ def test_a_wrong_current_password_still_keeps_the_person_on_the_form() -> None:
     """
     branch = _branch_body(_handler(PASSWORD), 'if (code === "invalid_credentials")')
 
-    assert "Current password is not correct." in branch
+    assert "현재 비밀번호가 맞지 않습니다." in branch
     assert "returnToSignIn" not in branch, (
         "a wrong current password now signs the person out of a session that is still valid"
     )

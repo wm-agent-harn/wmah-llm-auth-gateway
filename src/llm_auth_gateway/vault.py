@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
@@ -136,6 +137,20 @@ class ReissueSecretResult:
 
 def canonical_project_key(project: str | None) -> str:
     return project if project else CANONICAL_EMPTY_PROJECT
+
+
+def remaining_days(record: SecretRecord, now: datetime) -> int | None:
+    """Days left on a key that is active at `now`, any part of a day counted as a whole one.
+
+    None for every other status. Active means `expires_at > now`, so a value that is not
+    None is at least 1. This is the admin app's rule too, so the console and the admin key
+    list show the same number for the same key. `now` is a parameter so a caller reporting
+    the status as well reads both against one clock.
+    """
+    if record.effective_status(at=now) is not SecretStatus.ACTIVE:
+        return None
+    expires_at = datetime.fromisoformat(record.expires_at)
+    return max(0, math.ceil((expires_at - now).total_seconds() / SECONDS_PER_DAY))
 
 
 class RedisVault:

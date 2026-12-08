@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from importlib.resources import files
 from json import JSONDecodeError
-from typing import Annotated, Any, TypeVar
+from typing import Annotated, Any, Final, TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
@@ -33,7 +35,7 @@ from llm_auth_gateway.dependencies import (
     get_usage_store,
     get_vault,
 )
-from llm_auth_gateway.page import CONSOLE_PAGE_HTML
+from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
 from llm_auth_gateway.passwords import is_common_password
 from llm_auth_gateway.schemas import (
     ConsoleKeyCreateRequest,
@@ -48,9 +50,11 @@ from llm_auth_gateway.secrets import generate_gateway_secret
 from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
 from llm_auth_gateway.vault import (
     DEFAULT_SECRET_TTL_SECONDS,
+    SECONDS_PER_DAY,
     DuplicateActiveSecretError,
     RedisVault,
     SecretRecord,
+    remaining_days,
 )
 
 
@@ -96,6 +100,29 @@ router = APIRouter(
 )
 
 CONSOLE_ACTOR_KIND = "console_user"
+
+# A meta CSP cannot carry frame-ancestors, so the page's framing refusal travels as response
+# headers; X-Frame-Options is for browsers that predate frame-ancestors. The header CSP holds
+# only this directive and the page's meta CSP keeps the rest -- a browser enforces both.
+CONSOLE_PAGE_HEADERS: Final = {
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Frame-Options": "DENY",
+}
+
+CONSOLE_FONT_RESOURCE: Final = "data/fonts/PretendardStdVariable.woff2"
+CONSOLE_FONT_MEDIA_TYPE: Final = "font/woff2"
+# The path carries the file's version, so the bytes behind one URL never change: a year, and
+# immutable so a reload does not revalidate.
+CONSOLE_FONT_MAX_AGE_SECONDS: Final = 365 * SECONDS_PER_DAY
+CONSOLE_FONT_HEADERS: Final = {
+    "Cache-Control": f"public, max-age={CONSOLE_FONT_MAX_AGE_SECONDS}, immutable",
+    "X-Content-Type-Options": "nosniff",
+}
+# Read once, here. A packaging mistake that drops the file stops the gateway at import --
+# the same fail-fast as the common-password list -- instead of a console that 500s on a font.
+CONSOLE_FONT_BYTES: Final = (
+    files("llm_auth_gateway").joinpath(CONSOLE_FONT_RESOURCE).read_bytes()
+)
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -265,7 +292,17 @@ async def logout(
 
 @router.get("", response_class=HTMLResponse, include_in_schema=False)
 async def console_page() -> HTMLResponse:
-    return HTMLResponse(CONSOLE_PAGE_HTML)
+    return HTMLResponse(CONSOLE_PAGE_HTML, headers=CONSOLE_PAGE_HEADERS)
+
+
+# No parameters, on purpose: the session cookie's path is /console, so the browser sends it
+# with this request too, and a handler with no request in reach cannot read it. Nothing here
+# touches a session, a cookie, the audit ledger or the usage store.
+@router.get(CONSOLE_FONT_PATH.removeprefix(router.prefix), include_in_schema=False)
+async def console_font() -> Response:
+    return Response(
+        CONSOLE_FONT_BYTES, media_type=CONSOLE_FONT_MEDIA_TYPE, headers=CONSOLE_FONT_HEADERS
+    )
 
 
 @router.get("/session", response_model=ConsoleSessionResponse)
@@ -278,16 +315,20 @@ async def current_session(
     return {"username": account.username, "team": account.team}
 
 
-def _key_payload(record: SecretRecord) -> dict[str, Any]:
+def _key_payload(record: SecretRecord, now: datetime) -> dict[str, Any]:
     """The console projection of a key. No owner, no team, no verifier — a caller only ever
-    sees their own keys, so echoing the scope back adds nothing and widens the surface."""
+    sees their own keys, so echoing the scope back adds nothing and widens the surface.
+
+    `now` comes from the handler, which reads the clock once per response, as the admin
+    app's `_key(record, now)` does."""
     return {
         "kid": record.kid,
         "project": record.project,
         "label": record.label,
-        "status": record.effective_status().value,
+        "status": record.effective_status(at=now).value,
         "created_at": record.created_at,
         "expires_at": record.expires_at,
+        "remaining_days": remaining_days(record, now),
     }
 
 
@@ -302,7 +343,11 @@ async def list_my_keys(
     records = await vault.list_secret_records_for_subject(
         team=account.team, owner=account.username
     )
-    return {"keys": [_key_payload(record) for record in records]}
+    # One clock for the whole response, so status and remaining_days agree on every key and
+    # every key is judged at the same instant. Read per key or per field, a key expiring
+    # between two reads would come back "active" with remaining_days None.
+    now = datetime.now(UTC)
+    return {"keys": [_key_payload(record, now) for record in records]}
 
 
 @router.post(
@@ -361,7 +406,7 @@ async def issue_my_key(
         record=record,
     )
 
-    issued = _key_payload(record)
+    issued = _key_payload(record, datetime.now(UTC))
     issued["secret"] = parts.raw_secret
     return issued
 
@@ -395,7 +440,7 @@ async def revoke_my_key(
         correlation_id=new_correlation_id(),
         record=record,
     )
-    return _key_payload(record)
+    return _key_payload(record, datetime.now(UTC))
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)

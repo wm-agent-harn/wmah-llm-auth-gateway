@@ -1,9 +1,22 @@
 from __future__ import annotations
 
+from typing import Final
+
 from llm_auth_gateway.schemas import (
     CONSOLE_PASSWORD_MAX_LENGTH,
     CONSOLE_PASSWORD_MIN_LENGTH,
 )
+
+
+# The bundled Pretendard Std file, served by routers/console.py. The version is part of the
+# path because the response is cached as immutable: a new file needs a new URL, a new row in
+# data/fonts/PretendardStd.NOTICE.md and a new hash, all in one change.
+CONSOLE_FONT_PATH: Final = "/console/fonts/pretendard-std-1.3.9.woff2"
+
+# A key with this many days or fewer left is badged 만료 임박. The admin app uses the same
+# number (admin-ui/src/lib/constants.ts EXPIRING_SOON_DAYS), and a unit test holds the two
+# equal; the days themselves come from the server (vault.remaining_days), never the browser.
+CONSOLE_EXPIRING_SOON_DAYS: Final = 7
 
 
 # Served inline by routers/console.py. No build step, no npm, and no external origin: the
@@ -15,106 +28,245 @@ from llm_auth_gateway.schemas import (
 # — with script-src 'unsafe-inline' required for an inline handler-free bundle, DOM injection
 # would otherwise be the one remaining hole.
 #
-# The password-policy numbers are placeholders substituted below rather than interpolated:
-# this body is mostly JavaScript, and an f-string would have to escape every brace in it.
+# The password-policy numbers, the expiry threshold and the font path are placeholders
+# substituted below rather than interpolated: this body is mostly JavaScript, and an f-string
+# would have to escape every brace in it.
 _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
-<html lang="en">
+<html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'">
-<title>LLM Gateway Console</title>
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+<title>LAG 개발자 콘솔</title>
 <style>
+  @font-face { font-family: "Pretendard Std Variable"; src: url("__CONSOLE_FONT_PATH__") format("woff2"); font-weight: 45 920; font-display: swap; }
+  /* Palette B. Every themed colour is declared twice: a plain light value first, then
+     light-dark(). A browser without light-dark() drops the second declaration while parsing
+     and keeps the first, so the page degrades to the light theme instead of to no colour.
+     A custom property would not do this: it accepts any value, and the failure would only
+     surface where it is used, as an unset colour. The top bar is the one fixed surface -- the
+     same dark in both themes -- so its rules use plain colours only. */
   :root { color-scheme: light dark; }
-  body { font: 15px/1.5 system-ui, sans-serif; margin: 0; padding: 2rem; max-width: 60rem; }
-  h1 { font-size: 1.25rem; margin: 0 0 1.5rem; }
+  /* Font sizes are in rem, never px: a reader who sets a larger default text size (1.4.4,
+     text only, no zoom) gets every line larger, not only the rem-sized ones. 15px by default. */
+  body {
+    margin: 0; font: .9375rem/1.5 "Pretendard Std Variable", system-ui, sans-serif;
+    word-break: keep-all; overflow-wrap: break-word;
+    background: #FFFFFF; background: light-dark(#FFFFFF, #0E141D);
+    color: #0F1720; color: light-dark(#0F1720, #E6EBF2);
+  }
+  /* Not sticky or fixed: a bar that stays on screen can cover the focused control (2.4.11). */
+  .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; padding: .75rem 2rem; background: #16202E; color: #FFFFFF; }
+  .brand { margin: 0; font-size: 1.1rem; font-weight: 700; }
+  .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; color: #C9D3E0; }
+  .session-bar strong { color: #FFFFFF; overflow-wrap: anywhere; }
+  .topbar button { background: #16202E; color: #FFFFFF; border-color: #8A99AD; }
+  .topbar :focus-visible { outline-color: #FFFFFF; }
+  main { max-width: 80rem; margin: 0 auto; padding: 1.5rem 2rem 3rem; }
   /* min-width:0 defeats the fieldset default of min-inline-size:min-content. Without it
      the fieldset grows to the table's intrinsic width, the scroll container inside it
      never becomes narrower than its content, and overflow-x has nothing to do. */
-  fieldset { border: 1px solid currentColor; border-radius: 6px; margin: 0 0 1.5rem; padding: 1rem; min-width: 0; }
-  legend { padding: 0 .4rem; font-weight: 600; }
-  label { display: block; margin: .5rem 0 .2rem; font-size: .85rem; }
-  input { font: inherit; padding: .4rem; width: 100%; max-width: 24rem; box-sizing: border-box; }
-  button { font: inherit; padding: .4rem .9rem; cursor: pointer; }
-  table { border-collapse: collapse; width: 100%; margin-top: .5rem; }
-  th, td { border-bottom: 1px solid; padding: .4rem .6rem; text-align: left; font-size: .85rem; }
-  code { font-family: ui-monospace, monospace; word-break: break-all; }
-  .hidden { display: none; }
-  .note { font-size: .8rem; opacity: .75; }
-  .secret { border: 2px solid currentColor; border-radius: 6px; padding: .8rem; margin-top: .8rem; }
+  fieldset { border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 10px; margin: 0 0 1.5rem; padding: 1rem 1rem 1.25rem; min-width: 0; }
+  legend { padding: 0 .4rem; font-weight: 700; }
+  #login-panel { max-width: 28rem; }
+  .panel { border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 10px; margin: 0 0 1.5rem; }
+  .panel summary { cursor: pointer; padding: .75rem 1.25rem; font-weight: 700; }
+  .panel-body { padding: 0 1.25rem 1.25rem; }
+  label { display: block; margin: .75rem 0 .25rem; font-size: .85rem; font-weight: 600; }
+  input { font: inherit; padding: .45rem .6rem; width: 100%; max-width: 24rem; box-sizing: border-box; border-radius: 6px; border: 1px solid; border-color: #5A6472; border-color: light-dark(#5A6472, #7C8899); background: #FFFFFF; background: light-dark(#FFFFFF, #0E141D); color: inherit; }
+  /* The browser default placeholder grey is one colour for both themes, and on the dark
+     background it falls below 4.5:1. The note colour is used instead; opacity 1 because some
+     browsers fade the placeholder on top of its colour. */
+  input::placeholder { color: #5A6472; color: light-dark(#5A6472, #9AA6B5); opacity: 1; }
+  button { font: inherit; padding: .4rem .9rem; min-height: 2.25rem; cursor: pointer; border-radius: 6px; border: 1px solid; border-color: #5A6472; border-color: light-dark(#5A6472, #7C8899); background: #FFFFFF; background: light-dark(#FFFFFF, #151D29); color: #0F1720; color: light-dark(#0F1720, #E6EBF2); }
+  button.primary { font-weight: 600; border-color: #2E5BFF; border-color: light-dark(#2E5BFF, #6584FF); background: #2E5BFF; background: light-dark(#2E5BFF, #6584FF); color: #FFFFFF; color: light-dark(#FFFFFF, #0E141D); }
+  /* The destructive red is for destructive buttons and nothing else, so it keeps meaning. */
+  button.danger { border-color: #C4320A; border-color: light-dark(#C4320A, #F2704A); color: #C4320A; color: light-dark(#C4320A, #F2704A); }
+  :focus-visible { outline: 2px solid; outline-color: #2E5BFF; outline-color: light-dark(#2E5BFF, #6584FF); outline-offset: 2px; }
+  table { border-collapse: collapse; width: 100%; margin-top: .25rem; }
+  th, td { border-bottom: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); padding: .45rem .5rem; text-align: left; vertical-align: middle; font-size: .85rem; }
+  th { font-weight: 600; white-space: nowrap; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
+  /* A kid is one token, and broken across lines it reads as several. It stays on one line;
+     the table already scrolls inside its own region (.table-scroll below), so a long kid
+     widens the table, never the page. The compact cells and row button below are what let
+     six columns fit one 1280px column without that scroll for ordinary values. */
+  #key-rows td:first-child { font-family: ui-monospace, monospace; font-size: .8rem; white-space: nowrap; }
+  #key-rows button { padding: .3rem .65rem; }
+  .expiry-date { white-space: nowrap; }
+  .expiry-left { display: block; white-space: nowrap; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
+  /* Status badges: a shape and a word. The word carries the meaning (1.4.1); the shape is
+     drawn here rather than loaded, so the page still fetches nothing but its font, and its
+     span is aria-hidden so the word is read once. No status is red: red stays on the
+     destructive buttons. */
+  .badge { display: inline-flex; align-items: center; gap: .3rem; padding: .1rem .5rem .1rem .4rem; border: 1px solid; border-radius: 999px; font-size: .8rem; font-weight: 600; white-space: nowrap; }
+  .glyph { display: inline-block; flex: none; width: .7rem; height: .7rem; }
+  .glyph::before { content: ""; display: block; box-sizing: border-box; width: 100%; height: 100%; background: currentColor; }
+  .badge-active { color: #0F7B55; color: light-dark(#0F7B55, #4CCB92); border-color: #ABD1C4; border-color: light-dark(#ABD1C4, #275D4C); background: #ECF4F1; background: light-dark(#ECF4F1, #172E2D); }
+  .badge-expiring { color: #B54708; color: light-dark(#B54708, #DC8038); border-color: #E5BFA9; border-color: light-dark(#E5BFA9, #603F28); background: #F9F0EB; background: light-dark(#F9F0EB, #2B2321); }
+  .badge-superseded, .badge-revoked, .badge-expired { color: #5A6472; color: light-dark(#5A6472, #9AA6B5); border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); background: #F6F7F9; background: light-dark(#F6F7F9, #151D29); }
+  .badge-active .glyph::before { border-radius: 50%; }
+  .badge-expiring .glyph::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+  .badge-superseded .glyph::before { clip-path: polygon(0 50%, 35% 8%, 35% 35%, 65% 35%, 65% 8%, 100% 50%, 65% 92%, 65% 65%, 35% 65%, 35% 92%); }
+  .badge-revoked .glyph::before { border: 2px solid; border-radius: 50%; background: linear-gradient(45deg, transparent 40%, currentColor 40%, currentColor 60%, transparent 60%); }
+  .badge-expired .glyph::before { border: 2px solid; border-radius: 50%; background: transparent; }
+  code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+  .note { font-size: .85rem; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
+  .error { margin: .5rem 0 0; font-size: .85rem; font-weight: 600; }
+  .status-line { margin: 0 0 1rem; font-weight: 600; }
+  /* The one-time secret panel is one fixed dark surface in both themes, like the top bar, so
+     every colour on it is plain. Its parts are siblings under .secret-panel: #secret-box (the
+     live region -- the warning and the secret, nothing else), then the buttons and
+     #copy-status. The one rule keyed on #secret-box.hidden hides them all, so a single class
+     governs the whole panel; the wrapper has no padding, so with every part hidden it takes no
+     room. */
+  .secret-panel { margin-top: 1rem; border-radius: 10px; background: #16202E; color: #FFFFFF; }
+  #secret-box.hidden ~ * { display: none; }
+  .secret { padding: 1rem 1rem 0; }
+  .secret strong { display: block; color: #FFC68A; }
+  .secret strong::before { content: ""; display: inline-block; width: .8rem; height: .7rem; margin-right: .4rem; background: currentColor; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+  #secret-value { display: block; margin-top: .6rem; padding: .6rem .75rem; border-radius: 8px; background: #29323F; color: #E9F0FF; }
+  .secret-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; padding: .75rem 1rem 0; }
+  .secret-panel button { background: #16202E; color: #FFFFFF; border-color: #8A99AD; }
+  .secret-panel button.primary { background: #6584FF; border-color: #6584FF; color: #0E141D; }
+  .secret-panel :focus-visible { outline-color: #FFFFFF; }
+  #copy-status { margin: 0; padding: .5rem 1rem 1rem; font-size: .85rem; color: #C9D3E0; }
+  /* Show password: the box itself is 24 by 24 CSS px (2.5.8), and its label widens the target. */
+  .toggle { display: flex; align-items: center; gap: .5rem; margin: .6rem 0 0; }
+  .toggle label { display: inline; margin: 0; font-weight: 500; }
+  input[type="checkbox"] { flex: none; width: 1.5rem; height: 1.5rem; margin: 0; padding: 0; accent-color: #2E5BFF; accent-color: light-dark(#2E5BFF, #6584FF); }
+  /* Revoke confirmation. Outside #app in the markup, so hiding the signed-in view never hides
+     an open dialog; showModal() makes the rest of the page inert while it is up. The width
+     cap keeps the margin the browser default gives a modal dialog on a narrow screen. */
+  dialog { max-width: min(30rem, calc(100% - 2rem)); box-sizing: border-box; border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 12px; padding: 1.25rem 1.5rem; background: #FFFFFF; background: light-dark(#FFFFFF, #151D29); color: #0F1720; color: light-dark(#0F1720, #E6EBF2); }
+  dialog::backdrop { background: rgba(15, 23, 32, .55); }
+  dialog h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
+  dialog p { margin: 0 0 1.25rem; }
+  .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin: 0; }
+  button.danger.solid { background: #C4320A; background: light-dark(#C4320A, #F2704A); color: #FFFFFF; color: light-dark(#FFFFFF, #0E141D); }
   /* 1.4.10: a six-column table cannot reflow to 320px, and WCAG exempts content that
      needs two-dimensional layout -- but only the table. Containing the scroll here keeps
-     the page itself free of horizontal scrolling. */
-  .table-scroll { overflow-x: auto; max-width: 100%; }
+     the page itself free of horizontal scrolling. position:relative makes it the containing
+     block of the absolutely positioned .visually-hidden text in the cells; without it that
+     text is positioned against the page, escapes this clip and widens the page instead. */
+  .table-scroll { overflow-x: auto; max-width: 100%; position: relative; }
+  /* Two columns from 900px. DOM order is the reading order -- the key list and the password
+     form on the left, then issuing on the right -- and nothing here reorders it. A grid item
+     defaults to min-width:auto and would grow to the key table's intrinsic width, which is
+     the fieldset problem above one level up. */
+  .columns > * { min-width: 0; }
+  @media (min-width: 900px) {
+    .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+  }
+  @media (max-width: 599px) {
+    .topbar { padding: .75rem 1rem; }
+    main { padding: 1rem 1rem 2rem; }
+  }
   /* Available to assistive technology, absent from the visual design. */
   .visually-hidden {
     position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0;
     overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
   }
+  /* !important because .session-bar sets display:flex at the same specificity: without it,
+     whichever rule came last would decide whether a signed-out page shows the sign-out bar. */
+  .hidden { display: none !important; }
 </style>
 </head>
 <body>
-<h1>LLM Gateway Console</h1>
+<header class="topbar">
+  <h1 class="brand">LAG 개발자 콘솔</h1>
+  <!-- Outside #app, so it is hidden and shown on its own: by the .hidden class, not the
+       hidden attribute, which the display:flex above would override. -->
+  <div id="session-bar" class="session-bar hidden">
+    <span>로그인 계정 <strong id="who"></strong></span>
+    <button id="logout-button" type="button">로그아웃</button>
+  </div>
+</header>
 
+<main>
 <!-- Page-level live region. It sits outside both panels and is never hidden, so a message
      written while the signed-in view is being torn down is still in the accessibility tree
      when it arrives. -->
-<p class="note" id="page-status" role="status" tabindex="-1"></p>
+<p class="status-line" id="page-status" role="status" tabindex="-1"></p>
 
 <fieldset id="login-panel">
-  <legend>Sign in</legend>
-  <label for="username">Username</label>
+  <legend>로그인</legend>
+  <label for="username">사용자 이름</label>
   <input id="username" autocomplete="username">
-  <label for="password">Password</label>
-  <input id="password" type="password" autocomplete="current-password">
-  <p><button id="login-button" type="button">Sign in</button></p>
-  <p class="note" id="login-error" role="alert"></p>
+  <label for="password">비밀번호</label>
+  <input id="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="none" autocorrect="off">
+  <p class="toggle"><input id="login-show-password" type="checkbox"><label for="login-show-password">비밀번호 표시</label></p>
+  <p><button id="login-button" class="primary" type="button">로그인</button></p>
+  <p class="error" id="login-error" role="alert"></p>
 </fieldset>
 
 <div id="app" class="hidden">
-  <p>Signed in as <strong id="who"></strong> &middot;
-     <button id="logout-button" type="button">Sign out</button></p>
+  <div class="columns">
+    <div>
+      <fieldset>
+        <legend>내 API key</legend>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="내 API key 목록, 가로로 스크롤할 수 있음">
+          <table>
+            <caption class="visually-hidden">내 API key 목록</caption>
+            <thead><tr><th scope="col">kid</th><th scope="col">project</th><th scope="col">label</th><th scope="col">상태</th><th scope="col">만료</th><th scope="col">작업</th></tr></thead>
+            <tbody id="key-rows"></tbody>
+          </table>
+        </div>
+        <p class="note" id="keys-empty" role="status">아직 key가 없습니다. 새 API key 발급에서 첫 key를 만드세요.</p>
+      </fieldset>
 
-  <fieldset>
-    <legend>Issue a key</legend>
-    <label for="project">Project (optional)</label>
-    <input id="project" placeholder="wmah-agent">
-    <label for="label">Label (optional)</label>
-    <input id="label" placeholder="local development">
-    <p><button id="issue-button" type="button">Issue</button></p>
-    <p class="note" id="issue-error" role="alert"></p>
-    <div id="secret-box" class="secret hidden" role="status">
-      <strong>Copy this now — it is shown once and cannot be retrieved again.</strong>
-      <p><code id="secret-value"></code></p>
+      <details class="panel">
+        <summary>비밀번호 변경</summary>
+        <div class="panel-body">
+          <p class="note">비밀번호를 바꾸면 이 탭을 포함한 모든 session에서 로그아웃됩니다.</p>
+          <label for="current-password">현재 비밀번호</label>
+          <input id="current-password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="none" autocorrect="off">
+          <label for="new-password">새 비밀번호 (최소 __PASSWORD_MIN_LENGTH__자)</label>
+          <input id="new-password" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__" spellcheck="false" autocapitalize="none" autocorrect="off">
+          <label for="new-password-confirm">새 비밀번호 확인</label>
+          <input id="new-password-confirm" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__" spellcheck="false" autocapitalize="none" autocorrect="off">
+          <!-- One switch for all three fields: they are typed together and compared together. -->
+          <p class="toggle"><input id="change-show-passwords" type="checkbox"><label for="change-show-passwords">비밀번호 표시</label></p>
+          <p><button id="password-button" class="primary" type="button">비밀번호 바꾸기</button></p>
+          <p class="error" id="password-error" role="alert"></p>
+        </div>
+      </details>
     </div>
-  </fieldset>
 
-  <fieldset>
-    <legend>My keys</legend>
-    <div class="table-scroll" tabindex="0" role="region" aria-label="Your gateway keys, scrollable">
-      <table>
-        <caption class="visually-hidden">Your gateway keys</caption>
-        <thead><tr><th scope="col">kid</th><th scope="col">project</th><th scope="col">label</th><th scope="col">status</th><th scope="col">expires</th><th scope="col">actions</th></tr></thead>
-        <tbody id="key-rows"></tbody>
-      </table>
+    <div>
+      <fieldset>
+        <legend>새 API key 발급</legend>
+        <label for="project">project (선택)</label>
+        <input id="project" placeholder="wmah-agent">
+        <label for="label">label (선택)</label>
+        <input id="label" placeholder="로컬 개발">
+        <p><button id="issue-button" class="primary" type="button">발급</button></p>
+        <p class="error" id="issue-error" role="alert"></p>
+        <!-- #secret-box is role=status, which is atomic: any text change inside it re-reads the
+             whole region, secret included. So it holds the warning and the secret and nothing
+             else, and the copy result is reported in its own region after it. -->
+        <div class="secret-panel">
+          <div id="secret-box" class="secret hidden" role="status">
+            <strong>지금 한 번만 보입니다. 이 패널을 닫으면 다시 볼 수 없습니다.</strong>
+            <code id="secret-value"></code>
+          </div>
+          <p class="secret-actions"><button id="copy-button" class="primary" type="button">복사</button> <button id="secret-close" type="button">다 저장했어요, 닫기</button></p>
+          <p id="copy-status" role="status"></p>
+        </div>
+      </fieldset>
     </div>
-    <p class="note" id="keys-empty" role="status">No keys yet.</p>
-  </fieldset>
-
-  <fieldset>
-    <legend>Change password</legend>
-    <p class="note">Changing your password signs you out of every session, including this tab.</p>
-    <label for="current-password">Current password</label>
-    <input id="current-password" type="password" autocomplete="current-password">
-    <label for="new-password">New password (at least __PASSWORD_MIN_LENGTH__ characters)</label>
-    <input id="new-password" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__">
-    <label for="new-password-confirm">Confirm new password</label>
-    <input id="new-password-confirm" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__">
-    <p><button id="password-button" type="button">Change password</button></p>
-    <p class="note" id="password-error" role="alert"></p>
-  </fieldset>
+  </div>
 </div>
+</main>
+
+<!-- A direct child of <body>, outside #app: hiding the signed-in view must never hide an open
+     dialog, and returnToSignIn closes it before anything else. Both buttons are type=button
+     with listeners rather than a form using method=dialog: the CSP says form-action 'none'. -->
+<dialog id="revoke-dialog" aria-labelledby="revoke-title" aria-describedby="revoke-description">
+  <h2 id="revoke-title">key를 폐기할까요?</h2>
+  <p id="revoke-description">kid <code id="revoke-kid"></code>. 폐기는 되돌릴 수 없고, 이 key를 쓰는 모든 곳이 즉시 인증에 실패합니다.</p>
+  <p class="dialog-actions"><button id="revoke-cancel" type="button" autofocus>유지</button> <button id="revoke-confirm" class="danger solid" type="button">key 폐기</button></p>
+</dialog>
 
 <script>
 // The secret is held in a local variable and rendered once. It is deliberately never placed
@@ -128,7 +280,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // One sentence for one situation. Four different paths can discover that the session has
   // stopped resolving, and a person who meets it twice in two places should not have to work
   // out whether they were told the same thing.
-  var SESSION_ENDED_MESSAGE = "Your session is no longer valid. Sign in again.";
+  var SESSION_ENDED_MESSAGE = "session이 더 이상 유효하지 않습니다. 다시 로그인하세요.";
+
+  // The admin app badges a key 만료 임박 at the same number of days or fewer; a unit test
+  // holds the two equal. The days come from the server, so this page never reads its clock.
+  var EXPIRING_SOON_DAYS = __CONSOLE_EXPIRING_SOON_DAYS__;
 
   // Which sign-in a request belongs to. A response can outlive the session it was made
   // under: two requests are outstanding when the session dies, the first refusal signs the
@@ -137,6 +293,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // that no longer exists. Acting on it would tear down a view whose cookie is perfectly
   // good and announce that it is not -- a claim a reload would silently contradict.
   var signedInGeneration = 0;
+
+  // The revoke dialog's two pieces of state. pendingRevoke is the kid the open dialog asks
+  // about. confirmedRevokeKid is set by the dialog's confirm button and by nothing else, just
+  // before it calls revoke(), and revoke() refuses any kid that does not match it. With the
+  // confirm button the only caller that check cannot fail today; it is there for a call
+  // added later, so that a revoke reached any other way stops instead of running unconfirmed.
+  var pendingRevoke = null;
+  var confirmedRevokeKid = null;
 
   function api(path, options) {
     options = options || {};
@@ -149,18 +313,22 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   // #page-status is the one line every path explains itself in, and a sign-out can land on
   // top of a sentence that is the only record of something that cannot be undone: revoke
-  // announces "Key ... revoked." and then refreshes the list, which is exactly where a
+  // announces "key를 폐기했습니다: ..." and then refreshes the list, which is exactly where a
   // session that ended is discovered. Overwriting would leave the person told their session
   // is over and never told whether the revoke they confirmed took effect. Every action
   // clears this line before it starts, so what is standing here belongs to the action that
   // is still finishing.
   function announce(message) {
+    // An outcome is about to be written outside the dialog, and an open modal dialog makes
+    // everything outside it inert. The rows stay, so the row button the dialog hands focus
+    // back to is still there. (dismissRevokeDialog below says why the dialog yields.)
+    dismissRevokeDialog();
     var standing = $("page-status").textContent;
     // Adding is only right for a *different* sentence. Concurrent refusals carry the same
-    // one, and repeating it makes role="status" read "Your session is no longer valid. Sign
-    // in again. Your session is no longer valid. Sign in again." to someone already typing
-    // their password -- which is exactly what one shared sentence exists to prevent. Every
-    // message here ends in a full stop, so a shorter one cannot match inside a longer one.
+    // one, and repeating it makes role="status" read the session-ended sentence twice over to
+    // someone already typing their password -- which is exactly what one shared sentence
+    // exists to prevent. Every message here ends in a full stop, so a shorter one cannot
+    // match inside a longer one.
     if (standing.indexOf(message) !== -1) { return; }
     text($("page-status"), standing ? standing + " " + message : message);
   }
@@ -184,7 +352,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   function showApp(session) {
     signedInGeneration += 1;
+    // An issue answer that lands after a teardown but before the next sign-in still carries
+    // the old generation and writes its secret into the hidden panel; whoever signs in next
+    // on this tab must not find it there.
+    hideSecretPanel();
     text($("who"), session.username + " (" + session.team + ")");
+    $("session-bar").classList.remove("hidden");
     $("login-panel").classList.add("hidden");
     $("app").classList.remove("hidden");
     loadKeys();
@@ -203,22 +376,29 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       return;
     }
 
+    // A dialog from the sign-in being torn down must not survive it: left open, it keeps the
+    // sign-in form inert, and its confirm button would act for a session that is gone.
+    dismissRevokeDialog();
     $("app").classList.add("hidden");
+    $("session-bar").classList.add("hidden");
     $("login-panel").classList.remove("hidden");
 
     var rows = $("key-rows");
     while (rows.firstChild) { rows.removeChild(rows.firstChild); }
     $("keys-empty").classList.remove("hidden");
 
-    $("secret-box").classList.add("hidden");
-    text($("secret-value"), "");
+    hideSecretPanel();
     text($("issue-error"), "");
     text($("login-error"), "");
     text($("password-error"), "");
 
+    // A field left showing its text would show the next person typing here what they type.
     ["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {
       $(id).value = "";
+      $(id).type = "password";
     });
+    $("login-show-password").checked = false;
+    $("change-show-passwords").checked = false;
 
     announce(message);
     // Whatever had focus is inside the view this just tore down -- the Revoke button that
@@ -235,8 +415,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   //
   // Every signed-in route answers 401 {"error": "unauthenticated"} once the session stops
   // resolving, and that is not a rare corner: changing the password re-mints auth_epoch and
-  // signs out every session, including the ones in other tabs. Reporting it as "Could not
-  // revoke key ..." names a cause the person cannot act on and leaves them on a screen whose
+  // signs out every session, including the ones in other tabs. Reporting it as "key 폐기에
+  // 실패했습니다: ..." names a cause the person cannot act on and leaves them on a screen whose
   // every later request is refused the same way.
   //
   // The code is read even though the key routes have only ever had this one 401, because a
@@ -256,6 +436,96 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     return false;
   }
 
+  // What happens to the revoke dialog when anything else finishes while it is open: it
+  // yields. A modal dialog makes the rest of the page inert, so an outcome written behind it
+  // lands where nobody can reach it, and a dialog from an earlier sign-in would outlive it.
+  // Closing it here only ever drops a revoke nobody has confirmed. Returns whether one was
+  // open, because closing it hands focus straight back to the row button that opened it.
+  function dismissRevokeDialog() {
+    pendingRevoke = null;
+    confirmedRevokeKid = null;
+    if ($("revoke-dialog").open) {
+      $("revoke-dialog").close();
+      return true;
+    }
+    return false;
+  }
+
+  // For a callback about to write somewhere outside the dialog: close it, and move focus from
+  // the row button it went back to onto a control that survives what is about to happen.
+  // Always called as a plain statement, never inside an if with braces: the tests read some of
+  // these callbacks only up to their first closing brace.
+  function yieldRevokeDialog(target) {
+    if (dismissRevokeDialog()) { target.focus(); }
+  }
+
+  // Opening asks; it never acts. Nothing here revokes or calls the API.
+  function openRevokeDialog(kid) {
+    pendingRevoke = kid;
+    text($("revoke-kid"), kid);
+    $("revoke-dialog").showModal();
+  }
+
+  // The one place the secret panel is hidden, and the order is the point: once #secret-box is
+  // hidden its live region announces nothing, so clearing the secret after that is silent,
+  // and nothing the panel said about the last secret is left for the next one.
+  function hideSecretPanel() {
+    $("secret-box").classList.add("hidden");
+    text($("secret-value"), "");
+    text($("copy-status"), "");
+    text($("copy-button"), "복사");
+  }
+
+  // Shape and word for a key's status. 만료 임박 is the admin app's rule: active, and the
+  // server says EXPIRING_SOON_DAYS or fewer remain.
+  function statusBadge(key) {
+    var expiring = key.status === "active" && key.remaining_days !== null && key.remaining_days <= EXPIRING_SOON_DAYS;
+    var kind = expiring ? "expiring" : key.status;
+    var labels = { active: "활성", expiring: "만료 임박", superseded: "교체됨", revoked: "폐기됨", expired: "만료됨" };
+    var badge = document.createElement("span");
+    badge.className = "badge badge-" + kind;
+    var glyph = document.createElement("span");
+    glyph.className = "glyph";
+    glyph.setAttribute("aria-hidden", "true");
+    badge.appendChild(glyph);
+    var label = document.createElement("span");
+    text(label, labels[kind] || key.status);
+    badge.appendChild(label);
+    return badge;
+  }
+
+  // A date to read, in the reader's own time zone. The server sends six fractional digits,
+  // which Date parsing is not required to accept, and format() throws on an invalid date --
+  // which would stop the whole list from rendering -- so an unparsed value is shown as sent.
+  function expiryDate(iso) {
+    var date = new Date(iso);
+    if (isNaN(date.getTime())) { return iso; }
+    return new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "long", day: "numeric" }).format(date);
+  }
+
+  // The exact timestamp stays available in the title; the days left are the server count.
+  function expiryCell(key) {
+    var cell = document.createElement("td");
+    cell.setAttribute("title", key.expires_at);
+    var date = document.createElement("span");
+    date.className = "expiry-date";
+    text(date, expiryDate(key.expires_at));
+    cell.appendChild(date);
+    if (key.status === "active" && typeof key.remaining_days === "number") {
+      // The two lines are separate blocks on screen; the hidden comma keeps them apart for
+      // a screen reader and in copied text, which would otherwise run them together.
+      var gap = document.createElement("span");
+      gap.className = "visually-hidden";
+      text(gap, ", ");
+      cell.appendChild(gap);
+      var left = document.createElement("span");
+      left.className = "expiry-left";
+      text(left, key.remaining_days + "일 남음");
+      cell.appendChild(left);
+    }
+    return cell;
+  }
+
   function loadKeys() {
     var generation = signedInGeneration;
     api("/console/keys").then(function (response) {
@@ -267,40 +537,48 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       return errorCode(response).then(function (code) {
         if (handledSessionEnd(response, code, generation)) { return null; }
         // announce() adds to the line rather than replacing it, which is what makes saying
-        // this safe at all: revoke announces "Key ... revoked." and *then* refreshes here,
+        // this safe at all: revoke announces "key를 폐기했습니다: ..." and *then* refreshes here,
         // so a sentence written over that one would delete the only record of something
         // that cannot be undone. The rows are left up for the same reason -- clearing them
         // would take away the kid the person just acted on.
-        announce("Could not refresh the key list. What is shown may be out of date.");
+        announce("key 목록을 새로 고치지 못했습니다. 보이는 내용이 최신이 아닐 수 있습니다.");
         return null;
       });
     }).then(function (body) {
       if (!body) { return; }
       // Someone else may be signed in by the time this answers, and these rows are theirs.
       if (generation !== signedInGeneration) { return; }
+      // Before the rows go: an open dialog hands focus back to its row button, and that button
+      // is about to be removed, which would drop focus to <body>.
+      yieldRevokeDialog($("page-status"));
       var rows = $("key-rows");
       while (rows.firstChild) { rows.removeChild(rows.firstChild); }
       var empty = body.keys.length === 0;
       // A live region announces a text change, not a visibility change, so the message is
       // written when the empty state is entered rather than merely unhidden.
-      text($("keys-empty"), empty ? "No keys yet." : "");
+      text($("keys-empty"), empty ? "아직 key가 없습니다. 새 API key 발급에서 첫 key를 만드세요." : "");
       $("keys-empty").classList.toggle("hidden", !empty);
       body.keys.forEach(function (key) {
         var tr = document.createElement("tr");
-        ["kid", "project", "label", "status", "expires_at"].forEach(function (field) {
+        ["kid", "project", "label"].forEach(function (field) {
           var td = document.createElement("td");
           text(td, key[field] || "-");
           tr.appendChild(td);
         });
+        var state = document.createElement("td");
+        state.appendChild(statusBadge(key));
+        tr.appendChild(state);
+        tr.appendChild(expiryCell(key));
         var actions = document.createElement("td");
         if (key.status === "active") {
           var button = document.createElement("button");
           button.type = "button";
-          text(button, "Revoke");
-          // Every row's button reads "Revoke"; without this the only thing a screen
+          button.className = "danger";
+          text(button, "폐기");
+          // Every row's button reads "폐기"; without this the only thing a screen
           // reader announces is that there are N identical buttons.
-          button.setAttribute("aria-label", "Revoke key " + key.kid);
-          button.addEventListener("click", function () { revoke(key.kid); });
+          button.setAttribute("aria-label", "key 폐기: " + key.kid);
+          button.addEventListener("click", function () { openRevokeDialog(key.kid); });
           actions.appendChild(button);
         }
         tr.appendChild(actions);
@@ -312,39 +590,40 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   function revoke(kid) {
     // SC 3.3.4 Error Prevention (AA): revoking deletes user-controllable data and cannot be
     // undone -- the key is dead and every consumer of it has to be re-keyed. The SC is
-    // satisfied by "Confirmed": a mechanism to review what is about to happen and stop.
-    // window.confirm is used rather than an in-page dialog because it is already keyboard
-    // operable, already announced, and needs no focus management to be correct.
-    if (!window.confirm("Revoke key " + kid + "? This cannot be undone, and anything using this key stops working immediately.")) {
-      return;
-    }
+    // satisfied by "Confirmed": #revoke-dialog shows the kid and what follows, and only its
+    // key 폐기 button sets confirmedRevokeKid. The token is taken (and spent) first, so a
+    // call that did not come through that button -- or a second call with the same kid --
+    // stops here.
+    var confirmed = confirmedRevokeKid;
+    confirmedRevokeKid = null;
+    if (kid !== confirmed) { return; }
     text($("page-status"), "");
     var generation = signedInGeneration;
     api("/console/keys/" + encodeURIComponent(kid) + "/revoke", { method: "POST" })
       .then(function (response) {
         // fetch() fulfills on 4xx and 5xx, so the announcement has to be earned. Saying
-        // "revoked" for a request the server refused would be a lie about an irreversible
+        // "폐기했습니다" for a request the server refused would be a lie about an irreversible
         // action, read aloud through a live region -- and a session that expired or a Redis
         // failover both land here.
         // Nothing is written until the code has been read, which makes this arm wait on the
         // body where it used to answer from the status alone. That is the deliberate side of
-        // the trade: #page-status is a live region, so writing "Could not revoke key ..."
+        // the trade: #page-status is a live region, so writing "key 폐기에 실패했습니다: ..."
         // first and correcting it a moment later announces a wrong cause for an irreversible
         // action and then takes it back. A body that never settles delays the message; a body
         // that fails to parse still produces it, because errorCode resolves to null.
         if (!response.ok) {
           errorCode(response).then(function (code) {
             if (!handledSessionEnd(response, code, generation)) {
-              announce("Could not revoke key " + kid + ".");
+              announce("key 폐기에 실패했습니다: " + kid + ".");
             }
           });
           return;
         }
-        announce("Key " + kid + " revoked.");
+        announce("key를 폐기했습니다: " + kid + ".");
         loadKeys();
         // The button that had focus is about to be removed by the re-render above.
         $("page-status").focus();
-      }, function () { announce("Could not revoke key " + kid + "."); });
+      }, function () { announce("key 폐기에 실패했습니다: " + kid + "."); });
   }
 
   $("login-button").addEventListener("click", function () {
@@ -354,7 +633,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       method: "POST",
       body: JSON.stringify({ username: $("username").value, password: $("password").value })
     }).then(function (response) {
-      if (!response.ok) { text($("login-error"), "Sign-in failed."); return; }
+      if (!response.ok) { text($("login-error"), "로그인에 실패했습니다."); return; }
       $("password").value = "";
       return response.json().then(showApp);
     });
@@ -367,19 +646,21 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   $("issue-button").addEventListener("click", function () {
     text($("issue-error"), "");
     text($("page-status"), "");
-    $("secret-box").classList.add("hidden");
+    hideSecretPanel();
     var generation = signedInGeneration;
     api("/console/keys", {
       method: "POST",
       body: JSON.stringify({ project: $("project").value || null, label: $("label").value || null })
     }).then(function (response) {
       return response.json().then(function (body) {
+        // First, before any arm writes: an open revoke dialog yields to this answer.
+        yieldRevokeDialog($("issue-button"));
         if (response.status === 409) {
           // Only the server knows which key holds the scope. Without the kid the screen can
           // only say that something of the person's own is in the way, which is not
           // actionable when they hold several keys.
           var conflicting = body.detail && body.detail.kid;
-          var subject = conflicting ? "Key " + conflicting : "One of your keys";
+          var subject = conflicting ? "key " + conflicting : "내 key 중 하나";
           // The refused scope comes from the response, never from the input: the field stays
           // editable while the request is in flight, so reading it here would let a keystroke
           // during the wait pick the wrong sentence entirely.
@@ -388,8 +669,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           // left alone.
           var project = body.detail && body.detail.project;
           text($("issue-error"), project
-            ? subject + " is already active for project \u201c" + project + "\u201d. Revoke it below, or use a different project name."
-            : subject + " is already active with no project. Revoke it below, or give this one a project name.");
+            ? subject + ": 이미 project “" + project + "”에서 활성 상태입니다. 아래 목록에서 폐기하거나 다른 project 이름을 쓰세요."
+            : subject + ": 이미 project 없이 활성 상태입니다. 아래 목록에서 폐기하거나 이번 key에 project 이름을 붙이세요.");
           // The conflicting key can have been issued in another tab or an earlier session,
           // so the row this sentence points at is not necessarily on screen yet.
           loadKeys();
@@ -398,7 +679,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // The body is in hand here, so the code comes from it rather than from a second read
         // of a stream that only answers once.
         if (handledSessionEnd(response, detailCode(body), generation)) { return; }
-        if (!response.ok) { text($("issue-error"), "Could not issue a key."); return; }
+        if (!response.ok) { text($("issue-error"), "key를 발급하지 못했습니다."); return; }
         // Order matters: the box has to be rendered before the text lands in it. Writing
         // into a display:none live region and revealing it afterwards is a style change on
         // an ancestor, not a text change inside a rendered region, and is not announced.
@@ -409,9 +690,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // An intermediary answering with an HTML error page makes response.json() reject.
         // Without this the chain dies unhandled: nothing is written, and the click looks
         // like nothing happened at all.
-        text($("issue-error"), "Could not issue a key.");
+        yieldRevokeDialog($("issue-button"));
+        text($("issue-error"), "key를 발급하지 못했습니다.");
       });
-    }, function () { text($("issue-error"), "Could not issue a key."); });
+    }, function () {
+      yieldRevokeDialog($("issue-button"));
+      text($("issue-error"), "key를 발급하지 못했습니다.");
+    });
   });
 
   $("password-button").addEventListener("click", function () {
@@ -425,11 +710,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // an empty current password would be reported as a new-password policy failure, and a
     // mistyped new password would only surface after the session it needed is already gone.
     if (!current) {
-      text($("password-error"), "Enter your current password.");
+      text($("password-error"), "현재 비밀번호를 입력하세요.");
       return;
     }
     if (next !== $("new-password-confirm").value) {
-      text($("password-error"), "The two new-password fields do not match.");
+      text($("password-error"), "새 비밀번호 두 칸이 서로 다릅니다.");
       return;
     }
 
@@ -444,13 +729,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       // than only the refusals, because a 204 for a password that has since been replaced
       // would tear down a valid view and tell them to use a password they did not set.
       if (generation !== signedInGeneration) { return; }
+      yieldRevokeDialog($("password-button"));
       if (response.status === 204) {
         // set_password re-mints auth_epoch server-side, so this tab's cookie is already dead.
-        returnToSignIn("Password changed. Every session was signed out, including this one — sign in again with the new password.");
+        returnToSignIn("비밀번호를 바꿨습니다. 이 탭을 포함한 모든 session에서 로그아웃되었습니다. 새 비밀번호로 다시 로그인하세요.");
         return;
       }
       if (response.status === 503) {
-        text($("password-error"), "The console is busy. Try again in a moment.");
+        text($("password-error"), "console이 바쁩니다. 잠시 후 다시 시도하세요.");
         return;
       }
       if (response.status === 422) {
@@ -458,35 +744,106 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // violation and a password on the bundled common list. Reporting the first for both
         // would tell someone to lengthen a password that was refused for being well known.
         return errorCode(response).then(function (code) {
+          // A second await: the dialog may have been opened since the response arrived.
+          yieldRevokeDialog($("password-button"));
           if (code === "password_too_common") {
-            text($("password-error"), "That password is too widely known to use. Pick a less common one.");
+            text($("password-error"), "너무 널리 알려진 비밀번호라 쓸 수 없습니다. 덜 흔한 비밀번호를 고르세요.");
             return;
           }
           if (code === "invalid_request") {
-            text($("password-error"), "New password must be between __PASSWORD_MIN_LENGTH__ and __PASSWORD_MAX_LENGTH__ characters.");
+            text($("password-error"), "새 비밀번호는 __PASSWORD_MIN_LENGTH__자 이상 __PASSWORD_MAX_LENGTH__자 이하여야 합니다.");
             return;
           }
-          text($("password-error"), "Could not change the password.");
+          text($("password-error"), "비밀번호를 바꾸지 못했습니다.");
         });
       }
       if (response.status === 401) {
         // Also two situations behind one status — a wrong current password, or a session
         // that no longer resolves — and they need opposite UI.
         return errorCode(response).then(function (code) {
+          yieldRevokeDialog($("password-button"));
           if (code === "invalid_credentials") {
-            text($("password-error"), "Current password is not correct.");
+            text($("password-error"), "현재 비밀번호가 맞지 않습니다.");
             return;
           }
           if (code === "unauthenticated") {
             returnToSignIn(SESSION_ENDED_MESSAGE);
             return;
           }
-          text($("password-error"), "Could not change the password.");
+          text($("password-error"), "비밀번호를 바꾸지 못했습니다.");
         });
       }
-      text($("password-error"), "Could not change the password.");
+      text($("password-error"), "비밀번호를 바꾸지 못했습니다.");
     });
   });
+
+  // The listeners below are registered after every request handler on purpose: the tests
+  // read each handler up to the next top-level statement, so these must not sit between them.
+
+  // The one setter of confirmedRevokeKid. The kid is read before the dialog closes, because
+  // closing clears it; a dialog closed by something else first leaves nothing to confirm.
+  $("revoke-confirm").addEventListener("click", function () {
+    var kid = pendingRevoke;
+    dismissRevokeDialog();
+    if (kid === null) { return; }
+    confirmedRevokeKid = kid;
+    revoke(kid);
+  });
+
+  // The two other ways out, and neither moves focus: closing a dialog puts focus back on the
+  // row button synchronously, while the close event fires later as a queued task -- by which
+  // time a teardown may have put focus on #page-status on purpose.
+  $("revoke-cancel").addEventListener("click", function () {
+    dismissRevokeDialog();
+  });
+
+  // Esc closes a modal dialog natively and that fires close too, so no cancel listener exists.
+  $("revoke-dialog").addEventListener("close", function () {
+    pendingRevoke = null;
+  });
+
+  // The person asked for the copy, so the secret leaving the page here is theirs to make; it
+  // may stay in the OS clipboard history. Failure is said, never swallowed: the secret is
+  // still on screen to select by hand.
+  $("copy-button").addEventListener("click", function () {
+    text($("copy-button"), "복사");
+    text($("copy-status"), "");
+    if (!navigator.clipboard) {
+      text($("copy-status"), "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요.");
+      return;
+    }
+    navigator.clipboard.writeText($("secret-value").textContent).then(function () {
+      yieldRevokeDialog($("copy-button"));
+      text($("copy-button"), "복사됨");
+      text($("copy-status"), "secret을 클립보드에 복사했습니다.");
+    }, function () {
+      yieldRevokeDialog($("copy-button"));
+      text($("copy-status"), "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요.");
+    });
+  });
+
+  // The panel and its button go away together, so focus goes to the control that made it.
+  $("secret-close").addEventListener("click", function () {
+    hideSecretPanel();
+    $("issue-button").focus();
+  });
+
+  $("login-show-password").addEventListener("change", function () {
+    $("password").type = $("login-show-password").checked ? "text" : "password";
+  });
+
+  $("change-show-passwords").addEventListener("change", function () {
+    var type = $("change-show-passwords").checked ? "text" : "password";
+    ["current-password", "new-password", "new-password-confirm"].forEach(function (id) {
+      $(id).type = type;
+    });
+  });
+
+  // Firefox carries a checkbox's checked state across a reload (logout reloads), but each
+  // field's type comes fresh from the markup, so a switch could load checked beside a masked
+  // field. Every load starts both off, agreeing with the markup.
+  $("login-show-password").checked = false;
+  $("change-show-passwords").checked = false;
 
   // A live session means the page can go straight to the key list.
   api("/console/session").then(function (response) {
@@ -501,4 +858,6 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
 CONSOLE_PAGE_HTML = _CONSOLE_PAGE_TEMPLATE.replace(
     "__PASSWORD_MIN_LENGTH__", str(CONSOLE_PASSWORD_MIN_LENGTH)
-).replace("__PASSWORD_MAX_LENGTH__", str(CONSOLE_PASSWORD_MAX_LENGTH))
+).replace("__PASSWORD_MAX_LENGTH__", str(CONSOLE_PASSWORD_MAX_LENGTH)).replace(
+    "__CONSOLE_FONT_PATH__", CONSOLE_FONT_PATH
+).replace("__CONSOLE_EXPIRING_SOON_DAYS__", str(CONSOLE_EXPIRING_SOON_DAYS))
