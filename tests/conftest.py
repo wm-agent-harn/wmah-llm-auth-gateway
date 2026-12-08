@@ -25,6 +25,8 @@ SENTINEL_PEPPER = "pepper-sentinel-value-for-hmac"
 # this exactly, so a test that means to be refused overrides the header rather than
 # omitting the setting -- a missing setting would not build the app at all.
 SENTINEL_CONSOLE_ORIGIN = "https://testserver"
+# Never connected to: an app built only for its routes is never started.
+UNUSED_REDIS_URL = "redis://127.0.0.1:1/0"
 
 
 @dataclass

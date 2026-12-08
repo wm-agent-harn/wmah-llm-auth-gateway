@@ -20,10 +20,10 @@ from importlib.resources import files
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from llm_auth_gateway.config import Settings
 from llm_auth_gateway.console_sessions import SESSION_COOKIE_NAME, generate_session_id
 from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
 from llm_auth_gateway.routers import console
+from tests.conftest import SENTINEL_CONSOLE_ORIGIN, UNUSED_REDIS_URL, make_settings
 
 
 # What data/fonts/PretendardStd.NOTICE.md records for the redistributed file. A different
@@ -31,6 +31,10 @@ from llm_auth_gateway.routers import console
 FONT_SHA256 = "64a2b7110454edf0e5f555785273b5817d7e3a0a107a55acf8e4150e09a31557"
 FONT_LENGTH = 291_680
 NOTICE_RESOURCE = "data/fonts/PretendardStd.NOTICE.md"
+# Issue #78: the wheel carries the font with its licence and notice, beside the font itself.
+LICENSE_RESOURCE = "data/fonts/PretendardStd.LICENSE.txt"
+# The licence the NOTICE and the README name, as the LICENSE file's own heading states it.
+OFL_HEADING = "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007"
 
 # The wire contract, written out rather than read back from the router's constants: a test
 # that compared the response to the constants it was built from could not see them change.
@@ -48,24 +52,16 @@ PATH_VERSION = re.compile(r"/pretendard-std-(\d+\.\d+\.\d+)\.woff2$")
 NOTICE_PACKAGE_VERSION = re.compile(r"\| Package \| npm `pretendard-std` \*\*(\d+\.\d+\.\d+)\*\*")
 
 
-def _settings() -> Settings:
-    return Settings(
-        provider_base_url="https://provider.example.com/v1",
-        provider_api_key="provider-secret-value",
-        redis_url="redis://localhost:6379/0",
-        secret_pepper="pepper-sentinel-value-for-hmac",
-        admin_token="admin-token-sentinel-value",
-        upstream_timeout_seconds=2.0,
-        console_allowed_origins="https://testserver",
-        redis_key_prefix="lagtest",
-    )
-
-
 def _client() -> TestClient:
     app = FastAPI()
-    app.state.settings = _settings()
+    # The routes under test never touch Redis or the provider; the settings only have to build.
+    app.state.settings = make_settings(
+        redis_url=UNUSED_REDIS_URL,
+        redis_key_prefix="lagtest",
+        provider_base_url="https://provider.example.com/v1",
+    )
     app.include_router(console.router)
-    return TestClient(app, base_url="https://testserver")
+    return TestClient(app, base_url=SENTINEL_CONSOLE_ORIGIN)
 
 
 def test_the_page_names_the_route_the_router_serves() -> None:
@@ -84,6 +80,16 @@ def test_the_served_bytes_are_the_file_the_notice_describes() -> None:
     assert hashlib.sha256(console.CONSOLE_FONT_BYTES).hexdigest() == FONT_SHA256
     notice = files("llm_auth_gateway").joinpath(NOTICE_RESOURCE).read_text(encoding="utf-8")
     assert FONT_SHA256 in notice
+
+
+def test_the_font_ships_with_its_licence_and_notice_as_package_resources() -> None:
+    # Issue #78: the wheel holds the font, LICENSE and NOTICE. Read through importlib.resources
+    # -- the way the gateway reads the font -- so a resource left out of the package fails here.
+    package = files("llm_auth_gateway")
+    for resource in (console.CONSOLE_FONT_RESOURCE, LICENSE_RESOURCE, NOTICE_RESOURCE):
+        assert package.joinpath(resource).is_file(), f"{resource} is not a package resource"
+    licence = package.joinpath(LICENSE_RESOURCE).read_text(encoding="utf-8")
+    assert OFL_HEADING in licence
 
 
 def test_the_font_is_served_without_origin_session_cookie_or_log(caplog) -> None:

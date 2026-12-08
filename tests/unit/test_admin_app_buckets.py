@@ -33,7 +33,7 @@ from llm_auth_gateway.admin_app.audit_pg import (
     resolve_time_zone,
 )
 from llm_auth_gateway.admin_app.settings import AdminAppSettings
-from tests.conftest import SENTINEL_PEPPER
+from tests.conftest import SENTINEL_PEPPER, UNUSED_REDIS_URL
 from tests.integration.admin_app_harness import ADMIN_PORT, ALICE, UNUSED_DSN
 
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -336,10 +336,6 @@ def test_a_start_only_one_key_has_is_in_every_series_so_all_share_one_axis() -> 
 
 
 # --- the bucket sets: one source each -------------------------------------------------------
-
-
-# Never connected to: the app is built for its routes and never started.
-UNUSED_REDIS_URL = "redis://127.0.0.1:1/0"
 
 
 def _route(ui_dist: Path, path: str) -> APIRoute:
