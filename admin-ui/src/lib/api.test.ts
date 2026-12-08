@@ -42,6 +42,7 @@ describe("describeApiError", () => {
     [503, "busy", "busy"],
     [503, "redis_unavailable", "unavailable"],
     [503, "audit_database_unavailable", "unavailable"],
+    [504, "audit_query_timeout", "timeout"],
     [0, NETWORK_ERROR_CODE, "network"],
   ]
 
@@ -73,6 +74,18 @@ describe("describeApiError", () => {
       })
     )
     expect(description.detail).toContain("다시 시도")
+  })
+
+  it("a read cancelled by the statement timeout says to shorten the period", () => {
+    const description = describeApiError(
+      new ApiError(504, "audit_query_timeout")
+    )
+    expect(description.title).toContain("시간 안에")
+    expect(description.detail).toContain("기간을 줄여")
+    // Not the database-outage notice: the database answered.
+    expect(description.title).not.toBe(
+      describeApiError(new ApiError(503, "audit_database_unavailable")).title
+    )
   })
 
   it("an unknown 500 is a server error, not a guess", () => {

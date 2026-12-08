@@ -350,6 +350,9 @@ def create_app(settings: AdminAppSettings) -> FastAPI:
             ReadOnlyError: _redis_unavailable,
             RedisConnectionError: _redis_unavailable,
             psycopg.OperationalError: _audit_database_unavailable,
+            # A subclass of OperationalError. Starlette picks a handler by walking the
+            # exception's MRO, so this one, the more specific, wins over the one above.
+            psycopg.errors.QueryCanceled: _audit_query_timeout,
         },
     )
     # Starlette runs the last-added middleware first, so this list reads innermost-first.
@@ -873,4 +876,13 @@ async def _audit_database_unavailable(_request: Request, exc: Exception) -> JSON
         "lag_admin_audit_database_unavailable", extra={"lag_error_class": type(exc).__name__}
     )
     return _error(503, "audit_database_unavailable")
+
+
+async def _audit_query_timeout(_request: Request, exc: Exception) -> JSONResponse:
+    # PostgreSQL reached and answering, but the read ran past its statement timeout
+    # (audit_pg.PG_STATEMENT_TIMEOUT_SECONDS): a shorter period is the remedy, not a retry.
+    _LOGGER.warning(
+        "lag_admin_audit_query_timeout", extra={"lag_error_class": type(exc).__name__}
+    )
+    return _error(504, "audit_query_timeout")
 

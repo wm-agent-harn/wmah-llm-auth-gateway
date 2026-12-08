@@ -18,6 +18,7 @@ import os
 import time
 import zoneinfo
 from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -885,3 +886,33 @@ def test_a_reads_statement_timeout_ends_with_its_transaction_even_a_committed_on
     assert inside == f"{PG_STATEMENT_TIMEOUT_SECONDS}s"
     assert default != inside
     assert after_commit == default
+
+
+@contextmanager
+def _usage_events_locked(dsn: str) -> Iterator[None]:
+    """lag_audit.usage_events held under ACCESS EXCLUSIVE by another session: every read of
+    it waits, as it would behind a long write, until the block ends."""
+    with psycopg.connect(dsn) as connection:
+        connection.execute("lock table lag_audit.usage_events in access exclusive mode")
+        try:
+            yield
+        finally:
+            connection.rollback()
+
+
+def test_a_read_cancelled_by_its_statement_timeout_is_a_504_not_a_database_outage(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    chart = _period(bucket="hour", tz="UTC")
+
+    with _usage_events_locked(lag_audit_dsn):
+        started = time.monotonic()
+        response = audit_admin.get("/api/usage/timeseries", params=chart)
+        waited = time.monotonic() - started
+
+    # PostgreSQL cancelled it (QueryCanceled, an OperationalError), after the timeout.
+    assert (response.status_code, response.json()) == (504, {"error": "audit_query_timeout"})
+    assert waited >= PG_STATEMENT_TIMEOUT_SECONDS
+    # The lock gone, the same read is served: nothing was left broken.
+    assert audit_admin.get("/api/usage/timeseries", params=chart).status_code == 200

@@ -36,8 +36,10 @@ import psycopg
 from psycopg.rows import dict_row
 
 PG_CONNECT_TIMEOUT_SECONDS = 5
-# How long one statement of a read may run before PostgreSQL cancels it (QueryCanceled, an
-# OperationalError: the same 503 as an unreachable database). The database is shared with
+# How long one statement of a read may run before PostgreSQL cancels it. The cancellation is
+# QueryCanceled, an OperationalError, but app.py answers it with its own 504
+# audit_query_timeout rather than the 503 of an unreachable database: the database answered,
+# the period was too much for it, and the UI says to shorten it. The database is shared with
 # wmah-data, and a day-bucket chart may span MAX_BUCKETS days.
 PG_STATEMENT_TIMEOUT_SECONDS = 10
 SEARCH_DEFAULT_LIMIT = 50

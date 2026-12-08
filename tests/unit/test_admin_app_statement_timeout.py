@@ -19,6 +19,10 @@ from pathlib import Path
 import psycopg
 
 from llm_auth_gateway import admin_app
+from llm_auth_gateway.admin_app.app import create_app
+from llm_auth_gateway.admin_app.settings import AdminAppSettings
+from tests.conftest import SENTINEL_PEPPER, UNUSED_REDIS_URL
+from tests.integration.admin_app_harness import ADMIN_PORT, ALICE, UNUSED_DSN
 
 ADMIN_APP_DIR = Path(admin_app.__file__).parent
 BANNED_KEYWORDS = frozenset({"options", "server_settings"})
@@ -207,6 +211,28 @@ class AuditReader:
     assert "app.py: connect in module" in _helper_violations(elsewhere)
 
 
-def test_a_cancelled_statement_is_an_operational_error_so_already_a_503() -> None:
-    # app.py maps psycopg.OperationalError to 503 audit_database_unavailable.
+def test_a_cancelled_statement_has_its_own_handler_ahead_of_the_database_outage_one(
+    tmp_path: Path,
+) -> None:
+    # QueryCanceled is an OperationalError, which app.py answers with 503
+    # audit_database_unavailable. Starlette picks the handler of the first class in the
+    # exception's MRO that has one, so the timeout's own handler (504 audit_query_timeout,
+    # proven against PostgreSQL in the integration tests) must be registered for the subclass.
+    (tmp_path / "index.html").write_text("<!doctype html>")
+    handlers = create_app(
+        AdminAppSettings(
+            operators=ALICE,
+            secret_pepper=SENTINEL_PEPPER,
+            redis_url=UNUSED_REDIS_URL,
+            database_url=UNUSED_DSN,
+            ui_dist=tmp_path,
+            port=ADMIN_PORT,
+        )
+    ).exception_handlers
+    chosen = next(
+        handlers[cls] for cls in psycopg.errors.QueryCanceled.__mro__ if cls in handlers
+    )
+
     assert issubclass(psycopg.errors.QueryCanceled, psycopg.OperationalError)
+    assert chosen is handlers[psycopg.errors.QueryCanceled]
+    assert chosen is not handlers[psycopg.OperationalError]

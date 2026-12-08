@@ -71,6 +71,7 @@ export type ErrorKind =
   | "invalid"
   | "busy"
   | "unavailable"
+  | "timeout"
   | "incomplete"
   | "network"
   | "server"
@@ -157,6 +158,12 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "unavailable",
         "감사 DB 에 연결할 수 없습니다",
         "PostgreSQL lag_audit 에 닿지 못했습니다."
+      )
+    case "audit_query_timeout":
+      return make(
+        "timeout",
+        "조회가 제한 시간 안에 끝나지 않았습니다",
+        "PostgreSQL 이 이 기간을 다 읽기 전에 조회를 취소했습니다. 기간을 줄여 다시 조회하세요."
       )
     case "key_not_found":
       return make(
