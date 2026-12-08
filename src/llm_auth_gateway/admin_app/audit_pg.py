@@ -142,11 +142,20 @@ class PeriodOutOfRangeError(ValueError):
     datetime holds (1 to 9999): a `since` near year 1 or an `until` near year 9999."""
 
 
-# The zone names taken without an Area/ part. PostgreSQL reads a bare name as a time zone
-# abbreviation before it looks in its tz database, and CET, EET, MET and WET are both: as
-# abbreviations they keep one offset all year where the zones keep DST, so a day bucket would
-# start an hour off the axis computed here. UTC reads the same either way.
-ZONES_WITHOUT_AREA = frozenset({"UTC"})
+# The bare zone names -- no Area/ part -- that PostgreSQL reads as time zone ABBREVIATIONS.
+# Given a zone as text (date_trunc's third argument), it looks the name up among the
+# abbreviations of its timezone_abbreviations set (Default), case-insensitively, before its tz
+# database. An abbreviation keeps one offset all year, and CET, EET, MET and WET are also zones
+# with DST: a summer day bucket would start an hour off the axis computed here. This is this
+# host's bare names that pg_timezone_abbrevs lists, measured on postgres:17 -- a static set,
+# which tests/integration/test_admin_app_audit_pg.py fails on when the two drift apart.
+# Every other bare name (EST5EDT, PST8PDT, Japan, ...) is a zone on both sides and is taken.
+PG_ABBREVIATION_ZONES = frozenset(
+    {"CET", "EET", "EST", "GMT", "HST", "MET", "MST", "UCT", "UTC", "WET", "Zulu"}
+)
+# Of those, the ones taken all the same: UTC reads alike either way, and it is the name the
+# UI sends for a UTC host.
+ABBREVIATION_ZONES_TAKEN = frozenset({"UTC"})
 
 
 @functools.cache
@@ -155,11 +164,13 @@ def _known_time_zones() -> frozenset[str]:
 
 
 def resolve_time_zone(name: str) -> ZoneInfo:
-    """An IANA zone of this host's tz database, by its exact Area/Location name (Etc/GMT-9
-    among them), or UTC. Anything else -- a path, `localtime`, a typo, a bare name such as
-    CET -- is refused, so the zone the SQL is given is always a real one, read alike there."""
+    """An IANA zone of this host's tz database, by its exact name: Area/Location (Etc/GMT-9
+    among them), UTC, or a bare one PostgreSQL also reads as a zone (EST5EDT). Anything else
+    -- a path, `localtime`, a typo, a name PostgreSQL reads as an abbreviation such as CET --
+    is refused, so the zone the SQL is given is a real one, read alike there. A zone this host
+    has and PostgreSQL's tz database lacks is refused by PostgreSQL (app.py: still a 400)."""
     if name not in _known_time_zones() or (
-        "/" not in name and name not in ZONES_WITHOUT_AREA
+        name in PG_ABBREVIATION_ZONES and name not in ABBREVIATION_ZONES_TAKEN
     ):
         raise ValueError("unknown time zone")
     return ZoneInfo(name)

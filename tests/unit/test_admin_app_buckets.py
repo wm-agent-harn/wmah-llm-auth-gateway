@@ -25,10 +25,11 @@ from llm_auth_gateway.admin_app.audit_pg import (
     FILTER_NAMES,
     HISTOGRAM_BUCKETS,
     MAX_BUCKETS,
+    PG_ABBREVIATION_ZONES,
+    TIMESERIES_GROUPS,
     USAGE_BUCKETS,
     AuditReader,
     BucketLimitError,
-    TIMESERIES_GROUPS,
     PeriodOutOfRangeError,
     _known_time_zones,
     bucket_starts,
@@ -66,15 +67,23 @@ def test_anything_else_is_refused(name: str) -> None:
         resolve_time_zone(name)
 
 
-# Zones of this host's tz database that are not Area/Location names. PostgreSQL reads CET,
-# EET, MET and WET as abbreviations first -- a fixed offset, where the zone keeps DST -- so a
-# summer day bucket would start an hour off the axis; the rest are refused by the same rule.
-@pytest.mark.parametrize("name", ["CET", "EET", "MET", "WET", "EST5EDT", "GMT", "Japan"])
-def test_a_bare_zone_name_other_than_utc_is_refused_like_an_unknown_one(name: str) -> None:
+# Bare zone names of this host's tz database that PostgreSQL reads as abbreviations first --
+# one offset all year, where CET, EET, MET and WET keep DST -- so a summer day bucket would
+# start an hour off the axis. UTC reads alike either way and stays taken (above).
+@pytest.mark.parametrize("name", sorted(PG_ABBREVIATION_ZONES - {"UTC"}))
+def test_a_bare_zone_name_postgresql_reads_as_an_abbreviation_is_refused(name: str) -> None:
     assert name in _known_time_zones()
 
     with pytest.raises(ValueError, match="unknown time zone"):
         resolve_time_zone(name)
+
+
+# Bare names PostgreSQL does not read as abbreviations: zones on both sides, DST included.
+@pytest.mark.parametrize("name", ["EST5EDT", "PST8PDT", "CST6CDT", "Japan", "Cuba"])
+def test_any_other_bare_zone_name_is_taken(name: str) -> None:
+    assert name not in PG_ABBREVIATION_ZONES
+
+    assert resolve_time_zone(name).key == name
 
 
 def test_hours_are_aligned_on_the_operators_clock() -> None:

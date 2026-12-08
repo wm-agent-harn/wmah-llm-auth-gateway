@@ -32,10 +32,12 @@ from psycopg.types.json import Jsonb
 
 from llm_auth_gateway.admin_app.audit_pg import (
     HISTOGRAM_BUCKETS,
+    PG_ABBREVIATION_ZONES,
     PG_STATEMENT_TIMEOUT_SECONDS,
     USAGE_BUCKETS,
     AuditReader,
     _known_time_zones,
+    bucket_starts,
     local_midnight,
     resolve_time_zone,
 )
@@ -722,6 +724,117 @@ def test_a_zone_postgresql_reads_as_a_fixed_offset_abbreviation_is_refused(
         assert (response.status_code, response.json()) == (
             400, {"error": "invalid_timezone"}
         ), path
+
+
+def test_the_refused_bare_names_are_this_hosts_that_postgresql_reads_as_abbreviations(
+    lag_audit_dsn,
+) -> None:
+    # PostgreSQL looks a zone string up among its abbreviations first, case-insensitively.
+    with psycopg.connect(lag_audit_dsn) as connection:
+        setting = connection.execute("show timezone_abbreviations").fetchone()
+        abbreviations = {
+            abbrev.lower()
+            for (abbrev,) in connection.execute("select abbrev from pg_timezone_abbrevs")
+        }
+    bare = {name for name in _known_time_zones() if "/" not in name}
+
+    assert setting == ("Default",)
+    assert PG_ABBREVIATION_ZONES == {name for name in bare if name.lower() in abbreviations}
+
+
+def test_a_refused_bare_name_is_a_400_on_both_chart_reads(audit_admin, lag_audit_dsn) -> None:
+    _seed(lag_audit_dsn, [_outcome("1-0", _seoul(1, 9, 10), "k1", "dan", "success", 1)])
+    day = {"since": _seoul(1, 0).isoformat(), "until": _seoul(2, 0).isoformat(), "bucket": "day"}
+
+    for name in sorted(PG_ABBREVIATION_ZONES - {"UTC"}):
+        for path in ("/api/usage/timeseries", "/api/audit/histogram"):
+            response = audit_admin.get(path, params={**day, "tz": name})
+            assert (response.status_code, response.json()) == (
+                400, {"error": "invalid_timezone"}
+            ), (name, path)
+
+
+def _postgresql_knows(dsn: str, name: str) -> bool:
+    with psycopg.connect(dsn) as connection:
+        try:
+            connection.execute("select date_trunc('day', now(), %s)", (name,))
+        except psycopg.errors.InvalidParameterValue:
+            return False
+    return True
+
+
+def test_every_bare_name_taken_is_served_or_refused_by_postgresql_never_a_500(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # One row in the period: an empty scan never evaluates the zone.
+    _seed(lag_audit_dsn, [_outcome("1-0", _seoul(1, 9, 10), "k1", "dan", "success", 1)])
+    day = {"since": _seoul(1, 0).isoformat(), "until": _seoul(2, 0).isoformat(), "bucket": "day"}
+    taken = sorted(
+        name for name in _known_time_zones()
+        if "/" not in name and name not in PG_ABBREVIATION_ZONES
+    )
+
+    assert taken
+    for name in taken:
+        expected = (200, None) if _postgresql_knows(lag_audit_dsn, name) else (
+            400, {"error": "invalid_timezone"}
+        )
+        for path in ("/api/usage/timeseries", "/api/audit/histogram"):
+            response = audit_admin.get(path, params={**day, "tz": name})
+            body = None if response.status_code == 200 else response.json()
+            assert (response.status_code, body) == expected, (name, path)
+
+
+# A bare name PostgreSQL does not read as an abbreviation, whose zone keeps DST. On 1 Nov 2026
+# it falls back at 02:00 EDT (-04:00) to 01:00 EST (-05:00): that day is 25 hours long.
+DST_BARE_ZONE = "EST5EDT"
+
+
+def test_a_bare_zone_with_dst_buckets_its_days_alike_in_python_and_postgresql(
+    audit_admin, lag_audit_dsn
+) -> None:
+    zone = ZoneInfo(DST_BARE_ZONE)
+    since = datetime(2026, 10, 31, 0, tzinfo=zone)
+    until = datetime(2026, 11, 3, 0, tzinfo=zone)
+    # Every half hour of the period, as instants: each side's day for each.
+    instants = [
+        since.astimezone(UTC) + timedelta(minutes=30 * n)
+        for n in range(int((until - since) / timedelta(minutes=30)))
+    ]
+    with psycopg.connect(lag_audit_dsn) as connection:
+        sql_days = [
+            row[0]
+            for row in connection.execute(
+                "select date_trunc('day', t, %s) from unnest(%s::timestamptz[]) as t",
+                (DST_BARE_ZONE, instants),
+            ).fetchall()
+        ]
+    assert sql_days == [local_midnight(instant, zone) for instant in instants]
+
+    # And through the app: the axis computed here is the one the query's rows land on --
+    # an hour off on either side would add a bucket rather than fill one.
+    at = [
+        datetime(2026, 10, 31, 23, 30, tzinfo=zone),
+        datetime(2026, 11, 1, 1, 30, tzinfo=zone),  # the first 01:30, EDT
+        datetime(2026, 11, 1, 1, 30, fold=1, tzinfo=zone),  # the second, EST
+        datetime(2026, 11, 1, 23, 30, tzinfo=zone),
+        datetime(2026, 11, 2, 0, 30, tzinfo=zone),
+    ]
+    _seed(
+        lag_audit_dsn,
+        [_outcome(f"{n}-0", instant, "k1", "dan", "success", 1) for n, instant in enumerate(at)],
+    )
+    axis = bucket_starts("day", since, until, zone, local_midnight(since, zone))
+    params = {"since": since.isoformat(), "until": until.isoformat(), "bucket": "day",
+              "tz": DST_BARE_ZONE}
+
+    usage = audit_admin.get("/api/usage/timeseries", params=params)
+    histogram = audit_admin.get("/api/audit/histogram", params=params)
+
+    assert usage.status_code == histogram.status_code == 200, (usage.text, histogram.text)
+    expected = list(zip([start.isoformat() for start in axis], [1, 3, 1], strict=True))
+    assert [(p["start"], p["requests"]) for p in usage.json()["points"]] == expected
+    assert [(p["start"], p["count"]) for p in histogram.json()["points"]] == expected
 
 
 AZORES = "Atlantic/Azores"
