@@ -319,6 +319,48 @@ def test_the_summary_counts_outcomes_and_tokens_per_key_and_per_owner(
     assert audit_admin.get("/api/usage/summary", params=_period(by="team")).status_code == 422
 
 
+BIGINT_MAX = 2**63 - 1
+
+
+def test_a_token_count_past_bigint_counts_as_nothing_and_a_sum_past_it_stops_there(
+    audit_admin, lag_audit_dsn
+) -> None:
+    # k1: one sane count and three a provider should never send -- one past bigint, a
+    # negative one and an absurd float. k2: two counts each in range whose sum is not.
+    _seed(
+        lag_audit_dsn,
+        [
+            _outcome("1-0", _seoul(1, 9, 5), "k1", "dan", "success", 10),
+            _outcome("2-0", _seoul(1, 9, 10), "k1", "dan", "success", BIGINT_MAX + 1),
+            _outcome("3-0", _seoul(1, 9, 15), "k1", "dan", "success", -5),
+            _outcome("4-0", _seoul(1, 9, 20), "k1", "dan", "success", 1e30),
+            _outcome("5-0", _seoul(1, 10, 5), "k2", "dan", "success", BIGINT_MAX),
+            _outcome("6-0", _seoul(1, 10, 10), "k2", "dan", "success", BIGINT_MAX),
+        ],
+    )
+    period = {"since": _seoul(1, 9).isoformat(), "until": _seoul(1, 11).isoformat()}
+    chart = {**period, "bucket": "hour", "tz": "Asia/Seoul"}
+
+    by_kid = audit_admin.get("/api/usage/summary", params={**period, "by": "kid"})
+    by_owner = audit_admin.get("/api/usage/summary", params={**period, "by": "owner"})
+    usage = audit_admin.get("/api/usage/timeseries", params=chart)
+    keys = audit_admin.get("/api/usage/timeseries", params={**chart, "group_by": "kid"})
+
+    for response in (by_kid, by_owner, usage, keys):
+        assert response.status_code == 200, response.text
+    assert [(row["key"], row["total_tokens"]) for row in by_kid.json()["rows"]] == [
+        ("k1", 10), ("k2", BIGINT_MAX),
+    ]
+    assert [(row["key"], row["total_tokens"]) for row in by_owner.json()["rows"]] == [
+        ("dan", BIGINT_MAX),
+    ]
+    assert [point["total_tokens"] for point in usage.json()["points"]] == [10, BIGINT_MAX]
+    assert [
+        (item["key"], [point["total_tokens"] for point in item["points"]])
+        for item in keys.json()["series"]
+    ] == [("k1", [10, 0]), ("k2", [0, BIGINT_MAX])]
+
+
 def test_an_unreachable_audit_database_is_a_503_not_a_500(make_admin_client) -> None:
     client, _settings = make_admin_client(
         database_url="postgresql://wm_user:unused@127.0.0.1:1/wm_db"

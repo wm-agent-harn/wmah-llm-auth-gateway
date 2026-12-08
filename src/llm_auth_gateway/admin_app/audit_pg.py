@@ -98,9 +98,21 @@ USAGE_BUCKETS: tuple[str, ...] = get_args(UsageBucket)
 HISTOGRAM_BUCKETS: tuple[str, ...] = get_args(HistogramBucket)
 _STEP = {"hour": timedelta(hours=1), "6h": timedelta(hours=6)}
 
-# A number in provider_usage.total_tokens, summed; anything else counts as nothing.
-_TOTAL_TOKENS_SQL = """coalesce(sum(case when jsonb_typeof(provider_usage->'total_tokens') = 'number'
-                         then (provider_usage->>'total_tokens')::numeric end), 0)::bigint"""
+# The largest total_tokens a read reports: PostgreSQL's bigint, which the JSON answer carries.
+TOTAL_TOKENS_MAX = 2**63 - 1
+# The tokens of a period, as summary() and timeseries() both count them. provider_usage is
+# what the provider sent, so nothing bounds it:
+#   - a total_tokens that is a JSON number in [0, TOTAL_TOKENS_MAX] is counted;
+#   - anything else -- not a number, negative, or past bigint -- counts as nothing;
+#   - the period's sum stops at TOTAL_TOKENS_MAX instead of overflowing.
+# Without the last two, one absurd provider value made the ::bigint cast fail, and every
+# usage read of the period with it (a 500). The inner CASE is nested, not an AND: PostgreSQL
+# does not promise to evaluate an AND left to right, and a string is no ::numeric.
+_TOTAL_TOKENS_SQL = f"""least(coalesce(sum(
+    case when jsonb_typeof(provider_usage->'total_tokens') = 'number' then
+        case when (provider_usage->>'total_tokens')::numeric between 0 and {TOTAL_TOKENS_MAX}
+             then (provider_usage->>'total_tokens')::numeric end
+    end), 0), {TOTAL_TOKENS_MAX})::bigint"""
 
 # The search filters: (SQL column, parameter name). Values are always bound parameters.
 _FILTER_COLUMNS = (
