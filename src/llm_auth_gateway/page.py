@@ -200,7 +200,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   <input id="username" autocomplete="username">
   <label for="password">비밀번호</label>
   <input id="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="none" autocorrect="off">
-  <p class="toggle"><input id="login-show-password" type="checkbox"><label for="login-show-password">비밀번호 표시</label></p>
+  <p class="toggle"><input id="login-show-password" type="checkbox" autocomplete="off"><label for="login-show-password">비밀번호 표시</label></p>
   <p><button id="login-button" class="primary" type="button">로그인</button></p>
   <p class="error" id="login-error" role="alert"></p>
 </fieldset>
@@ -231,7 +231,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           <label for="new-password-confirm">새 비밀번호 확인</label>
           <input id="new-password-confirm" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__" spellcheck="false" autocapitalize="none" autocorrect="off">
           <!-- One switch for all three fields: they are typed together and compared together. -->
-          <p class="toggle"><input id="change-show-passwords" type="checkbox"><label for="change-show-passwords">비밀번호 표시</label></p>
+          <p class="toggle"><input id="change-show-passwords" type="checkbox" autocomplete="off"><label for="change-show-passwords">비밀번호 표시</label></p>
           <p><button id="password-button" class="primary" type="button">비밀번호 바꾸기</button></p>
           <p class="error" id="password-error" role="alert"></p>
         </div>
@@ -481,6 +481,18 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     text($("copy-button"), "복사");
   }
 
+  // What leaving the page must not leave on screen: the one-time secret, and a password shown
+  // as text. Logout and pagehide call it. returnToSignIn masks the same fields and blanks them
+  // too, because someone signs in at that form next; leaving only has to stop showing them.
+  function hideSecrets() {
+    hideSecretPanel();
+    ["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {
+      $(id).type = "password";
+    });
+    $("login-show-password").checked = false;
+    $("change-show-passwords").checked = false;
+  }
+
   // Shape and word for a key's status. 만료 임박 is the admin app's rule: active, and the
   // server says EXPIRING_SOON_DAYS or fewer remain.
   function statusBadge(key) {
@@ -624,6 +636,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           });
           return;
         }
+        // The refusal above is placed by handledSessionEnd; the success is placed here. A revoke
+        // that lands after its sign-in ended -- a logout, or a teardown and a new sign-in --
+        // writes nothing: no sentence, no list refresh, no focus moved under someone else.
+        if (generation !== signedInGeneration) { return; }
         announce("key를 폐기했습니다: " + kid + ".");
         loadKeys();
         // The button that had focus is about to be removed by the re-render above.
@@ -645,7 +661,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   });
 
   $("logout-button").addEventListener("click", function () {
-    api("/console/logout", { method: "POST" }).then(function () { window.location.reload(); });
+    // The sign-in ends here, not when the reload lands: every answer still in flight is from
+    // now on stale, so an issue answer arriving before the reload cannot put its secret into
+    // the page. What is already on screen goes too, before the request leaves.
+    signedInGeneration += 1;
+    hideSecrets();
+    // Settled either way, the page reloads: a page whose every answer is ignored must not stay.
+    var reload = function () { window.location.reload(); };
+    api("/console/logout", { method: "POST" }).then(reload, reload);
   });
 
   $("issue-button").addEventListener("click", function () {
@@ -658,7 +681,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       body: JSON.stringify({ project: $("project").value || null, label: $("label").value || null })
     }).then(function (response) {
       return response.json().then(function (body) {
-        // First, before any arm writes: an open revoke dialog yields to this answer.
+        // An answer for a sign-in that has ended writes nothing, whatever it says: not the
+        // secret, not the 409, and it does not close a dialog the current sign-in opened.
+        if (generation !== signedInGeneration) { return; }
+        // Then, before any arm writes: an open revoke dialog yields to this answer.
         yieldRevokeDialog($("issue-button"));
         if (response.status === 409) {
           // Only the server knows which key holds the scope. Without the kid the screen can
@@ -817,11 +843,20 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       text($("copy-status"), "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요.");
       return;
     }
-    navigator.clipboard.writeText($("secret-value").textContent).then(function () {
+    // The outcome is about this secret, under this sign-in. writeText settles later, and by
+    // then the panel can have been closed or a new secret issued into it; an outcome for a
+    // secret no longer shown would say something untrue about the one that is.
+    var generation = signedInGeneration;
+    var copied = $("secret-value").textContent;
+    navigator.clipboard.writeText(copied).then(function () {
+      if (generation !== signedInGeneration) { return; }
+      if ($("secret-value").textContent !== copied) { return; }
       yieldRevokeDialog($("copy-button"));
       text($("copy-button"), "복사됨");
       text($("copy-status"), "secret을 클립보드에 복사했습니다.");
     }, function () {
+      if (generation !== signedInGeneration) { return; }
+      if ($("secret-value").textContent !== copied) { return; }
       yieldRevokeDialog($("copy-button"));
       text($("copy-status"), "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요.");
     });
@@ -844,9 +879,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     });
   });
 
+  // Leaving for another page, a reload or the back/forward cache: a page restored from that
+  // cache comes back exactly as it was hidden, so what is cleared here is what it comes back
+  // without. pagehide rather than unload or beforeunload: an unload listener on its own keeps
+  // the page out of that cache, and beforeunload has done the same in some browsers.
+  window.addEventListener("pagehide", hideSecrets);
+
   // Firefox carries a checkbox's checked state across a reload (logout reloads), but each
   // field's type comes fresh from the markup, so a switch could load checked beside a masked
-  // field. Every load starts both off, agreeing with the markup.
+  // field. Every load starts both off, agreeing with the markup. Chromium restores form state
+  // on a history navigation after this has run, and re-checked a switch that way (measured,
+  // #81), so both switches also carry autocomplete="off": such a control is never restored.
   $("login-show-password").checked = false;
   $("change-show-passwords").checked = false;
 
