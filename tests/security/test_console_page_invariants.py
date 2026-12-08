@@ -249,6 +249,11 @@ def test_only_a_person_pressing_confirm_can_satisfy_the_revoke_guard() -> None:
     assert assignments, "confirmedRevokeKid is never assigned"
     setters = [value for value in assignments if value.strip() != "null"]
     assert setters == ["kid"], f"confirmedRevokeKid is given a value {len(setters)} times"
+    # One setter is not enough on its own: moved into openRevokeDialog, it would confirm on
+    # opening. It has to be the key 폐기 button's own click listener that sets it.
+    confirm = _branch_body(code, '$("revoke-confirm").addEventListener("click", function ()')
+    assert "confirmedRevokeKid = kid;" in confirm, \
+        "the one setter is not in the key 폐기 button's click listener"
     assert ".click(" not in code, "a script presses a button for the person"
     assert "dispatchEvent(" not in code, "a script dispatches an event for the person"
 
