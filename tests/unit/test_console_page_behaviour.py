@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
 
 from llm_auth_gateway.page import CONSOLE_EXPIRING_SOON_DAYS, CONSOLE_PAGE_HTML
@@ -51,11 +52,37 @@ COPIED_LABEL = "복사됨"
 COPIED = "secret을 클립보드에 복사했습니다."
 COPY_FAILED = "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요."
 SHOW_PASSWORD = "비밀번호 표시"
+
+
+class _PasswordInputs(HTMLParser):
+    """Every <input> whose type is password, as the browser reads the markup (#83): tag and
+    attribute names in any case, whitespace around `=`, a type value in any case. Each one is
+    kept as the list of its `id` attributes -- data-id is an attribute of its own, not an id."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.ids: list[list[str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        types = [(value or "").strip().lower() for name, value in attrs if name == "type"]
+        if tag == "input" and "password" in types:
+            self.ids.append([value or "" for name, value in attrs if name == "id"])
+
+    handle_startendtag = handle_starttag
+
+
+def _password_inputs(markup: str) -> list[list[str]]:
+    parser = _PasswordInputs()
+    parser.feed(markup)
+    parser.close()
+    return parser.ids
+
+
 # Every password input the page delivers, by id, in document order. Read from the markup, not
 # listed here: leaving and the teardown have to mask every one, so a field added to the page
 # has to join each check below that covers them all.
-PASSWORD_INPUT_TAGS = re.findall(r"""<input\b[^>]*\btype=["']?password\b[^>]*>""", STATIC_MARKUP)
-PASSWORD_INPUTS = tuple(re.findall(r'\bid="([\w-]+)"', "".join(PASSWORD_INPUT_TAGS)))
+PASSWORD_INPUT_TAGS = _password_inputs(STATIC_MARKUP)
+PASSWORD_INPUTS = tuple(found for ids in PASSWORD_INPUT_TAGS for found in ids)
 # The same ids as the page's script writes a list of fields.
 PASSWORD_INPUT_ARRAY = "[" + ", ".join(f'"{field}"' for field in PASSWORD_INPUTS) + "]"
 PASSWORD_SWITCHES = ("login-show-password", "change-show-passwords")
@@ -609,6 +636,9 @@ def test_the_password_inputs_are_read_from_the_delivered_markup() -> None:
     set the checks below cover is read from the page, so it can only ever grow past the
     fields the switches name -- never quietly lose one."""
     assert PASSWORD_INPUTS, "the delivered markup has no password input"
+    for ids in PASSWORD_INPUT_TAGS:
+        assert len(ids) == 1, f"a password input carries {len(ids)} id attributes: {ids}"
+        assert re.fullmatch(r"[\w-]+", ids[0]), f"a password input's id is not one token: {ids}"
     assert len(PASSWORD_INPUTS) == len(PASSWORD_INPUT_TAGS), "a password input has no id"
     assert len(set(PASSWORD_INPUTS)) == len(PASSWORD_INPUTS), PASSWORD_INPUTS
     revealed = [
@@ -919,7 +949,8 @@ def test_a_copy_outcome_is_written_only_for_the_secret_it_copied() -> None:
     taken = ("var generation = signedInGeneration;", 'var copied = $("secret-value").textContent;')
     for marker in (*taken, write):
         assert marker in copy, f"{marker} is gone from the copy handler"
-        assert copy.index(marker) <= copy.index(write)
+    for marker in taken:
+        assert copy.index(marker) < copy.index(write)
     assert len(re.findall(r"\bgeneration\s*=(?!=)", copy)) == 1, "generation is reassigned"
     outcome = copy.split(write, 1)[1]
     assert "}, function () {" in outcome, "a refused copy is never handled"

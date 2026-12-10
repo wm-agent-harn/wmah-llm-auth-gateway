@@ -52,8 +52,9 @@ def test_page_loads_nothing_from_another_origin() -> None:
 
 
 def test_page_never_uses_a_dom_injection_sink() -> None:
-    # The CSP has to allow inline script, so textContent-only rendering is what actually
-    # stops a crafted label or project name from executing.
+    # The CSP admits only the page's own inline script and stylesheet, by their hashes, so
+    # injected markup could not run script of its own -- but it could still become markup.
+    # textContent-only rendering is what keeps a crafted label or project name from that.
     code = page_code()
     for sink in DOM_INJECTION_SINKS:
         assert sink not in code, f"page uses {sink}"
