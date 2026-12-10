@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from llm_auth_gateway.console_sessions import SESSION_COOKIE_NAME, generate_session_id
 from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
 from llm_auth_gateway.routers import console
+from tests.security.test_console_page_presentation import assert_header_csp_is_the_meta_policy
 from tests.conftest import (
     SENTINEL_CONSOLE_ORIGIN,
     UNUSED_PROVIDER_BASE_URL,
@@ -49,8 +50,9 @@ EXPECTED_FONT_HEADERS = {
     "cache-control": "public, max-age=31536000, immutable",
     "x-content-type-options": "nosniff",
 }
+# The page's CSP header is held to the meta policy of the same response (#83): see
+# assert_header_csp_is_the_meta_policy.
 EXPECTED_FRAME_HEADERS = {
-    "content-security-policy": "frame-ancestors 'none'",
     "x-frame-options": "DENY",
 }
 
@@ -129,6 +131,9 @@ def test_the_console_page_refuses_to_be_framed() -> None:
     assert response.status_code == 200, response.text
     for name, value in EXPECTED_FRAME_HEADERS.items():
         assert response.headers.get(name) == value, name
+    assert_header_csp_is_the_meta_policy(
+        response.headers.get("content-security-policy"), response.text
+    )
 
 
 def test_the_font_endpoint_cannot_reach_the_request() -> None:

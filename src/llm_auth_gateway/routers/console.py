@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from llm_auth_gateway.audit import append_lifecycle_event
 from llm_auth_gateway.config import Settings
@@ -35,7 +36,7 @@ from llm_auth_gateway.dependencies import (
     get_usage_store,
     get_vault,
 )
-from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
+from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HEADER_CSP, CONSOLE_PAGE_HTML
 from llm_auth_gateway.passwords import is_common_password
 from llm_auth_gateway.schemas import (
     ConsoleKeyCreateRequest,
@@ -101,13 +102,67 @@ router = APIRouter(
 
 CONSOLE_ACTOR_KIND = "console_user"
 
-# A meta CSP cannot carry frame-ancestors, so the page's framing refusal travels as response
-# headers; X-Frame-Options is for browsers that predate frame-ancestors. The header CSP holds
-# only this directive and the page's meta CSP keeps the rest -- a browser enforces both.
+# The page's whole CSP as a response header (#83): the meta policy and frame-ancestors 'none',
+# the one directive a meta CSP cannot carry, built in page.py from the same source as the meta
+# so the two cannot drift. The meta stays; a browser enforces both, and they say the same.
+# X-Frame-Options is for browsers that predate frame-ancestors.
 CONSOLE_PAGE_HEADERS: Final = {
-    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Content-Security-Policy": CONSOLE_PAGE_HEADER_CSP,
     "X-Frame-Options": "DENY",
 }
+
+# Every answer under /console but the page and its font is about one person's session and
+# keys -- a one-time secret among them -- so no browser or shared cache may keep it (#83). The
+# page is left out on purpose: it carries nothing of anyone's until its script asks, and
+# no-store would keep it out of the back/forward cache, whose restore pagehide already makes
+# safe (admin-ui/console-e2e/bfcache.spec.ts). The font is immutable by URL.
+CONSOLE_NO_STORE: Final = "no-store"
+CONSOLE_NO_STORE_EXEMPT_PATHS: Final = frozenset({router.prefix, CONSOLE_FONT_PATH})
+
+
+def _no_store(path: str) -> bool:
+    console = path == router.prefix or path.startswith(f"{router.prefix}/")
+    return console and path not in CONSOLE_NO_STORE_EXEMPT_PATHS
+
+
+class ConsoleNoStore:
+    """`Cache-Control: no-store` on every answer under /console except the page and its font.
+
+    Declared once, by path, for the reason the Origin check is declared on the router: a route
+    added later inherits it instead of having to remember it. It is middleware rather than a
+    router dependency because a dependency only reaches answers its route returns; this one
+    also sees the answers raised on the way -- a 401 from the session check, a 403 from the
+    Origin check, a 422 -- and the failover 503 that app.py's exception handlers render.
+
+    Two answers it does not reach. The 500 for an unhandled exception is rendered by
+    Starlette's ServerErrorMiddleware, outside every middleware app.py adds, so it carries no
+    no-store -- a plain "Internal Server Error", with nothing of a session or a key in it. And
+    the exemption is by path, not method: the page's and the font's paths are left alone
+    whatever the method, a 405 included. It also takes app.py to install it -- an app around
+    the router alone (tests/unit/test_console_font_route.py) has no no-store.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not _no_store(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"cache-control"
+                ]
+                headers.append((b"cache-control", CONSOLE_NO_STORE.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
+
 
 CONSOLE_FONT_RESOURCE: Final = "data/fonts/PretendardStdVariable.woff2"
 CONSOLE_FONT_MEDIA_TYPE: Final = "font/woff2"

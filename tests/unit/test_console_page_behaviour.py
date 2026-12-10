@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
 
 from llm_auth_gateway.page import CONSOLE_EXPIRING_SOON_DAYS, CONSOLE_PAGE_HTML
@@ -51,11 +52,37 @@ COPIED_LABEL = "복사됨"
 COPIED = "secret을 클립보드에 복사했습니다."
 COPY_FAILED = "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요."
 SHOW_PASSWORD = "비밀번호 표시"
+
+
+class _PasswordInputs(HTMLParser):
+    """Every <input> whose type is password, as the browser reads the markup (#83): tag and
+    attribute names in any case, whitespace around `=`, a type value in any case. Each one is
+    kept as the list of its `id` attributes -- data-id is an attribute of its own, not an id."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.ids: list[list[str]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        types = [(value or "").strip().lower() for name, value in attrs if name == "type"]
+        if tag == "input" and "password" in types:
+            self.ids.append([value or "" for name, value in attrs if name == "id"])
+
+    handle_startendtag = handle_starttag
+
+
+def _password_inputs(markup: str) -> list[list[str]]:
+    parser = _PasswordInputs()
+    parser.feed(markup)
+    parser.close()
+    return parser.ids
+
+
 # Every password input the page delivers, by id, in document order. Read from the markup, not
 # listed here: leaving and the teardown have to mask every one, so a field added to the page
 # has to join each check below that covers them all.
-PASSWORD_INPUT_TAGS = re.findall(r"""<input\b[^>]*\btype=["']?password\b[^>]*>""", STATIC_MARKUP)
-PASSWORD_INPUTS = tuple(re.findall(r'\bid="([\w-]+)"', "".join(PASSWORD_INPUT_TAGS)))
+PASSWORD_INPUT_TAGS = _password_inputs(STATIC_MARKUP)
+PASSWORD_INPUTS = tuple(found for ids in PASSWORD_INPUT_TAGS for found in ids)
 # The same ids as the page's script writes a list of fields.
 PASSWORD_INPUT_ARRAY = "[" + ", ".join(f'"{field}"' for field in PASSWORD_INPUTS) + "]"
 PASSWORD_SWITCHES = ("login-show-password", "change-show-passwords")
@@ -441,8 +468,8 @@ def test_every_callback_writing_outside_the_dialog_yields_to_it_first() -> None:
 
 
 def test_the_yield_is_always_a_brace_free_statement() -> None:
-    """Never `if (...) { yieldRevokeDialog(...); }`: the key-issue rejection pin reads each
-    rejection callback only up to its first closing brace."""
+    """Never `if (...) { yieldRevokeDialog(...); }`: the writer-set rule above reads the yield
+    as its callback's first statement, after at most the sign-in guards."""
     calls = [line.strip() for line in CODE.splitlines() if "yieldRevokeDialog(" in line]
     declaration = "function yieldRevokeDialog(target) {"
     assert declaration in calls
@@ -609,6 +636,9 @@ def test_the_password_inputs_are_read_from_the_delivered_markup() -> None:
     set the checks below cover is read from the page, so it can only ever grow past the
     fields the switches name -- never quietly lose one."""
     assert PASSWORD_INPUTS, "the delivered markup has no password input"
+    for ids in PASSWORD_INPUT_TAGS:
+        assert len(ids) == 1, f"a password input carries {len(ids)} id attributes: {ids}"
+        assert re.fullmatch(r"[\w-]+", ids[0]), f"a password input's id is not one token: {ids}"
     assert len(PASSWORD_INPUTS) == len(PASSWORD_INPUT_TAGS), "a password input has no id"
     assert len(set(PASSWORD_INPUTS)) == len(PASSWORD_INPUTS), PASSWORD_INPUTS
     revealed = [
@@ -803,10 +833,23 @@ HIDE_SECRETS_BODY = (
     'function (id) { $(id).type = "password"; }); '
     '$("login-show-password").checked = false; $("change-show-passwords").checked = false;'
 )
+LOGOUT_PENDING = "로그아웃하는 중입니다."
+LOGOUT_FAILED = "로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요."
+# #83 replaced the #81 handler, which reloaded on both outcomes, with one that reloads only on
+# a 2xx and otherwise stays signed in. Held whole, as the #81 pin held its handler.
+LOGOUT_FAILED_ARM = (
+    'var failed = function () { $("logout-button").disabled = false; '
+    "if (generation !== signedInGeneration) { return; } "
+    'if ($("page-status").textContent === LOGOUT_PENDING_MESSAGE) { text($("page-status"), ""); } '
+    f'announce("{LOGOUT_FAILED}"); loadKeys(); }};'
+)
 LOGOUT_HANDLER = (
-    "signedInGeneration += 1; hideSecrets(); "
-    "var reload = function () { window.location.reload(); }; "
-    'api("/console/logout", { method: "POST" }).then(reload, reload);'
+    "signedInGeneration += 1; hideSecrets(); var generation = signedInGeneration; "
+    '$("logout-button").disabled = true; text($("page-status"), ""); '
+    'announce(LOGOUT_PENDING_MESSAGE); $("page-status").focus(); '
+    f"{LOGOUT_FAILED_ARM} "
+    'api("/console/logout", { method: "POST" }).then(function (response) { '
+    "if (response.ok) { window.location.reload(); return; } failed(); }, failed);"
 )
 PAGEHIDE = 'window.addEventListener("pagehide", hideSecrets);'
 
@@ -833,9 +876,55 @@ def test_logout_ends_the_sign_in_before_its_request_leaves() -> None:
     """Logout used to reload only once its POST answered, and never moved the generation: an
     issue answer landing in between was taken for the current sign-in's, and its secret went
     into the page. The generation moves first, then the screen is cleared, then the request
-    goes -- and a rejected logout reloads as surely as a fulfilled one, because a page whose
-    every answer is now ignored must not stay up."""
+    goes (#81). And only a 2xx reloads (#83): a refused or unanswered logout used to reload
+    too, putting the sign-in form up over a session the server may still hold."""
     assert _normalised(_listener("logout-button", "click")) == LOGOUT_HANDLER
+
+
+def test_logout_reloads_only_when_the_server_signed_the_session_out() -> None:
+    """The decision of #83, piece by piece, so a failure names the piece that moved.
+
+    The reload sits inside the `response.ok` branch and nowhere else on the page; both the
+    refusal and the rejection reach the one failure arm, which gives the button back, says the
+    session may still be live, and reads the list again under the new generation. While the
+    request is out the button is disabled and the pending sentence is on the focused line.
+    """
+    handler = _normalised(_listener("logout-button", "click"))
+    request = 'api("/console/logout", { method: "POST" }).then(function (response) {'
+    ok = "if (response.ok) { window.location.reload(); return; }"
+    for marker in (request, ok, LOGOUT_FAILED_ARM, "}, failed);"):
+        assert marker in handler, f"{marker} is gone from the logout handler"
+    assert CODE.count("window.location.reload()") == 1, "the page reloads somewhere else too"
+    answered = handler.split(request, 1)[1]
+    assert answered.startswith(f" {ok} failed(); }}, failed);"), (
+        "a logout the server did not answer with a 2xx reloads, or one of them is dropped"
+    )
+    before = handler.split(request, 1)[0]
+    steps = (
+        "signedInGeneration += 1;",
+        "hideSecrets();",
+        "var generation = signedInGeneration;",
+        '$("logout-button").disabled = true;',
+        "announce(LOGOUT_PENDING_MESSAGE);",
+        '$("page-status").focus();',
+    )
+    for step in steps:
+        assert step in before, f"{step} no longer happens before the logout request leaves"
+    assert [before.index(step) for step in steps] == sorted(before.index(step) for step in steps)
+    assert f'var LOGOUT_PENDING_MESSAGE = "{LOGOUT_PENDING}";' in HEAD
+
+
+def test_a_failed_logout_names_its_own_sentences_apart_from_every_other() -> None:
+    """announce() drops a sentence already standing by substring, and the failure arm replaces
+    the line only while it holds exactly the pending sentence: either breaks if one logout
+    sentence sits inside another message. test_no_message_is_a_substring_of_another reads
+    literal arguments only, so the named pending sentence is checked here."""
+    messages = set(re.findall(r'(?:announce|returnToSignIn)\("([^"]*)"', CODE))
+    messages |= set(re.findall(r'var [A-Z_]+_MESSAGE = "([^"]*)";', CODE))
+    assert {LOGOUT_PENDING, LOGOUT_FAILED} <= messages, messages
+    for one in (LOGOUT_PENDING, LOGOUT_FAILED):
+        for other in messages - {one}:
+            assert one not in other and other not in one, f"{one!r} overlaps {other!r}"
 
 
 def test_pagehide_clears_the_page_and_nothing_blocks_the_cache() -> None:
@@ -860,7 +949,8 @@ def test_a_copy_outcome_is_written_only_for_the_secret_it_copied() -> None:
     taken = ("var generation = signedInGeneration;", 'var copied = $("secret-value").textContent;')
     for marker in (*taken, write):
         assert marker in copy, f"{marker} is gone from the copy handler"
-        assert copy.index(marker) <= copy.index(write)
+    for marker in taken:
+        assert copy.index(marker) < copy.index(write)
     assert len(re.findall(r"\bgeneration\s*=(?!=)", copy)) == 1, "generation is reassigned"
     outcome = copy.split(write, 1)[1]
     assert "}, function () {" in outcome, "a refused copy is never handled"
@@ -878,3 +968,82 @@ def test_no_switch_is_restored_by_the_browser() -> None:
     every load ends in."""
     for switch in PASSWORD_SWITCHES:
         assert 'autocomplete="off"' in _open_tag(switch), f"#{switch} can be restored checked"
+
+
+# --- #83 ---------------------------------------------------------------------------------------
+
+SHOWN_IS_NEVER_SAVED = (
+    'document.querySelectorAll("input[type=password]").forEach(function (field) { '
+    'var token = field.getAttribute("autocomplete"); '
+    "new MutationObserver(function () { "
+    'field.setAttribute("autocomplete", field.type === "password" ? token : "off"); '
+    '}).observe(field, { attributes: true, attributeFilter: ["type"] }); });'
+)
+
+
+def test_the_teardown_leaves_the_sign_in_generation_alone() -> None:
+    """Decided in #83, and the reason is the second-arrival arm.
+
+    The generation tells one sign-in from the next; the next starts in showApp, and logout
+    ends one before its request leaves. The teardown is neither: the person at the sign-in
+    form is still the one whose requests are answering, and a password change that went
+    through after another request found the session gone is the only thing that tells them
+    which password to use now. Moved here, the generation would make every such answer stale
+    and the arm that adds its sentence unreachable. So exactly two statements move it.
+    """
+    teardown = _teardown_body()
+    assert "signedInGeneration" not in teardown, "the teardown moves the generation"
+    writes = re.findall(r"\bsignedInGeneration\s*(?:\+\+|--|[-+*/]?=(?!=))[^;]*;", CODE)
+    assert sorted(writes) == sorted(
+        ["signedInGeneration = 0;", "signedInGeneration += 1;", "signedInGeneration += 1;"]
+    ), writes
+    shown = _function_body("function showApp(session) {")
+    assert shown.lstrip().startswith("signedInGeneration += 1;")
+    assert _normalised(_listener("logout-button", "click")).startswith("signedInGeneration += 1;")
+    arm = 'if (!$("login-panel").classList.contains("hidden"))'
+    assert arm in teardown and "announce(message);" in _branch_body(teardown, arm), (
+        "the arm a later answer of the same sign-in adds its sentence through is gone"
+    )
+
+
+def test_a_new_sign_in_starts_from_an_empty_view() -> None:
+    """The other half of that decision: answers of an ended sign-in can still write into the
+    hidden view -- a key list its rows, a refusal its error line -- and into the status line
+    the sign-in form shows, and the next sign-in must not find them there. showApp clears what
+    the teardown cleared, and the status line, before the view is shown."""
+    shown = _function_body("function showApp(session) {")
+    reveal = '$("app").classList.remove("hidden")'
+    steps = (
+        "signedInGeneration += 1;",
+        "while (rows.firstChild) { rows.removeChild(rows.firstChild); }",
+        '$("keys-empty").classList.remove("hidden");',
+        'text($("issue-error"), "");',
+        'text($("password-error"), "");',
+        'text($("page-status"), "");',
+        reveal,
+    )
+    for step in steps:
+        assert step in shown, f"{step} is gone from showApp"
+    assert 'var rows = $("key-rows");' in shown
+    assert [shown.index(step) for step in steps] == sorted(shown.index(step) for step in steps)
+
+
+def test_a_password_shown_as_text_is_never_saved_with_the_page() -> None:
+    """Measured in Chromium 153 (#83): a field revealed as text had its value written into the
+    profile's Sessions/ file within seconds, and a killed browser never runs pagehide. Every
+    field delivered as a password carries autocomplete="off" while it is shown and its own
+    token again when masked, following the type attribute itself -- registered when the script
+    runs, inside no function but the wrapper, so every later type change goes through it."""
+    assert CODE.count('document.querySelectorAll("input[type=password]")') == 1
+    start = CODE.index('document.querySelectorAll("input[type=password]")')
+    opening = CODE.index("{", CODE.index("function (field)", start))
+    end = _closing_brace(CODE, opening) + len("});")
+    assert _normalised(CODE[start:end]) == SHOWN_IS_NEVER_SAVED, CODE[start:end]
+    wrapper = CODE.index('(function () {\n  "use strict";') + 1
+    enclosing = [begin for begin, body, close in _function_literals() if body <= start <= close]
+    assert enclosing == [wrapper], "the observer is set up inside a handler, not on load"
+    for field in PASSWORD_INPUTS:
+        token = re.search(r'\bautocomplete="([^"]*)"', _open_tag(field))
+        assert token and token.group(1) not in ("", "off"), (
+            f"#{field} has no token of its own to get back when it is masked again"
+        )

@@ -34,15 +34,15 @@ CONSOLE_EXPIRING_SOON_DAYS: Final = 7
 #
 # The password-policy numbers, the expiry threshold and the font path are placeholders
 # substituted below rather than interpolated: this body is mostly JavaScript, and an f-string
-# would have to escape every brace in it. The two CSP hashes are placeholders too, filled in
-# last, from the page those substitutions produce.
+# would have to escape every brace in it. The CSP is a placeholder too, filled in last with
+# CONSOLE_PAGE_CSP, whose two hashes are taken from the page those substitutions produce.
 _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src __CONSOLE_SCRIPT_HASH__; style-src __CONSOLE_STYLE_HASH__; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+      content="__CONSOLE_CSP__">
 <title>LAG 개발자 콘솔</title>
 <style>
   @font-face { font-family: "Pretendard Std Variable"; src: url("__CONSOLE_FONT_PATH__") format("woff2"); font-weight: 45 920; font-display: swap; }
@@ -287,6 +287,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // out whether they were told the same thing.
   var SESSION_ENDED_MESSAGE = "session이 더 이상 유효하지 않습니다. 다시 로그인하세요.";
 
+  // What #page-status says while a logout is on its way. Named because the failure arm has to
+  // recognise it as the logout's own sentence before replacing it.
+  var LOGOUT_PENDING_MESSAGE = "로그아웃하는 중입니다.";
+
   // The admin app badges a key 만료 임박 at the same number of days or fewer; a unit test
   // holds the two equal. The days come from the server, so this page never reads its clock.
   var EXPIRING_SOON_DAYS = __CONSOLE_EXPIRING_SOON_DAYS__;
@@ -361,6 +365,20 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // the old generation and writes its secret into the hidden panel; whoever signs in next
     // on this tab must not find it there.
     hideSecretPanel();
+    // The same goes for every other answer of that sign-in that lands at the sign-in form
+    // (returnToSignIn says why they are let through): a key list renders its rows and a
+    // refusal writes its error line, all into the hidden view. The next sign-in starts
+    // without them, as the teardown left it. The status line too: the login click emptied
+    // it, so whatever it says now an answer of the ended sign-in announced on the way -- a
+    // revoke naming that person's key, the session-ended sentence -- not news for this one.
+    // Accepted with it: a password change of that sign-in answering inside the same window
+    // loses its sentence too; the next request of this sign-in finds out what it changed.
+    var rows = $("key-rows");
+    while (rows.firstChild) { rows.removeChild(rows.firstChild); }
+    $("keys-empty").classList.remove("hidden");
+    text($("issue-error"), "");
+    text($("password-error"), "");
+    text($("page-status"), "");
     text($("who"), session.username + " (" + session.team + ")");
     $("session-bar").classList.remove("hidden");
     $("login-panel").classList.add("hidden");
@@ -370,6 +388,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   // Tears the signed-in view down without reloading, because a reload would discard the very
   // message that explains why the user is back at the sign-in form.
+  //
+  // It leaves signedInGeneration alone, on purpose (#83). The generation tells one sign-in
+  // from the next, and the next starts in showApp. Until then the person at this form is the
+  // one whose requests are still answering, and some of those answers are what they most
+  // need to hear: a password change that went through after another request had already
+  // found the session gone is the only thing that says which password to sign in with now,
+  // and a revoke that took effect is the only record of something irreversible. They arrive
+  // as the second arrival below, or through announce, and add their sentence. Moving the
+  // generation here would make every one of them stale and that arm unreachable. What such an
+  // answer writes into the hidden view -- rows, an error line, a secret -- showApp clears
+  // before the next sign-in is shown.
   function returnToSignIn(message) {
     // Four paths reach here now, and nothing disables a button while its request is in
     // flight or cancels one after the view is gone: an outstanding Issue and a confirmed
@@ -458,8 +487,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   // For a callback about to write somewhere outside the dialog: close it, and move focus from
   // the row button it went back to onto a control that survives what is about to happen.
-  // Always called as a plain statement, never inside an if with braces: the tests read some of
-  // these callbacks only up to their first closing brace.
+  // Always called as a plain statement, never inside an if with braces: the tests read it as
+  // the first statement of its callback, after at most the sign-in guards.
   function yieldRevokeDialog(target) {
     if (dismissRevokeDialog()) { target.focus(); }
   }
@@ -644,7 +673,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         loadKeys();
         // The button that had focus is about to be removed by the re-render above.
         $("page-status").focus();
-      }, function () { announce("key 폐기에 실패했습니다: " + kid + "."); });
+      }, function () {
+        // A request that never got an answer is placed in a sign-in like one that did (#83).
+        // A body that fails to parse needs nothing here: errorCode resolves it to null and
+        // handledSessionEnd places it.
+        if (generation !== signedInGeneration) { return; }
+        announce("key 폐기에 실패했습니다: " + kid + ".");
+      });
   }
 
   $("login-button").addEventListener("click", function () {
@@ -666,9 +701,33 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // the page. What is already on screen goes too, before the request leaves.
     signedInGeneration += 1;
     hideSecrets();
-    // Settled either way, the page reloads: a page whose every answer is ignored must not stay.
-    var reload = function () { window.location.reload(); };
-    api("/console/logout", { method: "POST" }).then(reload, reload);
+    var generation = signedInGeneration;
+    // One logout at a time, and said while it is under way. Disabling the focused button
+    // drops focus to <body> (measured, Chromium 153), so focus goes to the line saying why.
+    $("logout-button").disabled = true;
+    text($("page-status"), "");
+    announce(LOGOUT_PENDING_MESSAGE);
+    $("page-status").focus();
+    // Not signed out (#83): only a 2xx says the server let the session go, so anything else --
+    // a refusal, or no answer at all -- keeps this signed-in view rather than reloading into a
+    // sign-in form over a session that may still be live. Every answer from before the click
+    // is stale now and writes nothing, so what those answers would have changed -- a revoke's
+    // refreshed list, the row of a key issued just before -- would never reach the screen; the
+    // list is read again under this generation instead, which also finds out at once whether
+    // the session is still alive (a 401 there puts the sign-in form up). The pending sentence
+    // is replaced only while it is still the logout's own: something an action started since
+    // has written there is added to, never erased.
+    var failed = function () {
+      $("logout-button").disabled = false;
+      if (generation !== signedInGeneration) { return; }
+      if ($("page-status").textContent === LOGOUT_PENDING_MESSAGE) { text($("page-status"), ""); }
+      announce("로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요.");
+      loadKeys();
+    };
+    api("/console/logout", { method: "POST" }).then(function (response) {
+      if (response.ok) { window.location.reload(); return; }
+      failed();
+    }, failed);
   });
 
   $("issue-button").addEventListener("click", function () {
@@ -720,11 +779,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       }, function () {
         // An intermediary answering with an HTML error page makes response.json() reject.
         // Without this the chain dies unhandled: nothing is written, and the click looks
-        // like nothing happened at all.
+        // like nothing happened at all. A rejection is placed in a sign-in like an answer
+        // (#83): one for a sign-in that has ended writes nothing and closes no dialog.
+        if (generation !== signedInGeneration) { return; }
         yieldRevokeDialog($("issue-button"));
         text($("issue-error"), "key를 발급하지 못했습니다.");
       });
     }, function () {
+      // The request never got an answer -- a network failure -- and is placed the same way.
+      if (generation !== signedInGeneration) { return; }
       yieldRevokeDialog($("issue-button"));
       text($("issue-error"), "key를 발급하지 못했습니다.");
     });
@@ -879,6 +942,25 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     });
   });
 
+  // A password field shown as text is an ordinary text field to the browser, and Chromium
+  // writes an ordinary text field's value into the session state it keeps on disk to restore
+  // a crashed or restarted browser -- within seconds of the keystroke (measured, #83:
+  // Chromium 153 with a persistent profile, killed with SIGKILL; the revealed password was in
+  // its Sessions/ file in plain UTF-16). pagehide below masks again, but a killed browser
+  // never fires it. A control whose autocomplete is "off" is never saved: the WHATWG
+  // standard says the user agent "should not remember the control's data" (4.10.19.7
+  // Autofill), and Chromium leaves such a control out of that state (measured, same probe).
+  // So each field delivered as a password carries "off" for exactly as long as it is shown,
+  // and gets its own token back when masked -- the token password managers read. It follows
+  // the type attribute itself rather than every place that sets it, so no place can forget:
+  // the switches, hideSecrets and the teardown all pass through here.
+  document.querySelectorAll("input[type=password]").forEach(function (field) {
+    var token = field.getAttribute("autocomplete");
+    new MutationObserver(function () {
+      field.setAttribute("autocomplete", field.type === "password" ? token : "off");
+    }).observe(field, { attributes: true, attributeFilter: ["type"] });
+  });
+
   // Leaving for another page, a reload or the back/forward cache: a page restored from that
   // cache comes back exactly as it was hidden, so what is cleared here is what it comes back
   // without. pagehide rather than unload or beforeunload: an unload listener on its own keeps
@@ -889,7 +971,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // field's type comes fresh from the markup, so a switch could load checked beside a masked
   // field. Every load starts both off, agreeing with the markup. Chromium restores form state
   // on a history navigation after this has run, and re-checked a switch that way (measured,
-  // #81), so both switches also carry autocomplete="off": such a control is never restored.
+  // #81), so both switches also carry autocomplete="off", which Chromium honours on a
+  // checkbox: the switch is not restored (measured, #81). That is Chromium's behaviour,
+  // not the standard's -- WHATWG lists autocomplete among the attributes that "must not be
+  // specified and do not apply" to a checkbox (4.10.5.1.15) -- so another browser may still
+  // restore a switch checked. What it can restore is a switch beside a masked field, never a
+  // password: a field shown as text is never saved (above). README records the reliance.
   $("login-show-password").checked = false;
   $("change-show-passwords").checked = false;
 
@@ -918,10 +1005,28 @@ _CONSOLE_PAGE_FILLED = _CONSOLE_PAGE_TEMPLATE.replace(
     "__CONSOLE_FONT_PATH__", CONSOLE_FONT_PATH
 ).replace("__CONSOLE_EXPIRING_SOON_DAYS__", str(CONSOLE_EXPIRING_SOON_DAYS))
 
-# Hashed after every value above is in place, so the hash is of the script and stylesheet the
-# browser receives. Both placeholders sit in the meta tag, outside the hashed elements, so
-# filling them changes nothing that was hashed. Editing the inline code needs no hand-kept
-# hash; tests/security/test_console_page_presentation.py recomputes both from this page.
-CONSOLE_PAGE_HTML = _CONSOLE_PAGE_FILLED.replace(
-    "__CONSOLE_SCRIPT_HASH__", _inline_source(_CONSOLE_PAGE_FILLED, "script")
-).replace("__CONSOLE_STYLE_HASH__", _inline_source(_CONSOLE_PAGE_FILLED, "style"))
+# The page's policy, in one place for both carriers (#83): the meta element below and the
+# response header routers/console.py sends with the page. Hashed after every value above is
+# in place, so each hash is of the script or stylesheet the browser receives. The policy's
+# placeholder sits in the meta tag, outside the hashed elements, so filling it changes nothing
+# that was hashed. Editing the inline code needs no hand-kept hash;
+# tests/security/test_console_page_presentation.py recomputes both from the delivered page.
+CONSOLE_PAGE_CSP: Final = "; ".join(
+    (
+        "default-src 'none'",
+        f"script-src {_inline_source(_CONSOLE_PAGE_FILLED, 'script')}",
+        f"style-src {_inline_source(_CONSOLE_PAGE_FILLED, 'style')}",
+        "font-src 'self'",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+    )
+)
+# The same policy as a response header, plus the one directive a meta element cannot carry: a
+# meta CSP is ignored for frame-ancestors, so the framing refusal can only travel here. The
+# header carries the whole policy rather than that directive alone, so the page is held to it
+# from the first byte, before the parser reaches the meta element; the meta stays, so a copy
+# of the page saved and opened without its headers is held to it as well.
+CONSOLE_PAGE_HEADER_CSP: Final = f"{CONSOLE_PAGE_CSP}; frame-ancestors 'none'"
+
+CONSOLE_PAGE_HTML = _CONSOLE_PAGE_FILLED.replace("__CONSOLE_CSP__", CONSOLE_PAGE_CSP)

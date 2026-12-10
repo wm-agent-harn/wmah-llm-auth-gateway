@@ -164,13 +164,29 @@ class CaptureUpstream:
 
 
 
-@pytest.fixture(scope="session")
-def redis_url() -> str:
-    external_url = os.environ.get("LAG_TEST_REDIS_URL") or os.environ.get("LAG_REDIS_URL")
-    if external_url:
-        yield external_url
-        return
+# A Redis named by either is used as it is: the gateway's own LAG_REDIS_URL among them, so it
+# may be one others share. Tests on it touch only keys under their own prefix.
+EXTERNAL_REDIS_URL_ENVS = ("LAG_TEST_REDIS_URL", "LAG_REDIS_URL")
 
+
+def external_redis_url() -> str | None:
+    for name in EXTERNAL_REDIS_URL_ENVS:
+        if url := os.environ.get(name):
+            return url
+    return None
+
+
+@pytest.fixture(scope="session")
+def redis_url(request: pytest.FixtureRequest) -> str:
+    # The container is started only when no external Redis is named.
+    return external_redis_url() or request.getfixturevalue("redis_container_url")
+
+
+@pytest.fixture(scope="session")
+def redis_container_url() -> str:
+    """A Redis this run started itself, whatever the environment names. redis_url is this one
+    unless LAG_TEST_REDIS_URL or LAG_REDIS_URL names another; a test that changes the whole
+    server rather than its own keys (tests/integration/test_console_no_store.py) takes this."""
     container = None
     try:
         from testcontainers.core.container import DockerContainer
@@ -181,7 +197,7 @@ def redis_url() -> str:
         _wait_for_redis(url)
         yield url
     except Exception as exc:
-        pytest.skip(f"AC-6 BLOCKED: real Redis is unavailable: {exc}")
+        pytest.skip(f"AC-6 BLOCKED: no Redis container could be started: {exc}")
     finally:
         if container is not None:
             try:

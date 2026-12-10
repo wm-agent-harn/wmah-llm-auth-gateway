@@ -1,17 +1,22 @@
-// Docker Redis, docker PostgreSQL and the backend process behind the lane.
+// Docker PostgreSQL and the backend process behind the admin lane, over the plumbing both lanes
+// share (../e2e-shared/infra.ts).
+
+import { spawn, spawnSync } from "node:child_process"
+import { closeSync, openSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 
 import {
-  execFileSync,
-  spawn,
-  spawnSync,
-  type ChildProcess,
-} from "node:child_process"
-import { closeSync, openSync, readFileSync } from "node:fs"
-import { createServer } from "node:net"
-import { join } from "node:path"
-import { setTimeout as sleep } from "node:timers/promises"
-import { createClient } from "redis"
-
+  docker,
+  ended,
+  freePort,
+  ProbeFatal,
+  publishedPort,
+  startRedis as startLabelledRedis,
+  stopBackend,
+  waitUntil,
+  type Backend,
+  type RedisLane,
+} from "../e2e-shared/infra.ts"
 import { SESSION_PATH } from "../src/lib/constants.ts"
 import {
   BACKEND_START_TIMEOUT_MS,
@@ -21,94 +26,33 @@ import {
   PG_APP_ROLE,
   PG_DATABASE,
   PG_SUPERUSER_PASSWORD,
-  POLL_INTERVAL_MS,
   POSTGRES_IMAGE,
   READY_TIMEOUT_MS,
-  REDIS_IMAGE,
   REPO_ROOT,
   UI_DIST,
   uvCacheDir,
   type OperatorName,
 } from "./lane.ts"
 
+// What both lanes share, under the names this lane's files use.
+export {
+  docker,
+  freePort,
+  ProbeFatal,
+  removeContainer,
+  stopBackend,
+  waitUntil,
+  type Backend,
+  type RedisLane,
+} from "../e2e-shared/infra.ts"
+
+// Every container this lane starts carries it; the console lane's carry their own
+// (admin-ui/README.md lists both).
 const CONTAINER_LABEL = "lag-admin-ui-e2e=1"
 
-export function docker(
-  args: string[],
-  options: { input?: string; timeout?: number } = {}
-): string {
-  return execFileSync("docker", args, {
-    encoding: "utf-8",
-    input: options.input,
-    timeout: options.timeout,
-    stdio: ["pipe", "pipe", "pipe"],
-  }).trim()
-}
-
-/** Thrown from a readiness probe when waiting longer cannot help (the process died). */
-export class ProbeFatal extends Error {}
-
-/** Poll until `probe` is true. A probe that throws is "not ready yet" — the service is
- * still starting — and the last such error is reported if the deadline passes. */
-export async function waitUntil(
-  what: string,
-  timeoutMs: number,
-  probe: () => Promise<boolean>
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  let lastError: unknown = null
-  for (;;) {
-    try {
-      if (await probe()) return
-    } catch (error) {
-      if (error instanceof ProbeFatal) throw error
-      lastError = error
-    }
-    if (Date.now() > deadline) {
-      const cause = lastError instanceof Error ? `: ${lastError.message}` : ""
-      throw new Error(`${what} did not become ready in ${timeoutMs} ms${cause}`)
-    }
-    await sleep(POLL_INTERVAL_MS)
-  }
-}
-
-function publishedPort(container: string, port: number): string {
-  return docker(["port", container, `${port}/tcp`])
-    .split("\n")[0]
-    .split(":")
-    .pop() as string
-}
-
-// --- Redis --------------------------------------------------------------------------------
-
-export type RedisLane = { container: string; url: string }
-
-/** The gateway tests' shape (tests/conftest.py): one node, no account of its own. */
+/** The lane's Redis, under this lane's label. */
 export async function startRedis(): Promise<RedisLane> {
-  const container = docker([
-    "run",
-    "--rm",
-    "-d",
-    "--label",
-    CONTAINER_LABEL,
-    "-p",
-    "127.0.0.1::6379",
-    REDIS_IMAGE,
-  ])
-  const url = `redis://127.0.0.1:${publishedPort(container, 6379)}/0`
-  await waitUntil("Redis", READY_TIMEOUT_MS, async () => {
-    const client = createClient({ url })
-    // node-redis also emits each connection failure as an event; connect() rejects with the
-    // same failure, which waitUntil records — the listener only keeps it from being fatal.
-    client.on("error", () => undefined)
-    try {
-      await client.connect()
-      return (await client.ping()) === "PONG"
-    } finally {
-      if (client.isOpen) await client.close()
-    }
-  })
-  return { container, url }
+  return startLabelledRedis(CONTAINER_LABEL)
 }
 
 // --- PostgreSQL ---------------------------------------------------------------------------
@@ -218,23 +162,6 @@ export function issueOperators(): Operators {
   return { line: entries.join(";"), passwords }
 }
 
-export async function freePort(): Promise<number> {
-  return await new Promise((resolvePort, reject) => {
-    const server = createServer()
-    server.unref()
-    server.on("error", reject)
-    server.listen(0, "127.0.0.1", () => {
-      const address = server.address()
-      server.close(() => {
-        if (address && typeof address === "object") resolvePort(address.port)
-        else reject(new Error("no ephemeral port"))
-      })
-    })
-  })
-}
-
-export type Backend = { url: string; process: ChildProcess; log: string }
-
 export async function startBackend(options: {
   workDir: string
   redisUrl: string
@@ -268,32 +195,22 @@ export async function startBackend(options: {
   })
   closeSync(logFd)
   const url = `http://127.0.0.1:${port}`
+  // By signal as well as by exit code, on both sides of the probe: see console-e2e/gateway.ts.
+  const alive = () => {
+    const end = ended(child)
+    if (end !== null)
+      throw new ProbeFatal(`the backend ${end}:\n${readFileSync(log, "utf-8")}`)
+  }
   try {
     await waitUntil("the backend", BACKEND_START_TIMEOUT_MS, async () => {
-      if (child.exitCode !== null) {
-        throw new ProbeFatal(
-          `the backend exited (${child.exitCode}):\n${readFileSync(log, "utf-8")}`
-        )
-      }
-      return (await fetch(`${url}${SESSION_PATH}`)).status === 401
+      alive()
+      const ready = (await fetch(`${url}${SESSION_PATH}`)).status === 401
+      alive()
+      return ready
     })
   } catch (error) {
     await stopBackend({ url, process: child, log })
     throw error
   }
   return { url, process: child, log }
-}
-
-export async function stopBackend(backend: Backend): Promise<void> {
-  const child = backend.process
-  if (child.exitCode !== null || child.pid === undefined) return
-  const exited = new Promise<void>((resolveExit) =>
-    child.once("exit", () => resolveExit())
-  )
-  process.kill(-child.pid, "SIGTERM")
-  await exited
-}
-
-export function removeContainer(container: string): void {
-  docker(["rm", "-f", container])
 }

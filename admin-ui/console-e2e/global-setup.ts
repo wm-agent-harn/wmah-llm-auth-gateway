@@ -1,19 +1,21 @@
 // Starts Redis and the real gateway, hands the lane to the workers through
-// CONSOLE_LANE_STATE_ENV, and on the way out stops both and reads the gateway's log for the
-// run's own secrets and for any secret-shaped value. Refuses to start on any missing piece —
-// the skip, when there is one, is `npm run e2e:console`'s decision (run-lane.ts), never
-// this one's.
+// CONSOLE_LANE_STATE_ENV, and on the way out stops both, deletes the run's Playwright output
+// directory, and reads the gateway's log for the run's own secrets and for any secret-shaped
+// value. Refuses to start on any missing piece — the skip, when there is one, is
+// `npm run e2e:console`'s decision (run-lane.ts), never this one's.
 
-import { randomBytes } from "node:crypto"
-import { mkdtempSync, readFileSync } from "node:fs"
+import { randomBytes, randomUUID } from "node:crypto"
+import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
-import { removeContainer, startRedis, stopBackend } from "../e2e/infra.ts"
-import { runtimeProblems } from "../e2e/lane.ts"
-import { startGateway, type Gateway } from "./gateway.ts"
+import { removeLabelled, startRedis, stopBackend } from "../e2e-shared/infra.ts"
+import { runtimeProblems } from "../e2e-shared/lane.ts"
+import { expiringSoonDays, startGateway, type Gateway } from "./gateway.ts"
 import {
+  CONSOLE_CONTAINER_LABEL,
   CONSOLE_LANE_STATE_ENV,
+  CONSOLE_OUTPUT_DIR_ENV,
   GENERATED_SECRET_BYTES,
   SECRET_PREFIXES,
   SECRET_VALUE_CHARS,
@@ -38,21 +40,23 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
     pepper: generatedSecret(),
     adminToken: generatedSecret(),
   }
-  const containers: string[] = []
+  // This run's containers, and only this run's: removed by this label on the way out.
+  const label = `${CONSOLE_CONTAINER_LABEL}=${randomUUID()}`
   let gateway: Gateway | null = null
   const stop = async () => {
     if (gateway !== null) await stopBackend(gateway)
-    for (const container of containers) removeContainer(container)
+    removeLabelled(label)
   }
   try {
-    const redis = await startRedis()
-    containers.push(redis.container)
+    const redis = await startRedis(label)
     gateway = await startGateway({ workDir, redisUrl: redis.url, ...secrets })
     const state: ConsoleLaneState = {
       origin: gateway.origin,
       direct: gateway.url,
       adminToken: secrets.adminToken,
       log: gateway.log,
+      redisUrl: redis.url,
+      expiringSoonDays: expiringSoonDays(),
     }
     process.env[CONSOLE_LANE_STATE_ENV] = JSON.stringify(state)
   } catch (error) {
@@ -65,6 +69,10 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
   // no spec holds as a value it saw -- and for any value of the three secret shapes at all.
   return async () => {
     await stop()
+    // The run's failure artifacts can hold its secrets (playwright.console.config.ts); what a
+    // failure said is in the list reporter's output already.
+    const output = process.env[CONSOLE_OUTPUT_DIR_ENV]
+    if (output) rmSync(output, { recursive: true, force: true })
     const text = readFileSync(log, "utf-8")
     const named = Object.entries(secrets)
       .filter(([, value]) => text.includes(value))

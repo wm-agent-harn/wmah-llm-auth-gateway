@@ -16,8 +16,7 @@ import {
   type Response,
 } from "@playwright/test"
 
-import { JSON_MEDIA_TYPE } from "../src/lib/constants.ts"
-import { POLL_INTERVAL_MS, SETTLE_MS } from "../e2e/lane.ts"
+import { POLL_INTERVAL_MS, SETTLE_MS } from "../e2e-shared/lane.ts"
 import {
   ADMIN_CONSOLE_USERS_PATH,
   ADMIN_SECRETS_PATH,
@@ -25,6 +24,7 @@ import {
   CONSOLE_PATH,
   consoleLaneState,
   GENERATED_SECRET_BYTES,
+  JSON_MEDIA_TYPE,
   PASSWORD_SWITCHES,
   revokeButtonName,
   type ConsoleLaneState,
@@ -134,13 +134,24 @@ async function admin<T>(
   return (await response.json()) as T
 }
 
+// A console username matches schemas.py CONSOLE_USERNAME_PATTERN, ^[a-z0-9][a-z0-9._-]{1,31}$:
+// at most 32 characters. A UUID is lowercase hex and hyphens, all allowed, so each account
+// takes as much of one as fits after the prefix: 32 - "dev-".length = 28 characters. A team
+// may be up to 200 characters (schemas.py, the account request's team field), so it takes a
+// whole UUID.
+const CONSOLE_USERNAME_MAX_LENGTH = 32
+const USERNAME_PREFIX = "dev-"
+const USERNAME_RANDOM_CHARS =
+  CONSOLE_USERNAME_MAX_LENGTH - USERNAME_PREFIX.length
+const TEAM_PREFIX = "team-"
+
 /** A console account of its own for each spec; the admin API generates its password. */
 export async function createAccount(
   lane: ConsoleLaneState,
   seen: Seen
 ): Promise<Account> {
-  const username = `dev-${randomUUID().slice(0, 8)}`
-  const team = `team-${randomUUID().slice(0, 8)}`
+  const username = `${USERNAME_PREFIX}${randomUUID().slice(0, USERNAME_RANDOM_CHARS)}`
+  const team = `${TEAM_PREFIX}${randomUUID()}`
   const created = await admin<{ temporary_password: string }>(
     lane,
     ADMIN_CONSOLE_USERS_PATH,

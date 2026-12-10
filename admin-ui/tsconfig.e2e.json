@@ -18,6 +18,7 @@
   },
   "include": [
     "e2e",
+    "e2e-shared",
     "console-e2e",
     "playwright.config.ts",
     "playwright.console.config.ts"

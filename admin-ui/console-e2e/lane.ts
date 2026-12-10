@@ -2,10 +2,11 @@
 // running lane as global setup hands it to the workers.
 //
 // The lane is the real gateway (`uv run uvicorn --factory llm_auth_gateway.app:create_app`)
-// over a disposable docker Redis, driven by Chromium at `/console`. It reuses the admin lane's
-// docker, Redis and process helpers (../e2e/infra.ts) but needs no PostgreSQL, no migration
-// and no UI build. It lives outside ../e2e because playwright.config.ts collects every spec
-// there for the admin lane.
+// over a disposable docker Redis, driven by Chromium at `/console`. It stands on the docker,
+// Redis and process plumbing both lanes share (../e2e-shared/), and on nothing of the admin
+// app's: no import from ../e2e or ../src (#83), so the gateway's own console is never tested
+// through a separate product. It needs no PostgreSQL, no migration and no UI build. It lives
+// outside ../e2e because playwright.config.ts collects every spec there for the admin lane.
 //
 // LAG_CONSOLE_REQUIRE_E2E works like LAG_ADMIN_REQUIRE_E2E: '1' turns a missing docker,
 // browser or uv into a failure; '0' or unset lets `npm run e2e:console` report the lane as
@@ -13,13 +14,23 @@
 
 import { resolve } from "node:path"
 
-import { UI_ROOT } from "../e2e/lane.ts"
+import { UI_ROOT } from "../e2e-shared/lane.ts"
 
 export const CONSOLE_REQUIRE_E2E_ENV = "LAG_CONSOLE_REQUIRE_E2E"
 // Set by global setup for the test workers: the running lane, as JSON. It carries the
 // lane's admin token, which lives in this process tree's environment and nowhere on disk.
 export const CONSOLE_LANE_STATE_ENV = "LAG_CONSOLE_E2E_LANE"
 export const CONSOLE_CONFIG = resolve(UI_ROOT, "playwright.console.config.ts")
+// Every container a run starts carries this label key, with the run's own id as its value:
+// the run removes its containers by that label, and a concurrent run's stay untouched. The
+// admin lane's containers carry lag-admin-ui-e2e=1 (admin-ui/README.md lists both).
+export const CONSOLE_CONTAINER_LABEL = "lag-console-e2e"
+// Playwright's output directory for this lane (#83): failure artifacts such as
+// error-context.md hold the page's text, and with it the run's throwaway secrets. It is a
+// directory of the run's own under the system temp dir, never admin-ui/test-results/: global
+// teardown deletes the artifacts, and the runner the directory (playwright.console.config.ts).
+export const CONSOLE_OUTPUT_DIR_ENV = "LAG_CONSOLE_E2E_OUTPUT_DIR"
+export const CONSOLE_OUTPUT_DIR_PREFIX = "lag-console-e2e-results-"
 
 // --- the gateway ------------------------------------------------------------------------------
 
@@ -37,6 +48,10 @@ export const UPSTREAM_TIMEOUT_SECONDS = 5
 export const GATEWAY_LOG = "gateway.log"
 // Byte length of each generated secret (provider key, pepper, admin token) before encoding.
 export const GENERATED_SECRET_BYTES = 32
+// The gateway's expiring-soon threshold (page.py), read from the package the lane runs rather
+// than written here again: the lane checks the page against the gateway's own number.
+export const EXPIRING_SOON_CONSTANT = "CONSOLE_EXPIRING_SOON_DAYS"
+export const EXPIRING_SOON_MODULE = "llm_auth_gateway.page"
 // The structural prefixes of the three secret kinds a console run handles: gateway keys,
 // console session ids and temporary passwords (logging.py redacts each by this shape).
 export const SECRET_PREFIXES = ["lag_sk_", "lag_cs_", "lag_tp_"] as const
@@ -52,10 +67,21 @@ export const CONSOLE_KEYS_PATH = `${CONSOLE_PATH}/keys`
 export const CONSOLE_LOGOUT_PATH = `${CONSOLE_PATH}/logout`
 export const CONSOLE_PASSWORD_PATH = `${CONSOLE_PATH}/password`
 export const ADMIN_CONSOLE_USERS_PATH = "/admin/console/users"
+export const JSON_MEDIA_TYPE = "application/json"
 export const ADMIN_SECRETS_PATH = "/admin/secrets"
+// What every console answer but the page and its font carries (routers/console.py, #83).
+export const NO_STORE = "no-store"
+// What the page's CSP header adds to the policy its meta element carries: the one directive a
+// meta CSP cannot hold (page.py CONSOLE_PAGE_HEADER_CSP, #83).
+export const FRAME_ANCESTORS_NONE = "frame-ancestors 'none'"
+export const META_CSP = 'meta[http-equiv="Content-Security-Policy"]'
 
 export const SESSION_ENDED =
   "session이 더 이상 유효하지 않습니다. 다시 로그인하세요."
+export const LOGOUT_PENDING = "로그아웃하는 중입니다."
+export const LOGOUT_FAILED =
+  "로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요."
+export const COPY_LABEL = "복사"
 export const COPIED_LABEL = "복사됨"
 export const COPIED = "secret을 클립보드에 복사했습니다."
 export const REVOKED_LABEL = "폐기됨"
@@ -80,6 +106,10 @@ export type ConsoleLaneState = {
   direct: string
   adminToken: string
   log: string
+  // The lane's own Redis, for a spec that makes it fail for real (logout.spec.ts).
+  redisUrl: string
+  // The gateway's CONSOLE_EXPIRING_SOON_DAYS, as the package the lane runs holds it.
+  expiringSoonDays: number
 }
 
 export function consoleLaneState(): ConsoleLaneState {

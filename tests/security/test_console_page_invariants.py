@@ -52,8 +52,9 @@ def test_page_loads_nothing_from_another_origin() -> None:
 
 
 def test_page_never_uses_a_dom_injection_sink() -> None:
-    # The CSP has to allow inline script, so textContent-only rendering is what actually
-    # stops a crafted label or project name from executing.
+    # The CSP admits only the page's own inline script and stylesheet, by their hashes, so
+    # injected markup could not run script of its own -- but it could still become markup.
+    # textContent-only rendering is what keeps a crafted label or project name from that.
     code = page_code()
     for sink in DOM_INJECTION_SINKS:
         assert sink not in code, f"page uses {sink}"
@@ -290,3 +291,28 @@ def test_no_js_string_literal_is_broken_by_the_template_round_trip() -> None:
             continue
         assert bare.count('"') % 2 == 0, f"unbalanced double quote on script line {number}: {line[:80]}"
         assert bare.count("'") % 2 == 0, f"unbalanced single quote on script line {number}: {line[:80]}"
+
+
+def test_a_logout_reloads_only_once_the_server_has_signed_the_session_out() -> None:
+    """#83. A reload puts the sign-in form up, which tells the person they are signed out.
+
+    A refused or unanswered logout may leave the session live on the server, and a sign-in
+    form over a live session invites someone to walk away from a browser that is still signed
+    in. So the one reload on the page sits in the 2xx branch of the logout request, the other
+    outcomes reach an arm that says the session may still be live, and the button that sent
+    the request is given back. Asserted against comment-stripped code.
+    """
+    code = page_code()
+    assert code.count("window.location.reload") == 1, "the page reloads from more than one place"
+    handler = _branch_body(code, '$("logout-button").addEventListener("click", function ()')
+    request = 'api("/console/logout", { method: "POST" })'
+    assert request in handler, "the logout handler no longer sends the logout request"
+    answered = handler.split(request, 1)[1]
+    assert "if (response.ok)" in answered, "the logout answer is not checked before reloading"
+    assert "window.location.reload();" in _branch_body(answered, "if (response.ok)"), (
+        "the reload is reachable from an answer that is not a 2xx"
+    )
+    failed = _branch_body(handler, "var failed = function ()")
+    assert "session이 아직 유효할 수 있" in failed, "a failed logout does not say the session may be live"
+    assert '$("logout-button").disabled = false;' in failed, "a failed logout keeps its button disabled"
+    assert "window.location.reload" not in failed
