@@ -21,7 +21,12 @@ import {
   test,
   type Hold,
 } from "./fixtures.ts"
-import { CONSOLE_KEYS_PATH, CONSOLE_LOGOUT_PATH, CONSOLE_PATH } from "./lane.ts"
+import {
+  CONSOLE_KEYS_PATH,
+  CONSOLE_LOGOUT_PATH,
+  CONSOLE_PATH,
+  LOGOUT_PENDING,
+} from "./lane.ts"
 import type { Page } from "@playwright/test"
 
 const LATE_PROJECT = "late"
@@ -40,18 +45,22 @@ async function screen(page: Page, secret: string) {
       issueError: byId("issue-error").textContent,
       pageStatus: byId("page-status").textContent,
       focused: document.activeElement?.id ?? null,
+      logoutDisabled: (byId("logout-button") as HTMLButtonElement).disabled,
     }
   }, secret)
 }
 
-// Clicking logout leaves focus on its button; a stale arm that moved focus would show here.
+// What clicking logout leaves while its request is out (#83): the button disabled, and focus
+// on #page-status, which says the logout is pending. A stale arm that wrote there, moved focus
+// or gave the button back would show here.
 const UNTOUCHED = {
   secretLength: 0,
   secretInPage: false,
   panelHidden: true,
   issueError: "",
-  pageStatus: "",
-  focused: "logout-button",
+  pageStatus: LOGOUT_PENDING,
+  focused: "page-status",
+  logoutDisabled: true,
 }
 
 /** Clicks logout and holds its POST, so the page stays up until `release`. */

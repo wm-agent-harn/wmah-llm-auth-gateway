@@ -56,6 +56,9 @@ export const ADMIN_SECRETS_PATH = "/admin/secrets"
 
 export const SESSION_ENDED =
   "session이 더 이상 유효하지 않습니다. 다시 로그인하세요."
+export const LOGOUT_PENDING = "로그아웃하는 중입니다."
+export const LOGOUT_FAILED =
+  "로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요."
 export const COPIED_LABEL = "복사됨"
 export const COPIED = "secret을 클립보드에 복사했습니다."
 export const REVOKED_LABEL = "폐기됨"

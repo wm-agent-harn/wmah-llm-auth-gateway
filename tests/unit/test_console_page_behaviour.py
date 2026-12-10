@@ -803,10 +803,23 @@ HIDE_SECRETS_BODY = (
     'function (id) { $(id).type = "password"; }); '
     '$("login-show-password").checked = false; $("change-show-passwords").checked = false;'
 )
+LOGOUT_PENDING = "로그아웃하는 중입니다."
+LOGOUT_FAILED = "로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요."
+# #83 replaced the #81 handler, which reloaded on both outcomes, with one that reloads only on
+# a 2xx and otherwise stays signed in. Held whole, as the #81 pin held its handler.
+LOGOUT_FAILED_ARM = (
+    'var failed = function () { $("logout-button").disabled = false; '
+    "if (generation !== signedInGeneration) { return; } "
+    'if ($("page-status").textContent === LOGOUT_PENDING_MESSAGE) { text($("page-status"), ""); } '
+    f'announce("{LOGOUT_FAILED}"); loadKeys(); }};'
+)
 LOGOUT_HANDLER = (
-    "signedInGeneration += 1; hideSecrets(); "
-    "var reload = function () { window.location.reload(); }; "
-    'api("/console/logout", { method: "POST" }).then(reload, reload);'
+    "signedInGeneration += 1; hideSecrets(); var generation = signedInGeneration; "
+    '$("logout-button").disabled = true; text($("page-status"), ""); '
+    'announce(LOGOUT_PENDING_MESSAGE); $("page-status").focus(); '
+    f"{LOGOUT_FAILED_ARM} "
+    'api("/console/logout", { method: "POST" }).then(function (response) { '
+    "if (response.ok) { window.location.reload(); return; } failed(); }, failed);"
 )
 PAGEHIDE = 'window.addEventListener("pagehide", hideSecrets);'
 
@@ -833,9 +846,55 @@ def test_logout_ends_the_sign_in_before_its_request_leaves() -> None:
     """Logout used to reload only once its POST answered, and never moved the generation: an
     issue answer landing in between was taken for the current sign-in's, and its secret went
     into the page. The generation moves first, then the screen is cleared, then the request
-    goes -- and a rejected logout reloads as surely as a fulfilled one, because a page whose
-    every answer is now ignored must not stay up."""
+    goes (#81). And only a 2xx reloads (#83): a refused or unanswered logout used to reload
+    too, putting the sign-in form up over a session the server may still hold."""
     assert _normalised(_listener("logout-button", "click")) == LOGOUT_HANDLER
+
+
+def test_logout_reloads_only_when_the_server_signed_the_session_out() -> None:
+    """The decision of #83, piece by piece, so a failure names the piece that moved.
+
+    The reload sits inside the `response.ok` branch and nowhere else on the page; both the
+    refusal and the rejection reach the one failure arm, which gives the button back, says the
+    session may still be live, and reads the list again under the new generation. While the
+    request is out the button is disabled and the pending sentence is on the focused line.
+    """
+    handler = _normalised(_listener("logout-button", "click"))
+    request = 'api("/console/logout", { method: "POST" }).then(function (response) {'
+    ok = "if (response.ok) { window.location.reload(); return; }"
+    for marker in (request, ok, LOGOUT_FAILED_ARM, "}, failed);"):
+        assert marker in handler, f"{marker} is gone from the logout handler"
+    assert CODE.count("window.location.reload()") == 1, "the page reloads somewhere else too"
+    answered = handler.split(request, 1)[1]
+    assert answered.startswith(f" {ok} failed(); }}, failed);"), (
+        "a logout the server did not answer with a 2xx reloads, or one of them is dropped"
+    )
+    before = handler.split(request, 1)[0]
+    steps = (
+        "signedInGeneration += 1;",
+        "hideSecrets();",
+        "var generation = signedInGeneration;",
+        '$("logout-button").disabled = true;',
+        "announce(LOGOUT_PENDING_MESSAGE);",
+        '$("page-status").focus();',
+    )
+    for step in steps:
+        assert step in before, f"{step} no longer happens before the logout request leaves"
+    assert [before.index(step) for step in steps] == sorted(before.index(step) for step in steps)
+    assert f'var LOGOUT_PENDING_MESSAGE = "{LOGOUT_PENDING}";' in HEAD
+
+
+def test_a_failed_logout_names_its_own_sentences_apart_from_every_other() -> None:
+    """announce() drops a sentence already standing by substring, and the failure arm replaces
+    the line only while it holds exactly the pending sentence: either breaks if one logout
+    sentence sits inside another message. test_no_message_is_a_substring_of_another reads
+    literal arguments only, so the named pending sentence is checked here."""
+    messages = set(re.findall(r'(?:announce|returnToSignIn)\("([^"]*)"', CODE))
+    messages |= set(re.findall(r'var [A-Z_]+_MESSAGE = "([^"]*)";', CODE))
+    assert {LOGOUT_PENDING, LOGOUT_FAILED} <= messages, messages
+    for one in (LOGOUT_PENDING, LOGOUT_FAILED):
+        for other in messages - {one}:
+            assert one not in other and other not in one, f"{one!r} overlaps {other!r}"
 
 
 def test_pagehide_clears_the_page_and_nothing_blocks_the_cache() -> None:

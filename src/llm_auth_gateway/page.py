@@ -287,6 +287,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // out whether they were told the same thing.
   var SESSION_ENDED_MESSAGE = "session이 더 이상 유효하지 않습니다. 다시 로그인하세요.";
 
+  // What #page-status says while a logout is on its way. Named because the failure arm has to
+  // recognise it as the logout's own sentence before replacing it.
+  var LOGOUT_PENDING_MESSAGE = "로그아웃하는 중입니다.";
+
   // The admin app badges a key 만료 임박 at the same number of days or fewer; a unit test
   // holds the two equal. The days come from the server, so this page never reads its clock.
   var EXPIRING_SOON_DAYS = __CONSOLE_EXPIRING_SOON_DAYS__;
@@ -692,9 +696,33 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // the page. What is already on screen goes too, before the request leaves.
     signedInGeneration += 1;
     hideSecrets();
-    // Settled either way, the page reloads: a page whose every answer is ignored must not stay.
-    var reload = function () { window.location.reload(); };
-    api("/console/logout", { method: "POST" }).then(reload, reload);
+    var generation = signedInGeneration;
+    // One logout at a time, and said while it is under way. Disabling the focused button
+    // drops focus to <body> (measured, Chromium 153), so focus goes to the line saying why.
+    $("logout-button").disabled = true;
+    text($("page-status"), "");
+    announce(LOGOUT_PENDING_MESSAGE);
+    $("page-status").focus();
+    // Not signed out (#83): only a 2xx says the server let the session go, so anything else --
+    // a refusal, or no answer at all -- keeps this signed-in view rather than reloading into a
+    // sign-in form over a session that may still be live. Every answer from before the click
+    // is stale now and writes nothing, so what those answers would have changed -- a revoke's
+    // refreshed list, the row of a key issued just before -- would never reach the screen; the
+    // list is read again under this generation instead, which also finds out at once whether
+    // the session is still alive (a 401 there puts the sign-in form up). The pending sentence
+    // is replaced only while it is still the logout's own: something an action started since
+    // has written there is added to, never erased.
+    var failed = function () {
+      $("logout-button").disabled = false;
+      if (generation !== signedInGeneration) { return; }
+      if ($("page-status").textContent === LOGOUT_PENDING_MESSAGE) { text($("page-status"), ""); }
+      announce("로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요.");
+      loadKeys();
+    };
+    api("/console/logout", { method: "POST" }).then(function (response) {
+      if (response.ok) { window.location.reload(); return; }
+      failed();
+    }, failed);
   });
 
   $("issue-button").addEventListener("click", function () {
