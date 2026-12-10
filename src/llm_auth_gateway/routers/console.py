@@ -133,6 +133,13 @@ class ConsoleNoStore:
     router dependency because a dependency only reaches answers its route returns; this one
     also sees the answers raised on the way -- a 401 from the session check, a 403 from the
     Origin check, a 422 -- and the failover 503 that app.py's exception handlers render.
+
+    Two answers it does not reach. The 500 for an unhandled exception is rendered by
+    Starlette's ServerErrorMiddleware, outside every middleware app.py adds, so it carries no
+    no-store -- a plain "Internal Server Error", with nothing of a session or a key in it. And
+    the exemption is by path, not method: the page's and the font's paths are left alone
+    whatever the method, a 405 included. It also takes app.py to install it -- an app around
+    the router alone (tests/unit/test_console_font_route.py) has no no-store.
     """
 
     def __init__(self, app: ASGIApp) -> None:
