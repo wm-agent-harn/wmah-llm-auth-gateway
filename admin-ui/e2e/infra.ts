@@ -7,19 +7,16 @@ import { join } from "node:path"
 
 import {
   docker,
-  ended,
   freePort,
-  ProbeFatal,
   publishedPort,
   startRedis as startLabelledRedis,
-  stopBackend,
+  waitForBackend,
   waitUntil,
   type Backend,
   type RedisLane,
 } from "../e2e-shared/infra.ts"
 import { SESSION_PATH } from "../src/lib/constants.ts"
 import {
-  BACKEND_START_TIMEOUT_MS,
   KEY_PREFIX,
   OPERATOR_NAMES,
   PG_APP_PASSWORD,
@@ -195,22 +192,11 @@ export async function startBackend(options: {
   })
   closeSync(logFd)
   const url = `http://127.0.0.1:${port}`
-  // By signal as well as by exit code, on both sides of the probe: see console-e2e/gateway.ts.
-  const alive = () => {
-    const end = ended(child)
-    if (end !== null)
-      throw new ProbeFatal(`the backend ${end}:\n${readFileSync(log, "utf-8")}`)
-  }
-  try {
-    await waitUntil("the backend", BACKEND_START_TIMEOUT_MS, async () => {
-      alive()
-      const ready = (await fetch(`${url}${SESSION_PATH}`)).status === 401
-      alive()
-      return ready
-    })
-  } catch (error) {
-    await stopBackend({ url, process: child, log })
-    throw error
-  }
-  return { url, process: child, log }
+  const backend: Backend = { url, process: child, log }
+  await waitForBackend(
+    "the backend",
+    backend,
+    async () => (await fetch(`${url}${SESSION_PATH}`)).status === 401
+  )
+  return backend
 }

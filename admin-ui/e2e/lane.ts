@@ -22,7 +22,6 @@ import {
 
 // What both lanes share (../e2e-shared/lane.ts), under the names this lane's files use.
 export {
-  BACKEND_START_TIMEOUT_MS,
   POLL_INTERVAL_MS,
   READY_TIMEOUT_MS,
   REDIS_IMAGE,

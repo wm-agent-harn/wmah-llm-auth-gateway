@@ -1,22 +1,11 @@
 // The real gateway behind the console lane, started the way an operator starts it.
 
 import { execFileSync, spawn } from "node:child_process"
-import { closeSync, openSync, readFileSync } from "node:fs"
+import { closeSync, openSync } from "node:fs"
 import { join } from "node:path"
 
-import {
-  ended,
-  freePort,
-  ProbeFatal,
-  stopBackend,
-  waitUntil,
-  type Backend,
-} from "../e2e-shared/infra.ts"
-import {
-  BACKEND_START_TIMEOUT_MS,
-  REPO_ROOT,
-  uvCacheDir,
-} from "../e2e-shared/lane.ts"
+import { freePort, waitForBackend, type Backend } from "../e2e-shared/infra.ts"
+import { REPO_ROOT, uvCacheDir } from "../e2e-shared/lane.ts"
 import {
   BROWSER_HOST,
   CONSOLE_KEY_PREFIX,
@@ -111,24 +100,10 @@ export async function startGateway(options: {
   closeSync(logFd)
   const url = `http://${LOOPBACK_HOST}:${port}`
   const gateway: Gateway = { url, origin, process: child, log }
-  // By signal as well as by exit code, and on both sides of the health probe: `uv` killed on
-  // its own leaves the python it started answering health checks for a lane whose gateway
-  // process is gone.
-  const alive = () => {
-    const end = ended(child)
-    if (end !== null)
-      throw new ProbeFatal(`the gateway ${end}:\n${readFileSync(log, "utf-8")}`)
-  }
-  try {
-    await waitUntil("the gateway", BACKEND_START_TIMEOUT_MS, async () => {
-      alive()
-      const healthy = (await fetch(`${url}${HEALTH_PATH}`)).ok
-      alive()
-      return healthy
-    })
-  } catch (error) {
-    await stopBackend(gateway)
-    throw error
-  }
+  await waitForBackend(
+    "the gateway",
+    gateway,
+    async () => (await fetch(`${url}${HEALTH_PATH}`)).ok
+  )
   return gateway
 }
