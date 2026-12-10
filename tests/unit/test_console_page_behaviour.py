@@ -941,6 +941,15 @@ def test_no_switch_is_restored_by_the_browser() -> None:
 
 # --- #83 ---------------------------------------------------------------------------------------
 
+SHOWN_IS_NEVER_SAVED = (
+    'document.querySelectorAll("input[type=password]").forEach(function (field) { '
+    'var token = field.getAttribute("autocomplete"); '
+    "new MutationObserver(function () { "
+    'field.setAttribute("autocomplete", field.type === "password" ? token : "off"); '
+    '}).observe(field, { attributes: true, attributeFilter: ["type"] }); });'
+)
+
+
 def test_the_teardown_leaves_the_sign_in_generation_alone() -> None:
     """Decided in #83, and the reason is the second-arrival arm.
 
@@ -984,3 +993,24 @@ def test_a_new_sign_in_starts_from_an_empty_view() -> None:
         assert step in shown, f"{step} is gone from showApp"
     assert 'var rows = $("key-rows");' in shown
     assert [shown.index(step) for step in steps] == sorted(shown.index(step) for step in steps)
+
+
+def test_a_password_shown_as_text_is_never_saved_with_the_page() -> None:
+    """Measured in Chromium 153 (#83): a field revealed as text had its value written into the
+    profile's Sessions/ file within seconds, and a killed browser never runs pagehide. Every
+    field delivered as a password carries autocomplete="off" while it is shown and its own
+    token again when masked, following the type attribute itself -- registered when the script
+    runs, inside no function but the wrapper, so every later type change goes through it."""
+    assert CODE.count('document.querySelectorAll("input[type=password]")') == 1
+    start = CODE.index('document.querySelectorAll("input[type=password]")')
+    opening = CODE.index("{", CODE.index("function (field)", start))
+    end = _closing_brace(CODE, opening) + len("});")
+    assert _normalised(CODE[start:end]) == SHOWN_IS_NEVER_SAVED, CODE[start:end]
+    wrapper = CODE.index('(function () {\n  "use strict";') + 1
+    enclosing = [begin for begin, body, close in _function_literals() if body <= start <= close]
+    assert enclosing == [wrapper], "the observer is set up inside a handler, not on load"
+    for field in PASSWORD_INPUTS:
+        token = re.search(r'\bautocomplete="([^"]*)"', _open_tag(field))
+        assert token and token.group(1) not in ("", "off"), (
+            f"#{field} has no token of its own to get back when it is masked again"
+        )

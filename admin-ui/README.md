@@ -61,3 +61,7 @@ a failure said is in the list reporter's output. Traces, screenshots and videos 
 direct `npx playwright test --config playwright.console.config.ts` run makes its own temp
 directory; teardown still deletes the artifacts, and Playwright's `.last-run.json` is left in
 it.) The admin lane keeps `trace: "retain-on-failure"` under `test-results/`.
+
+`session-restore.spec.ts` launches the full Chromium build itself, with a profile in a temp
+dir it deletes afterwards, kills it with SIGKILL and searches the profile for a password that
+was shown as text.

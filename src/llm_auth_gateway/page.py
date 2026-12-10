@@ -937,6 +937,25 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     });
   });
 
+  // A password field shown as text is an ordinary text field to the browser, and Chromium
+  // writes an ordinary text field's value into the session state it keeps on disk to restore
+  // a crashed or restarted browser -- within seconds of the keystroke (measured, #83:
+  // Chromium 153 with a persistent profile, killed with SIGKILL; the revealed password was in
+  // its Sessions/ file in plain UTF-16). pagehide below masks again, but a killed browser
+  // never fires it. A control whose autocomplete is "off" is never saved: the WHATWG
+  // standard says the user agent "should not remember the control's data" (4.10.19.7
+  // Autofill), and Chromium leaves such a control out of that state (measured, same probe).
+  // So each field delivered as a password carries "off" for exactly as long as it is shown,
+  // and gets its own token back when masked -- the token password managers read. It follows
+  // the type attribute itself rather than every place that sets it, so no place can forget:
+  // the switches, hideSecrets and the teardown all pass through here.
+  document.querySelectorAll("input[type=password]").forEach(function (field) {
+    var token = field.getAttribute("autocomplete");
+    new MutationObserver(function () {
+      field.setAttribute("autocomplete", field.type === "password" ? token : "off");
+    }).observe(field, { attributes: true, attributeFilter: ["type"] });
+  });
+
   // Leaving for another page, a reload or the back/forward cache: a page restored from that
   // cache comes back exactly as it was hidden, so what is cleared here is what it comes back
   // without. pagehide rather than unload or beforeunload: an unload listener on its own keeps
@@ -947,7 +966,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // field's type comes fresh from the markup, so a switch could load checked beside a masked
   // field. Every load starts both off, agreeing with the markup. Chromium restores form state
   // on a history navigation after this has run, and re-checked a switch that way (measured,
-  // #81), so both switches also carry autocomplete="off": such a control is never restored.
+  // #81), so both switches also carry autocomplete="off", which Chromium honours on a
+  // checkbox: the switch is not restored (measured, #81). That is Chromium's behaviour,
+  // not the standard's -- WHATWG lists autocomplete among the attributes that "must not be
+  // specified and do not apply" to a checkbox (4.10.5.1.15) -- so another browser may still
+  // restore a switch checked. What it can restore is a switch beside a masked field, never a
+  // password: a field shown as text is never saved (above). README records the reliance.
   $("login-show-password").checked = false;
   $("change-show-passwords").checked = false;
 

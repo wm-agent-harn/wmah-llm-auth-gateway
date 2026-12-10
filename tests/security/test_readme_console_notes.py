@@ -37,3 +37,17 @@ def test_readme_pins_the_log_redaction_contract() -> None:
     assert "lag_cs_" in boundary
     assert "lag_tp_" in boundary
     assert "extra=" in boundary
+
+
+def test_readme_records_what_the_show_password_switches_rely_on() -> None:
+    # #83 item 7. The switches' autocomplete="off" works by measured Chromium behaviour, not by
+    # the standard, which lists autocomplete as not applying to a checkbox. A reader deciding
+    # whether another browser is covered has to find that, and the section it cites.
+    readme = _read("README.md")
+    section = readme.split("### 개발자 콘솔 페이지 전달", 1)
+    assert len(section) == 2, "README lost its '개발자 콘솔 페이지 전달' section"
+    delivery = section[1].split("\n### ", 1)[0]
+
+    assert "4.10.5.1.15" in delivery
+    assert "must not be specified and do not apply" in delivery
+    assert "측정된 Chromium 동작에 기댑니다" in delivery
