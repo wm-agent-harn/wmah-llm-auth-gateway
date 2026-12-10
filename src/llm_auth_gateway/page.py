@@ -371,6 +371,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // without them, as the teardown left it. The status line too: the login click emptied
     // it, so whatever it says now an answer of the ended sign-in announced on the way -- a
     // revoke naming that person's key, the session-ended sentence -- not news for this one.
+    // Accepted with it: a password change of that sign-in answering inside the same window
+    // loses its sentence too; the next request of this sign-in finds out what it changed.
     var rows = $("key-rows");
     while (rows.firstChild) { rows.removeChild(rows.firstChild); }
     $("keys-empty").classList.remove("hidden");
