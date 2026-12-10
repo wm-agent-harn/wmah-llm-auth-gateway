@@ -97,6 +97,8 @@ NEW_HELPERS = (
     "openRevokeDialog",
     "hideSecretPanel",
     "hideSecrets",
+    "clearSignedInView",
+    "maskPasswordFields",
     "statusBadge",
     "expiryDate",
     "expiryCell",
@@ -139,15 +141,21 @@ TOP_LEVEL_LISTENER = re.compile(
     re.S,
 )
 FUNCTION_LITERAL = re.compile(r"\bfunction\b\s*[\w$]*\s*\([^)]*\)\s*\{")
-# `["a", "b"].forEach(function (id) { ... });`: how the script walks a list of field ids.
-FIELD_LOOP = re.compile(r"\[([^\[\]]*)\]\.forEach\(function \(id\) \{(.*?)\}\);", re.S)
+# `<list>.forEach(function (id) { ... });`: how the script walks a list of field ids -- one it
+# writes out in place, or one of its named lists below.
+FIELD_LOOP = re.compile(
+    r"(?:\[([^\[\]]*)\]|\b([A-Z][A-Z_]*))\.forEach\(function \(id\) \{(.*?)\}\);", re.S
+)
+# A list of ids the script names once (#86): `var NAME = ["a", "b"];`, or one made of a list
+# written out and another named list, `var NAME = ["a"].concat(OTHER);`.
+NAMED_LIST = re.compile(r"\bvar ([A-Z][A-Z_]*) = \[([^\[\]]*)\](?:\.concat\(([A-Z][A-Z_]*)\))?;")
 MASKED_TYPE = '"password";'
 SWITCHED_OFF = ".checked = false;"
 # Where the secret panel is hidden and its secret dropped (hideSecretPanel, the one place).
 PANEL_HIDDEN = '$("secret-box").classList.add("hidden")'
 SECRET_DROPPED = 'text($("secret-value"), "")'
 # What a sign-in leaves in the signed-in view (#83, #86): the teardown takes each down, and the
-# next sign-in clears each again before its view is shown.
+# next sign-in clears each again before its view is shown. The page writes them in one place.
 SIGNED_IN_LEFTOVERS = (
     PANEL_HIDDEN,
     SECRET_DROPPED,
@@ -239,13 +247,33 @@ def _assert_in_order(body: str, steps: tuple[str, ...], where: str) -> None:
     assert at == sorted(at), f"{where} no longer runs {steps} in this order"
 
 
+def _named_lists() -> dict[str, list[str]]:
+    """Every list of ids the script declares by name above its first request, resolved."""
+    found: dict[str, list[str]] = {}
+    for match in NAMED_LIST.finditer(HEAD):
+        name, written, joined = match.groups()
+        assert name not in found, f"{name} is declared twice"
+        found[name] = re.findall(r'"([\w-]+)"', written)
+        if joined is not None:
+            assert joined in found, f"{name} joins {joined}, which is not declared before it"
+            found[name] += found[joined]
+    return found
+
+
 def _walks(body: str) -> list[tuple[int, list[str], str]]:
     """(where it starts, the ids, what it does to each id) for every walk over a list of ids
-    in `body`."""
-    return [
-        (match.start(), re.findall(r'"([\w-]+)"', match.group(1)), match.group(2))
-        for match in FIELD_LOOP.finditer(body)
-    ]
+    in `body`, a named list resolved to the ids it holds."""
+    lists = _named_lists()
+    found = []
+    for match in FIELD_LOOP.finditer(body):
+        written, name, each = match.groups()
+        if name is None:
+            ids = re.findall(r'"([\w-]+)"', written)
+        else:
+            assert name in lists, f"{name} is walked but is not a list the page declares"
+            ids = lists[name]
+        found.append((match.start(), ids, each))
+    return found
 
 
 def _assigned(body: str, assignment: str) -> list[str]:
@@ -1168,6 +1196,60 @@ def test_the_teardown_takes_down_what_the_sign_in_left() -> None:
     teardown = _inlined(_without_guard_arm(_teardown_body()))
     for step in (*SIGNED_IN_LEFTOVERS, 'text($("login-error"), "");'):
         assert step in teardown, f"the teardown no longer does {step}"
+
+
+def test_one_definition_of_what_a_sign_in_leaves_serves_both_ends_of_it() -> None:
+    """#86: the list is written once, and the teardown, the next sign-in and leaving all use
+    it rather than a copy -- a step added to one place reaches every path that needs it.
+
+    What a sign-in leaves in its view is cleared by one helper both showApp and the teardown
+    call, and neither writes a step of it itself. Every password field and switch id is
+    written in exactly one list in the script, and the masking that leaving and the teardown
+    share is one helper both of them call."""
+    helpers = _helpers()
+    shown = _function_body("function showApp(session) {")
+    teardown = _without_guard_arm(_teardown_body())
+    leaving = _function_body("function hideSecrets() {")
+    holders = [
+        name
+        for name in _calls(shown) & _calls(teardown)
+        if all(step in _inlined(helpers[name]) for step in SIGNED_IN_LEFTOVERS)
+    ]
+    assert len(holders) == 1, f"what a sign-in leaves is cleared by {holders}, not by one helper"
+    for name, body in (("showApp", shown), ("returnToSignIn", teardown)):
+        for step in SIGNED_IN_LEFTOVERS:
+            assert step not in body, f"{name} writes {step} itself instead of through {holders[0]}"
+
+    script = CODE.split("<script>", 1)[1]
+    for field in (*PASSWORD_INPUTS, *PASSWORD_SWITCHES):
+        lists = [written for written in re.findall(r"\[([^\[\]]*)\]", script) if f'"{field}"' in written]
+        assert len(lists) == 1, f"#{field} is written in {len(lists)} lists in the script"
+
+    maskers = [
+        name
+        for name in _calls(leaving) & _calls(teardown)
+        if sorted(_typed_fields(_inlined(helpers[name]), MASKED_TYPE)) == sorted(PASSWORD_INPUTS)
+        and sorted(_assigned(_inlined(helpers[name]), SWITCHED_OFF)) == sorted(PASSWORD_SWITCHES)
+    ]
+    assert len(maskers) == 1, f"leaving and the teardown mask through {maskers}, not one helper"
+    for name, body in (("hideSecrets", leaving), ("returnToSignIn", teardown)):
+        assert not _typed_fields(body, MASKED_TYPE) and not _assigned(body, SWITCHED_OFF), (
+            f"{name} masks a field or a switch itself instead of through {maskers[0]}"
+        )
+
+
+def test_the_named_field_lists_are_never_changed_after_they_are_declared() -> None:
+    """A named list is only declared, walked or joined: a list shortened or replaced later
+    would let the checks above read one set of ids while the page walks another."""
+    lists = _named_lists()
+    assert {"PASSWORD_FIELDS", "CHANGE_PASSWORD_FIELDS", "SHOW_PASSWORD_SWITCHES"} <= lists.keys()
+    for name in lists:
+        uses = len(re.findall(rf"\b{name}\b", CODE))
+        declared = len(re.findall(rf"\bvar {name} = ", CODE))
+        walked = len(re.findall(rf"\b{name}\.forEach\(function \(id\) \{{", CODE))
+        joined = len(re.findall(rf"\.concat\({name}\);", CODE))
+        assert declared == 1, f"{name} is declared {declared} times"
+        assert uses == declared + walked + joined, f"{name} is used other than walked or joined"
 
 
 def test_a_password_shown_as_text_is_never_saved_with_the_page() -> None:

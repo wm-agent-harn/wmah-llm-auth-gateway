@@ -295,12 +295,36 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // holds the two equal. The days come from the server, so this page never reads its clock.
   var EXPIRING_SOON_DAYS = __CONSOLE_EXPIRING_SOON_DAYS__;
 
-  // Which sign-in a request belongs to. A response can outlive the session it was made
-  // under: two requests are outstanding when the session dies, the first refusal signs the
-  // person out, they sign in again from the form already on screen (#username is left
-  // filled on purpose), and the slower refusal then arrives carrying a 401 for a session
-  // that no longer exists. Acting on it would tear down a view whose cookie is perfectly
-  // good and announce that it is not -- a claim a reload would silently contradict.
+  // The page's password fields and the switches that show them, each id written once. The
+  // change form's three are shown together by its one switch; with the sign-in form's field
+  // they are every password field the page has, which a unit test holds against the markup.
+  var CHANGE_PASSWORD_FIELDS = ["current-password", "new-password", "new-password-confirm"];
+  var PASSWORD_FIELDS = ["password"].concat(CHANGE_PASSWORD_FIELDS);
+  var SHOW_PASSWORD_SWITCHES = ["login-show-password", "change-show-passwords"];
+
+  // Which sign-in something that settles later belongs to. A request made under a sign-in,
+  // and a clipboard write, read it before they start; an answer or a rejection that settles
+  // under another number is stale and is not acted on -- no sentence, no rows, no secret, no
+  // focus moved -- and handledSessionEnd reports a stale refusal as handled so its caller
+  // stays quiet too. Two statements move it, and nothing else may:
+  //  - showApp, as a sign-in starts. A response can outlive the session it was made under:
+  //    two requests are outstanding when the session dies, the first refusal signs the person
+  //    out, they sign in again from the form already on screen (#username is left filled on
+  //    purpose), and the slower refusal then arrives carrying a 401 for a session that no
+  //    longer exists. Acting on it would tear down a view whose cookie is perfectly good and
+  //    announce that it is not -- a claim a reload would silently contradict.
+  //  - the logout click, as a sign-in ends: at the click, not when the reload lands, so an
+  //    issue answer arriving before the reload cannot put its secret into the page (#81). A
+  //    logout the server does not grant keeps the view under the new number (the handler
+  //    says how).
+  // returnToSignIn leaves it alone, on purpose (#83). Until the next sign-in starts, the
+  // person at the sign-in form is the one whose requests are still answering, and some of
+  // those answers are what they most need to hear: a password change that went through after
+  // another request had already found the session gone is the only thing that says which
+  // password to sign in with now, and a revoke that took effect is the only record of
+  // something irreversible. Moving it there would make every one of them stale. What such an
+  // answer writes into the hidden view -- rows, an error line, a secret -- showApp clears
+  // (clearSignedInView) before the next sign-in is shown.
   var signedInGeneration = 0;
 
   // The revoke dialog's two pieces of state. pendingRevoke is the kid the open dialog asks
@@ -361,23 +385,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   function showApp(session) {
     signedInGeneration += 1;
-    // An issue answer that lands after a teardown but before the next sign-in still carries
-    // the old generation and writes its secret into the hidden panel; whoever signs in next
-    // on this tab must not find it there.
-    hideSecretPanel();
-    // The same goes for every other answer of that sign-in that lands at the sign-in form
-    // (returnToSignIn says why they are let through): a key list renders its rows and a
-    // refusal writes its error line, all into the hidden view. The next sign-in starts
-    // without them, as the teardown left it. The status line too: the login click emptied
-    // it, so whatever it says now an answer of the ended sign-in announced on the way -- a
-    // revoke naming that person's key, the session-ended sentence -- not news for this one.
-    // Accepted with it: a password change of that sign-in answering inside the same window
-    // loses its sentence too; the next request of this sign-in finds out what it changed.
-    var rows = $("key-rows");
-    while (rows.firstChild) { rows.removeChild(rows.firstChild); }
-    $("keys-empty").classList.remove("hidden");
-    text($("issue-error"), "");
-    text($("password-error"), "");
+    // Whoever signs in next on this tab starts without what the ended sign-in's late answers
+    // wrote into the hidden view (signedInGeneration says why they are let through), as the
+    // teardown left it.
+    clearSignedInView();
+    // The status line too: the login click emptied it, so whatever it says now an answer of
+    // the ended sign-in announced on the way -- a revoke naming that person's key, the
+    // session-ended sentence -- not news for this one. Accepted with it: a password change of
+    // that sign-in answering inside the same window loses its sentence too; the next request
+    // of this sign-in finds out what it changed.
     text($("page-status"), "");
     text($("who"), session.username + " (" + session.team + ")");
     $("session-bar").classList.remove("hidden");
@@ -389,16 +405,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // Tears the signed-in view down without reloading, because a reload would discard the very
   // message that explains why the user is back at the sign-in form.
   //
-  // It leaves signedInGeneration alone, on purpose (#83). The generation tells one sign-in
-  // from the next, and the next starts in showApp. Until then the person at this form is the
-  // one whose requests are still answering, and some of those answers are what they most
-  // need to hear: a password change that went through after another request had already
-  // found the session gone is the only thing that says which password to sign in with now,
-  // and a revoke that took effect is the only record of something irreversible. They arrive
-  // as the second arrival below, or through announce, and add their sentence. Moving the
-  // generation here would make every one of them stale and that arm unreachable. What such an
-  // answer writes into the hidden view -- rows, an error line, a secret -- showApp clears
-  // before the next sign-in is shown.
+  // It leaves signedInGeneration alone, on purpose (#83; the declaration says why). The later
+  // answers of the sign-in it tears down arrive as the second arrival below, or through
+  // announce, and add their sentence; moving the generation here would make that arm
+  // unreachable.
   function returnToSignIn(message) {
     // Four paths reach here now, and nothing disables a button while its request is in
     // flight or cancels one after the view is gone: an outstanding Issue and a confirmed
@@ -417,22 +427,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     $("session-bar").classList.add("hidden");
     $("login-panel").classList.remove("hidden");
 
-    var rows = $("key-rows");
-    while (rows.firstChild) { rows.removeChild(rows.firstChild); }
-    $("keys-empty").classList.remove("hidden");
-
-    hideSecretPanel();
-    text($("issue-error"), "");
+    clearSignedInView();
     text($("login-error"), "");
-    text($("password-error"), "");
 
     // A field left showing its text would show the next person typing here what they type.
-    ["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {
+    PASSWORD_FIELDS.forEach(function (id) {
       $(id).value = "";
-      $(id).type = "password";
     });
-    $("login-show-password").checked = false;
-    $("change-show-passwords").checked = false;
+    maskPasswordFields();
 
     announce(message);
     // Whatever had focus is inside the view this just tore down -- the Revoke button that
@@ -510,16 +512,38 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     text($("copy-button"), "복사");
   }
 
+  // What a sign-in leaves in the signed-in view, in one place: the secret panel, the key rows
+  // (the empty-state line comes back in their place) and the error lines of the two forms in
+  // it. The teardown takes them down, and showApp clears them again before the next sign-in
+  // is shown, because a late answer of the ended sign-in can write into the hidden view: an
+  // issue answer landing after a teardown still carries the old generation and puts its
+  // secret into the hidden panel.
+  function clearSignedInView() {
+    hideSecretPanel();
+    var rows = $("key-rows");
+    while (rows.firstChild) { rows.removeChild(rows.firstChild); }
+    $("keys-empty").classList.remove("hidden");
+    text($("issue-error"), "");
+    text($("password-error"), "");
+  }
+
+  // Every password field back to type=password and both switches off, so each switch agrees
+  // with the fields it shows. The autocomplete observer below follows each type change.
+  function maskPasswordFields() {
+    PASSWORD_FIELDS.forEach(function (id) {
+      $(id).type = "password";
+    });
+    SHOW_PASSWORD_SWITCHES.forEach(function (id) {
+      $(id).checked = false;
+    });
+  }
+
   // What leaving the page must not leave on screen: the one-time secret, and a password shown
   // as text. Logout and pagehide call it. returnToSignIn masks the same fields and blanks them
   // too, because someone signs in at that form next; leaving only has to stop showing them.
   function hideSecrets() {
     hideSecretPanel();
-    ["password", "current-password", "new-password", "new-password-confirm"].forEach(function (id) {
-      $(id).type = "password";
-    });
-    $("login-show-password").checked = false;
-    $("change-show-passwords").checked = false;
+    maskPasswordFields();
   }
 
   // Shape and word for a key's status. 만료 임박 is the admin app's rule: active, and the
@@ -696,9 +720,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   });
 
   $("logout-button").addEventListener("click", function () {
-    // The sign-in ends here, not when the reload lands: every answer still in flight is from
-    // now on stale, so an issue answer arriving before the reload cannot put its secret into
-    // the page. What is already on screen goes too, before the request leaves.
+    // The sign-in ends here, not when the reload lands (signedInGeneration says why). What is
+    // already on screen goes too, before the request leaves.
     signedInGeneration += 1;
     hideSecrets();
     var generation = signedInGeneration;
@@ -937,7 +960,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   $("change-show-passwords").addEventListener("change", function () {
     var type = $("change-show-passwords").checked ? "text" : "password";
-    ["current-password", "new-password", "new-password-confirm"].forEach(function (id) {
+    CHANGE_PASSWORD_FIELDS.forEach(function (id) {
       $(id).type = type;
     });
   });
@@ -953,7 +976,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // So each field delivered as a password carries "off" for exactly as long as it is shown,
   // and gets its own token back when masked -- the token password managers read. It follows
   // the type attribute itself rather than every place that sets it, so no place can forget:
-  // the switches, hideSecrets and the teardown all pass through here.
+  // the switches and maskPasswordFields (leaving and the teardown) all pass through here.
   document.querySelectorAll("input[type=password]").forEach(function (field) {
     var token = field.getAttribute("autocomplete");
     new MutationObserver(function () {
@@ -977,8 +1000,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // specified and do not apply" to a checkbox (4.10.5.1.15) -- so another browser may still
   // restore a switch checked. What it can restore is a switch beside a masked field, never a
   // password: a field shown as text is never saved (above). README records the reliance.
-  $("login-show-password").checked = false;
-  $("change-show-passwords").checked = false;
+  SHOW_PASSWORD_SWITCHES.forEach(function (id) {
+    $(id).checked = false;
+  });
 
   // A live session means the page can go straight to the key list.
   api("/console/session").then(function (response) {
