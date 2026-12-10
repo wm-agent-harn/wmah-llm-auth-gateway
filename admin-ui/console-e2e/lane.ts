@@ -71,6 +71,10 @@ export const JSON_MEDIA_TYPE = "application/json"
 export const ADMIN_SECRETS_PATH = "/admin/secrets"
 // What every console answer but the page and its font carries (routers/console.py, #83).
 export const NO_STORE = "no-store"
+// What the page's CSP header adds to the policy its meta element carries: the one directive a
+// meta CSP cannot hold (page.py CONSOLE_PAGE_HEADER_CSP, #83).
+export const FRAME_ANCESTORS_NONE = "frame-ancestors 'none'"
+export const META_CSP = 'meta[http-equiv="Content-Security-Policy"]'
 
 export const SESSION_ENDED =
   "session이 더 이상 유효하지 않습니다. 다시 로그인하세요."
