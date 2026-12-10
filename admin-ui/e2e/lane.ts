@@ -10,9 +10,28 @@
 // skipped instead; anything else is refused, so a typo cannot quietly switch the
 // requirement off.
 
-import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
+
+import {
+  laneRequired as requiredBy,
+  REPO_ROOT,
+  runtimeProblems,
+  UI_ROOT,
+} from "../e2e-shared/lane.ts"
+
+// What both lanes share (../e2e-shared/lane.ts), under the names this lane's files use.
+export {
+  BACKEND_START_TIMEOUT_MS,
+  POLL_INTERVAL_MS,
+  READY_TIMEOUT_MS,
+  REDIS_IMAGE,
+  REPO_ROOT,
+  runtimeProblems,
+  SETTLE_MS,
+  UI_ROOT,
+  uvCacheDir,
+} from "../e2e-shared/lane.ts"
 
 export const REQUIRE_E2E_ENV = "LAG_ADMIN_REQUIRE_E2E"
 export const MIGRATION_DIR_ENV = "WMAH_DATA_MIGRATION_DIR"
@@ -20,12 +39,9 @@ export const V003 = "V003__lag_audit_schema.sql"
 // Set by global setup for the test workers: the running lane, as JSON.
 export const LANE_STATE_ENV = "LAG_ADMIN_UI_E2E_LANE"
 
-export const UI_ROOT = resolve(import.meta.dirname, "..")
-export const REPO_ROOT = resolve(UI_ROOT, "..")
 export const UI_DIST = resolve(UI_ROOT, "dist")
 const DEFAULT_MIGRATION_DIR = resolve(REPO_ROOT, "..", "wmah-data", "migration")
 
-export const REDIS_IMAGE = process.env.LAG_TEST_REDIS_IMAGE || "redis:7-alpine"
 export const POSTGRES_IMAGE =
   process.env.LAG_TEST_POSTGRES_IMAGE || "postgres:17"
 
@@ -49,14 +65,6 @@ export const PG_DATABASE = "wm_db"
 export const PG_SUPERUSER_PASSWORD = "pg_root_e2e_pw"
 export const PG_APP_ROLE = "wm_user"
 export const PG_APP_PASSWORD = "wm_user_e2e_pw"
-
-// --- timings ---------------------------------------------------------------------------------
-
-export const READY_TIMEOUT_MS = 120_000
-export const BACKEND_START_TIMEOUT_MS = 60_000
-export const POLL_INTERVAL_MS = 250
-// How long a test waits for a request it is checking did NOT happen to have landed.
-export const SETTLE_MS = 1_500
 
 // --- the running lane ---------------------------------------------------------------------
 
@@ -84,20 +92,9 @@ export function migrationFile(): string {
   return join(raw ? resolve(raw) : DEFAULT_MIGRATION_DIR, V003)
 }
 
-/** Whether `flagEnv` makes a lane that cannot run a failure. The console lane
- * (console-e2e/) asks the same question of its own flag. */
-export function laneRequired(flagEnv: string = REQUIRE_E2E_ENV): boolean {
-  const flag = (process.env[flagEnv] ?? "").trim()
-  if (flag === "1") return true
-  if (flag === "" || flag === "0") return false
-  throw new Error(
-    `${flagEnv} must be '1', '0' or unset (got ${JSON.stringify(flag)})`
-  )
-}
-
-function commandWorks(command: string, args: string[]): boolean {
-  const result = spawnSync(command, args, { stdio: "ignore" })
-  return result.error === undefined && result.status === 0
+/** Whether a lane that cannot run is a failure, by this lane's flag. */
+export function laneRequired(): boolean {
+  return requiredBy(REQUIRE_E2E_ENV)
 }
 
 /** Everything the lane needs that is missing, as sentences; empty when it can run. */
@@ -107,28 +104,4 @@ export async function laneProblems(): Promise<string[]> {
   if (!existsSync(migration))
     problems.push(`no ${migration} (set ${MIGRATION_DIR_ENV})`)
   return problems
-}
-
-/** What every browser lane here stands on — docker, uv and the Playwright chromium build —
- * that is missing. The console lane (console-e2e/) needs no migration, so it asks only this. */
-export async function runtimeProblems(): Promise<string[]> {
-  const problems: string[] = []
-  if (!commandWorks("docker", ["--version"])) {
-    problems.push("docker is not installed")
-  } else if (!commandWorks("docker", ["info"])) {
-    problems.push("the docker daemon is unavailable")
-  }
-  if (!commandWorks("uv", ["--version"]))
-    problems.push("uv is not installed (the backend runs via `uv run`)")
-  const { chromium } = await import("@playwright/test")
-  if (!existsSync(chromium.executablePath())) {
-    problems.push(
-      "the Playwright chromium build is not installed (npx playwright install chromium)"
-    )
-  }
-  return problems
-}
-
-export function uvCacheDir(): string {
-  return execFileSync("uv", ["cache", "dir"], { encoding: "utf-8" }).trim()
 }

@@ -1,20 +1,27 @@
 // The real gateway behind the console lane, started the way an operator starts it.
 
-import { spawn } from "node:child_process"
+import { execFileSync, spawn } from "node:child_process"
 import { closeSync, openSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 
 import {
+  ended,
   freePort,
   ProbeFatal,
   stopBackend,
   waitUntil,
   type Backend,
-} from "../e2e/infra.ts"
-import { BACKEND_START_TIMEOUT_MS, REPO_ROOT, uvCacheDir } from "../e2e/lane.ts"
+} from "../e2e-shared/infra.ts"
+import {
+  BACKEND_START_TIMEOUT_MS,
+  REPO_ROOT,
+  uvCacheDir,
+} from "../e2e-shared/lane.ts"
 import {
   BROWSER_HOST,
   CONSOLE_KEY_PREFIX,
+  EXPIRING_SOON_CONSTANT,
+  EXPIRING_SOON_MODULE,
   GATEWAY_ENV_PREFIX,
   GATEWAY_LOG,
   HEALTH_PATH,
@@ -23,6 +30,31 @@ import {
 } from "./lane.ts"
 
 export type Gateway = Backend & { origin: string }
+
+/** The gateway's expiring-soon threshold, from the same package and interpreter the lane's
+ * gateway runs (a PYTHONPATH the run sets reaches both). */
+export function expiringSoonDays(): number {
+  const printed = execFileSync(
+    "uv",
+    [
+      "run",
+      "python",
+      "-c",
+      `from ${EXPIRING_SOON_MODULE} import ${EXPIRING_SOON_CONSTANT}; print(${EXPIRING_SOON_CONSTANT})`,
+    ],
+    {
+      cwd: REPO_ROOT,
+      encoding: "utf-8",
+      env: { ...process.env, UV_CACHE_DIR: uvCacheDir() },
+    }
+  ).trim()
+  const days = Number(printed)
+  if (!Number.isInteger(days) || days < 1)
+    throw new Error(
+      `${EXPIRING_SOON_MODULE}.${EXPIRING_SOON_CONSTANT} is not a day count: ${printed}`
+    )
+  return days
+}
 
 export async function startGateway(options: {
   workDir: string
@@ -79,14 +111,20 @@ export async function startGateway(options: {
   closeSync(logFd)
   const url = `http://${LOOPBACK_HOST}:${port}`
   const gateway: Gateway = { url, origin, process: child, log }
+  // By signal as well as by exit code, and on both sides of the health probe: `uv` killed on
+  // its own leaves the python it started answering health checks for a lane whose gateway
+  // process is gone.
+  const alive = () => {
+    const end = ended(child)
+    if (end !== null)
+      throw new ProbeFatal(`the gateway ${end}:\n${readFileSync(log, "utf-8")}`)
+  }
   try {
     await waitUntil("the gateway", BACKEND_START_TIMEOUT_MS, async () => {
-      if (child.exitCode !== null) {
-        throw new ProbeFatal(
-          `the gateway exited (${child.exitCode}):\n${readFileSync(log, "utf-8")}`
-        )
-      }
-      return (await fetch(`${url}${HEALTH_PATH}`)).ok
+      alive()
+      const healthy = (await fetch(`${url}${HEALTH_PATH}`)).ok
+      alive()
+      return healthy
     })
   } catch (error) {
     await stopBackend(gateway)

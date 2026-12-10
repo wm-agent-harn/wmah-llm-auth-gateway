@@ -1,14 +1,33 @@
+import { mkdtempSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+
 import { defineConfig, devices } from "@playwright/test"
+
+import {
+  CONSOLE_OUTPUT_DIR_ENV,
+  CONSOLE_OUTPUT_DIR_PREFIX,
+} from "./console-e2e/lane.ts"
 
 // The developer console's browser lane (#81): the real gateway over a throwaway Redis
 // (console-e2e/global-setup.ts), driven at /console. Kept apart from playwright.config.ts,
 // whose testDir is ./e2e, so neither lane collects the other's specs. One worker, in order:
 // the specs share one gateway and read its one log.
 const BFCACHE_SPEC = "bfcache.spec.ts"
+// Failure artifacts go here, not to admin-ui/test-results/: an error-context.md holds the
+// failing page's text, the run's throwaway secrets among it. The runner (console-e2e/run-lane.ts)
+// hands over a temp directory and removes it once Playwright exits; a direct
+// `playwright test --config` run makes one here instead, by the first process to load this
+// file, and the workers that load it again inherit it. Either way global teardown deletes what
+// the tests wrote into it (console-e2e/global-setup.ts).
+const outputDir = (process.env[CONSOLE_OUTPUT_DIR_ENV] ??= mkdtempSync(
+  join(tmpdir(), CONSOLE_OUTPUT_DIR_PREFIX)
+))
 
 export default defineConfig({
   testDir: "./console-e2e",
   testMatch: "*.spec.ts",
+  outputDir,
   globalSetup: "./console-e2e/global-setup.ts",
   fullyParallel: false,
   workers: 1,
@@ -17,9 +36,11 @@ export default defineConfig({
   timeout: 60_000,
   reporter: [["list"]],
   use: {
-    // No traces: these pages hold one-time secrets and passwords, and a trace would write
-    // them into test-results/.
+    // No traces, screenshots or videos: these pages hold one-time secrets and passwords, and
+    // each would write them to disk.
     trace: "off",
+    screenshot: "off",
+    video: "off",
   },
   projects: [
     {

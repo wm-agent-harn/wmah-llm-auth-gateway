@@ -1,6 +1,5 @@
 // Issuing, copying, closing and revoking keys, and the expiring-soon badge.
 
-import { EXPIRING_SOON_DAYS } from "../src/lib/constants.ts"
 import {
   adminIssueKey,
   countRequests,
@@ -136,14 +135,16 @@ test("a key inside the expiring-soon window wears 만료 임박, one day longer 
   account,
   seen,
 }) => {
-  // The console cannot choose a lifetime; the admin API can, for this account's keys.
+  // The console cannot choose a lifetime; the admin API can, for this account's keys. The
+  // threshold is the gateway's own (page.py), read by global setup -- never the admin app's.
+  const soonDays = lane.expiringSoonDays
   const soon = await adminIssueKey(lane, seen, account, {
     project: SOON_PROJECT,
-    ttlDays: EXPIRING_SOON_DAYS,
+    ttlDays: soonDays,
   })
   const later = await adminIssueKey(lane, seen, account, {
     project: LATER_PROJECT,
-    ttlDays: EXPIRING_SOON_DAYS + 1,
+    ttlDays: soonDays + 1,
   })
   await openConsole(page, lane)
   await signIn(page, account, seen)
@@ -151,11 +152,9 @@ test("a key inside the expiring-soon window wears 만료 임박, one day longer 
   const soonRow = page.locator("#key-rows tr", { hasText: soon.kid })
   const laterRow = page.locator("#key-rows tr", { hasText: later.kid })
   await expect(soonRow.locator(".badge")).toHaveText(EXPIRING_LABEL)
-  await expect(soonRow.locator(".expiry-left")).toHaveText(
-    `${EXPIRING_SOON_DAYS}일 남음`
-  )
+  await expect(soonRow.locator(".expiry-left")).toHaveText(`${soonDays}일 남음`)
   await expect(laterRow.locator(".badge")).toHaveText(ACTIVE_LABEL)
   await expect(laterRow.locator(".expiry-left")).toHaveText(
-    `${EXPIRING_SOON_DAYS + 1}일 남음`
+    `${soonDays + 1}일 남음`
   )
 })

@@ -21,9 +21,16 @@ Without one of them `npm run e2e` reports the lane as SKIPPED and exits 0;
 stream (`<prefix>:usage:stream`): actor `{kind: admin_ui, id: <operator>}` and the app's
 own route.
 
-The console lane (#81) shares this toolchain and the docker, Redis and process helpers in
-`e2e/`, and has its own config (`playwright.console.config.ts`), global setup, runner and
-flag, so neither lane collects the other's specs. It starts the
+The console lane (#81) shares this toolchain, and has its own config
+(`playwright.console.config.ts`), global setup, runner and flag, so neither lane collects the
+other's specs. What both lanes stand on — the docker, Redis and process plumbing, the timings,
+the flag check and the availability check — lives in `e2e-shared/`, which belongs to neither;
+the console lane imports nothing from `e2e/` or `src/` (#83), so the gateway's console is
+never tested through the admin app's code, and ESLint (`no-restricted-imports`) refuses such
+an import in `console-e2e/`, `e2e-shared/` and the console config. Its expiring-soon
+threshold comes from the gateway's own `CONSOLE_EXPIRING_SOON_DAYS`, read by global setup
+from the package the lane runs. Both lanes stop a backend that dies while starting at once,
+with its log, whether it exited or was killed by a signal. It starts the
 gateway with `uv run uvicorn --factory llm_auth_gateway.app:create_app` over a docker Redis,
 with a provider key, pepper and admin token generated for the run and never written to disk,
 and makes its console accounts and keys through the gateway's admin API. It needs docker,
@@ -36,3 +43,21 @@ teardown checks it again for the run's provider key, pepper and admin token and 
 in the work dir the run prints. The back/forward-cache spec runs in its own project on the
 full Chromium build (`channel: "chromium"`), because Playwright's headless shell never uses
 that cache.
+
+| Lane | Container label | Cleanup |
+|---|---|---|
+| Admin app (`npm run e2e`) | `lag-admin-ui-e2e=1` | Global teardown removes each container it started, by id |
+| Developer console (`npm run e2e:console`) | `lag-console-e2e=<run id>` — a UUID per run | Global teardown removes every container carrying the run's label, so a container whose id never reached the lane goes too, and a concurrent run's are left alone |
+
+`docker ps -a --filter label=lag-admin-ui-e2e` and `docker ps -a --filter label=lag-console-e2e`
+list what either lane left behind.
+
+**Failure artifacts and secrets.** Playwright writes a failing test's `error-context.md` — the
+page's text, which in the console lane can hold the run's throwaway secrets and passwords — into
+its output directory. The console lane's output directory is a temp directory of the run's own
+(`LAG_CONSOLE_E2E_OUTPUT_DIR`, created by the runner), never `admin-ui/test-results/`; global
+teardown deletes the artifacts and the runner deletes the directory once Playwright exits. What
+a failure said is in the list reporter's output. Traces, screenshots and videos are off. (A
+direct `npx playwright test --config playwright.console.config.ts` run makes its own temp
+directory; teardown still deletes the artifacts, and Playwright's `.last-run.json` is left in
+it.) The admin lane keeps `trace: "retain-on-failure"` under `test-results/`.

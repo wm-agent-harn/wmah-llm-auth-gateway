@@ -26,6 +26,7 @@ export default defineConfig([
     // Playwright, not React: fixtures are `async ({}, use) => …`, and `use` is not a hook.
     files: [
       'e2e/**/*.ts',
+      'e2e-shared/**/*.ts',
       'console-e2e/**/*.ts',
       'playwright.config.ts',
       'playwright.console.config.ts',
@@ -36,6 +37,25 @@ export default defineConfig([
     rules: {
       'react-hooks/rules-of-hooks': 'off',
       'no-empty-pattern': 'off',
+    },
+  },
+  {
+    // The developer console's lane tests the gateway, not the admin app (#83): it and the
+    // plumbing both lanes share import nothing from the admin app's sources or its lane.
+    files: ['console-e2e/**/*.ts', 'e2e-shared/**/*.ts', 'playwright.console.config.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['**/src/**', '**/e2e/**', '@/**'],
+              message:
+                'the console lane and e2e-shared/ must not depend on the admin app or its lane',
+            },
+          ],
+        },
+      ],
     },
   },
 ])
