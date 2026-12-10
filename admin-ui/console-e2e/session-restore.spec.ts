@@ -63,6 +63,8 @@ const SAVE_TIMEOUT_MS = 30_000
 // What each encoding of a value looks like in a file: Chromium pickles page state as UTF-16.
 const ENCODINGS = ["utf8", "utf16le"] as const
 const SHOWN = "text"
+// The sign-in form's password field: the one the change-password switch leaves alone.
+const SIGN_IN_PASSWORD = "password"
 
 type Started = { chrome: ChildProcess; browser?: Browser }
 type Launched = { browser: Browser; page: Page; chrome: ChildProcess }
@@ -172,8 +174,12 @@ const restoreTest = test.extend<{ persistent: Persistent }>({
     try {
       await use({ profile, launch: () => launch(profile, csp, started) })
     } finally {
-      for (const entry of started) await kill(entry)
-      rmSync(profile, { recursive: true, force: true })
+      // The profile goes even if a kill fails: it holds what the test typed.
+      try {
+        for (const entry of started) await kill(entry).catch(() => undefined)
+      } finally {
+        rmSync(profile, { recursive: true, force: true })
+      }
     }
   },
 })
@@ -246,7 +252,7 @@ restoreTest(
     await openConsole(page, lane)
     const tokens = await tokensOf(page)
     await page.check("#login-show-password")
-    expect(await expectAutocompletes(page, tokens)).toContain("password")
+    expect(await expectAutocompletes(page, tokens)).toEqual([SIGN_IN_PASSWORD])
     await page.uncheck("#login-show-password")
     expect(
       await expectAutocompletes(page, tokens),
@@ -254,8 +260,11 @@ restoreTest(
     ).toEqual([])
     await page.check("#login-show-password")
     const revealed = newPassword(seen)
-    await page.fill("#password", revealed)
-    await expect(page.locator("#password")).toHaveJSProperty("type", SHOWN)
+    await page.fill(`#${SIGN_IN_PASSWORD}`, revealed)
+    await expect(page.locator(`#${SIGN_IN_PASSWORD}`)).toHaveJSProperty(
+      "type",
+      SHOWN
+    )
 
     const control = await savedThenKilled(
       launched,
@@ -289,9 +298,12 @@ restoreTest(
     await page.check("#change-show-passwords")
     const revealed = newPassword(seen)
     await page.fill("#new-password", revealed)
-    const shown = await expectAutocompletes(page, tokens)
-    expect(shown).toContain("current-password")
-    expect(shown).toContain("new-password")
+    // The switch shows every password field but the sign-in form's own.
+    expect((await expectAutocompletes(page, tokens)).sort()).toEqual(
+      passwordFields(page)
+        .filter((id) => id !== SIGN_IN_PASSWORD)
+        .sort()
+    )
 
     const control = await savedThenKilled(
       launched,
