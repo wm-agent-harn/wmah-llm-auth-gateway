@@ -323,7 +323,9 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 | 개발자 콘솔 브라우저 E2E | `cd admin-ui && LAG_CONSOLE_REQUIRE_E2E=1 npm run e2e:console` |
 
 Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
-없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다.
+없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다. 단 `tests/integration/test_console_no_store.py`는
+Redis를 `REPLICAOF`로 강등하는 시험이 있어(서버 전체가 바뀝니다) 두 변수와 관계없이 **언제나 직접 띄운 컨테이너**를
+쓰므로 Docker가 필요하고, Docker가 없으면 `AC-6 BLOCKED`로 SKIP합니다.
 
 관리 앱의 감사 검색 테스트와 브라우저 E2E는 `wmah-data`의 `V003__lag_audit_schema.sql`을
 형제 체크아웃(`../wmah-data/migration`) 또는 `WMAH_DATA_MIGRATION_DIR`에서 읽습니다. 그 파일이나

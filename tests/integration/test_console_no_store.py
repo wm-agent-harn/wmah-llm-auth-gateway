@@ -26,7 +26,7 @@ from redis import Redis
 
 from llm_auth_gateway.page import CONSOLE_FONT_PATH
 from llm_auth_gateway.routers import console
-from tests.conftest import EXTERNAL_REDIS_URL_ENVS, UNUSED_REDIS_URL, external_redis_url
+from tests.conftest import UNUSED_REDIS_URL
 from tests.integration.test_console_keys import issue, sign_in
 from tests.integration.test_console_origin import without_origin
 from tests.integration.test_console_session import create_account, login
@@ -42,6 +42,8 @@ UNKNOWN_KID = "kid0000000000001"
 PATH_PARAMETER = re.compile(r"\{[^}]+\}")
 WRONG_PASSWORD = "not-the-password-0"
 TOO_SHORT = "short"
+# A Redis URL that is not the one under test: what the guard below compares against.
+SOME_OTHER_REDIS_URL = "redis://127.0.0.1:2/0"
 
 
 def _cache_control(response) -> str | None:
@@ -62,18 +64,18 @@ def redis_url(redis_container_url: str) -> str:
 
 
 @contextmanager
-def _demoted(redis_url: str) -> Iterator[None]:
+def _demoted(redis_url: str, *, started: str) -> Iterator[None]:
     """The test Redis demoted to a replica of a master that does not exist, then promoted back.
 
     A real Redis refusing writes the way a failed-over master does: every write answers
     READONLY until it is the master again. Its data stays, because a replica replaces its data
     only after a sync with its master, and this master never answers. REPLICAOF changes the
-    whole server, so a Redis the environment names is refused before anything is sent to it.
+    whole server, so only `started` -- the Redis this run started itself -- is taken; any other
+    URL, however it names a server, is refused before anything is sent to it.
     """
-    if redis_url == external_redis_url():
+    if redis_url != started:
         raise RuntimeError(
-            f"refusing REPLICAOF on the Redis {' / '.join(EXTERNAL_REDIS_URL_ENVS)} names: "
-            "this run did not start it, and others may share it"
+            "refusing REPLICAOF on a Redis this run did not start: others may share it"
         )
     unreachable = urlsplit(UNUSED_REDIS_URL)
     client = Redis.from_url(redis_url)
@@ -159,25 +161,27 @@ def test_a_busy_console_answers_no_store(make_client, capture_upstream) -> None:
     _assert_no_store(response, "a busy login")
 
 
-def test_demoting_refuses_a_redis_the_environment_names(monkeypatch) -> None:
+def test_demoting_refuses_a_redis_this_run_did_not_start() -> None:
     """The guard, not the module's fixture, is what keeps REPLICAOF off a shared Redis should
-    a later test here take the suite's redis_url again: it refuses before connecting."""
-    monkeypatch.setenv(EXTERNAL_REDIS_URL_ENVS[0], UNUSED_REDIS_URL)
+    a later test here take the suite's redis_url again: it takes only the Redis this run
+    started, and refuses anything else before connecting."""
     # Anything raised is caught, so that without the guard the connection error REPLICAOF
     # meets on this unused port is reported as the attempt it is.
-    with pytest.raises(Exception) as raised:
-        with _demoted(UNUSED_REDIS_URL):
-            pass
+    refused = _demoted(UNUSED_REDIS_URL, started=SOME_OTHER_REDIS_URL)
+    with pytest.raises(Exception) as raised, refused:
+        pass
     assert isinstance(raised.value, RuntimeError), f"REPLICAOF was attempted: {raised.value!r}"
-    assert "this run did not start it" in str(raised.value)
+    assert "this run did not start" in str(raised.value)
 
 
-def test_the_failover_answer_app_py_renders_is_no_store(app_client, redis_url) -> None:
+def test_the_failover_answer_app_py_renders_is_no_store(
+    app_client, redis_url, redis_container_url
+) -> None:
     """The 503 a Redis failover produces is rendered by an app-level exception handler, not by
     the route -- the case a per-route header would miss."""
     client, _upstream, _settings = app_client
     sign_in(client)
-    with _demoted(redis_url):
+    with _demoted(redis_url, started=redis_container_url):
         response = client.post("/console/logout")
     assert response.status_code == 503, response.text
     assert response.json()["detail"]["condition"] == "temporary"

@@ -197,7 +197,7 @@ def redis_container_url() -> str:
         _wait_for_redis(url)
         yield url
     except Exception as exc:
-        pytest.skip(f"AC-6 BLOCKED: real Redis is unavailable: {exc}")
+        pytest.skip(f"AC-6 BLOCKED: no Redis container could be started: {exc}")
     finally:
         if container is not None:
             try:
