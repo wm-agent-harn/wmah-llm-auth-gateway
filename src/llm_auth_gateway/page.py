@@ -34,15 +34,15 @@ CONSOLE_EXPIRING_SOON_DAYS: Final = 7
 #
 # The password-policy numbers, the expiry threshold and the font path are placeholders
 # substituted below rather than interpolated: this body is mostly JavaScript, and an f-string
-# would have to escape every brace in it. The two CSP hashes are placeholders too, filled in
-# last, from the page those substitutions produce.
+# would have to escape every brace in it. The CSP is a placeholder too, filled in last with
+# CONSOLE_PAGE_CSP, whose two hashes are taken from the page those substitutions produce.
 _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 <html lang="ko">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src __CONSOLE_SCRIPT_HASH__; style-src __CONSOLE_STYLE_HASH__; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'">
+      content="__CONSOLE_CSP__">
 <title>LAG 개발자 콘솔</title>
 <style>
   @font-face { font-family: "Pretendard Std Variable"; src: url("__CONSOLE_FONT_PATH__") format("woff2"); font-weight: 45 920; font-display: swap; }
@@ -976,10 +976,28 @@ _CONSOLE_PAGE_FILLED = _CONSOLE_PAGE_TEMPLATE.replace(
     "__CONSOLE_FONT_PATH__", CONSOLE_FONT_PATH
 ).replace("__CONSOLE_EXPIRING_SOON_DAYS__", str(CONSOLE_EXPIRING_SOON_DAYS))
 
-# Hashed after every value above is in place, so the hash is of the script and stylesheet the
-# browser receives. Both placeholders sit in the meta tag, outside the hashed elements, so
-# filling them changes nothing that was hashed. Editing the inline code needs no hand-kept
-# hash; tests/security/test_console_page_presentation.py recomputes both from this page.
-CONSOLE_PAGE_HTML = _CONSOLE_PAGE_FILLED.replace(
-    "__CONSOLE_SCRIPT_HASH__", _inline_source(_CONSOLE_PAGE_FILLED, "script")
-).replace("__CONSOLE_STYLE_HASH__", _inline_source(_CONSOLE_PAGE_FILLED, "style"))
+# The page's policy, in one place for both carriers (#83): the meta element below and the
+# response header routers/console.py sends with the page. Hashed after every value above is
+# in place, so each hash is of the script or stylesheet the browser receives. The policy's
+# placeholder sits in the meta tag, outside the hashed elements, so filling it changes nothing
+# that was hashed. Editing the inline code needs no hand-kept hash;
+# tests/security/test_console_page_presentation.py recomputes both from the delivered page.
+CONSOLE_PAGE_CSP: Final = "; ".join(
+    (
+        "default-src 'none'",
+        f"script-src {_inline_source(_CONSOLE_PAGE_FILLED, 'script')}",
+        f"style-src {_inline_source(_CONSOLE_PAGE_FILLED, 'style')}",
+        "font-src 'self'",
+        "connect-src 'self'",
+        "base-uri 'none'",
+        "form-action 'none'",
+    )
+)
+# The same policy as a response header, plus the one directive a meta element cannot carry: a
+# meta CSP is ignored for frame-ancestors, so the framing refusal can only travel here. The
+# header carries the whole policy rather than that directive alone, so the page is held to it
+# from the first byte, before the parser reaches the meta element; the meta stays, so a copy
+# of the page saved and opened without its headers is held to it as well.
+CONSOLE_PAGE_HEADER_CSP: Final = f"{CONSOLE_PAGE_CSP}; frame-ancestors 'none'"
+
+CONSOLE_PAGE_HTML = _CONSOLE_PAGE_FILLED.replace("__CONSOLE_CSP__", CONSOLE_PAGE_CSP)

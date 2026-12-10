@@ -13,6 +13,7 @@ from llm_auth_gateway.routers.console import CONSOLE_FONT_BYTES
 
 from tests.integration.test_console_keys import sign_in
 from tests.integration.test_console_origin import without_origin
+from tests.security.test_console_page_presentation import assert_header_csp_is_the_meta_policy
 
 
 EXPECTED_FONT_HEADERS = {
@@ -20,14 +21,16 @@ EXPECTED_FONT_HEADERS = {
     "cache-control": "public, max-age=31536000, immutable",
     "x-content-type-options": "nosniff",
 }
+# The page's CSP header is held to the meta policy of the same response (#83): see
+# assert_header_csp_is_the_meta_policy.
 EXPECTED_FRAME_HEADERS = {
-    "content-security-policy": "frame-ancestors 'none'",
     "x-frame-options": "DENY",
 }
 
 
 def test_the_console_page_refuses_to_be_framed(app_client) -> None:
     # AC-22. A top-level navigation sends no Origin; the meta CSP cannot say frame-ancestors.
+    # The header carries the page's whole policy with it (#83).
     client, _upstream, _settings = app_client
 
     with without_origin(client):
@@ -36,6 +39,9 @@ def test_the_console_page_refuses_to_be_framed(app_client) -> None:
     assert response.status_code == 200, response.text
     for name, value in EXPECTED_FRAME_HEADERS.items():
         assert response.headers.get(name) == value, name
+    assert_header_csp_is_the_meta_policy(
+        response.headers.get("content-security-policy"), response.text
+    )
 
 
 def test_the_font_is_served_to_a_browser_that_is_not_signed_in(app_client) -> None:

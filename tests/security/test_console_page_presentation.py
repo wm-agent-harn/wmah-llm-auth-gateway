@@ -13,6 +13,7 @@ import hashlib
 import re
 
 from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
+from llm_auth_gateway.routers.console import CONSOLE_PAGE_HEADERS
 
 # One set of helpers for the whole suite, as test_console_session_recovery does: a second
 # comment stripper or brace matcher here would drift from the one the other pins rely on.
@@ -39,6 +40,10 @@ EXPECTED_CSP = {
     "base-uri": "'none'",
     "form-action": "'none'",
 }
+# The page's meta CSP, as a regex over the delivered markup, and the one directive only the
+# response header can carry (#83: the header is the meta policy plus this).
+META_CSP = re.compile(r'<meta http-equiv="Content-Security-Policy"\s+content="([^"]*)"')
+FRAME_ANCESTORS = "frame-ancestors 'none'"
 # Surfaces that are the same dark in both themes; their selectors name one of these.
 FIXED_SURFACES = (".topbar", ".brand", ".session-bar")
 # Anything that would let the visual order part from the DOM order (2.4.3, 1.3.2).
@@ -307,6 +312,44 @@ def test_the_csp_widens_only_by_a_same_origin_font_source() -> None:
         "style-src": _inline_hash_source("style"),
     }
     assert "data:" not in policy
+
+
+def meta_csp(page: str) -> str:
+    """The policy in a delivered page's CSP meta element."""
+    match = META_CSP.search(page.split("<script>", 1)[0])
+    assert match, "the page has no CSP meta"
+    return match.group(1)
+
+
+def assert_header_csp_is_the_meta_policy(header: str | None, page: str) -> None:
+    """#83: the page's response header carries its whole policy -- exactly the meta CSP of
+    the same page, then frame-ancestors 'none', the directive a meta CSP cannot carry. So the
+    header is never weaker than the meta, and the two cannot drift apart."""
+    assert header == f"{meta_csp(page)}; {FRAME_ANCESTORS}", header
+
+
+def _directives(policy: str) -> dict[str, str]:
+    pairs = [directive.strip().split(" ", 1) for directive in policy.split(";") if directive.strip()]
+    names = [name for name, _ in pairs]
+    assert len(names) == len(set(names)), f"a directive appears twice: {policy}"
+    return dict(pairs)
+
+
+def test_the_response_header_is_the_meta_policy_and_frame_ancestors() -> None:
+    """One source for both carriers (#83). The header policy is the meta policy, directive for
+    directive, plus frame-ancestors; and the meta it is compared with is the one the earlier
+    test holds to EXPECTED_CSP and the recomputed hashes, so the header is held to them too."""
+    header = CONSOLE_PAGE_HEADERS["Content-Security-Policy"]
+    assert_header_csp_is_the_meta_policy(header, CONSOLE_PAGE_HTML)
+    assert _directives(header) == {
+        **_directives(meta_csp(CONSOLE_PAGE_HTML)),
+        "frame-ancestors": "'none'",
+    }
+    assert "frame-ancestors" not in meta_csp(CONSOLE_PAGE_HTML), (
+        "a meta CSP ignores frame-ancestors, so a policy carrying it there means it is missing "
+        "where it counts"
+    )
+    assert CONSOLE_PAGE_HEADERS["X-Frame-Options"] == "DENY"
 
 
 def test_inline_code_runs_by_its_hash_alone() -> None:

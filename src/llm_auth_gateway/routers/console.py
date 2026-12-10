@@ -36,7 +36,7 @@ from llm_auth_gateway.dependencies import (
     get_usage_store,
     get_vault,
 )
-from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
+from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HEADER_CSP, CONSOLE_PAGE_HTML
 from llm_auth_gateway.passwords import is_common_password
 from llm_auth_gateway.schemas import (
     ConsoleKeyCreateRequest,
@@ -102,11 +102,12 @@ router = APIRouter(
 
 CONSOLE_ACTOR_KIND = "console_user"
 
-# A meta CSP cannot carry frame-ancestors, so the page's framing refusal travels as response
-# headers; X-Frame-Options is for browsers that predate frame-ancestors. The header CSP holds
-# only this directive and the page's meta CSP keeps the rest -- a browser enforces both.
+# The page's whole CSP as a response header (#83): the meta policy and frame-ancestors 'none',
+# the one directive a meta CSP cannot carry, built in page.py from the same source as the meta
+# so the two cannot drift. The meta stays; a browser enforces both, and they say the same.
+# X-Frame-Options is for browsers that predate frame-ancestors.
 CONSOLE_PAGE_HEADERS: Final = {
-    "Content-Security-Policy": "frame-ancestors 'none'",
+    "Content-Security-Policy": CONSOLE_PAGE_HEADER_CSP,
     "X-Frame-Options": "DENY",
 }
 
