@@ -7,6 +7,10 @@ cache can keep it (admin-ui/console-e2e/bfcache.spec.ts holds the browser side o
 
 These run the whole gateway over real Redis. The header comes from middleware app.py installs,
 so a bare app around the router (tests/unit/test_console_font_route.py) would not show it.
+
+The failover case demotes that Redis with REPLICAOF, which changes the whole server, not the
+keys of one test. So this module always runs on a Redis this run started itself -- never on
+one LAG_TEST_REDIS_URL or LAG_REDIS_URL names, which others may share (#85 review).
 """
 
 from __future__ import annotations
@@ -16,12 +20,13 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
+import pytest
 from fastapi.routing import APIRoute
 from redis import Redis
 
 from llm_auth_gateway.page import CONSOLE_FONT_PATH
 from llm_auth_gateway.routers import console
-from tests.conftest import UNUSED_REDIS_URL
+from tests.conftest import EXTERNAL_REDIS_URL_ENVS, UNUSED_REDIS_URL, external_redis_url
 from tests.integration.test_console_keys import issue, sign_in
 from tests.integration.test_console_origin import without_origin
 from tests.integration.test_console_session import create_account, login
@@ -49,14 +54,27 @@ def _assert_no_store(response, what: str) -> None:
     )
 
 
+@pytest.fixture(scope="module")
+def redis_url(redis_container_url: str) -> str:
+    """Overrides the suite's redis_url for this module: the Redis this run started itself, the
+    only kind _demoted may take. With no external Redis named, it is the suite's own one."""
+    return redis_container_url
+
+
 @contextmanager
 def _demoted(redis_url: str) -> Iterator[None]:
     """The test Redis demoted to a replica of a master that does not exist, then promoted back.
 
     A real Redis refusing writes the way a failed-over master does: every write answers
     READONLY until it is the master again. Its data stays, because a replica replaces its data
-    only after a sync with its master, and this master never answers.
+    only after a sync with its master, and this master never answers. REPLICAOF changes the
+    whole server, so a Redis the environment names is refused before anything is sent to it.
     """
+    if redis_url == external_redis_url():
+        raise RuntimeError(
+            f"refusing REPLICAOF on the Redis {' / '.join(EXTERNAL_REDIS_URL_ENVS)} names: "
+            "this run did not start it, and others may share it"
+        )
     unreachable = urlsplit(UNUSED_REDIS_URL)
     client = Redis.from_url(redis_url)
     try:
@@ -139,6 +157,19 @@ def test_a_busy_console_answers_no_store(make_client, capture_upstream) -> None:
     assert response.status_code == 503, response.text
     assert response.json()["detail"]["error"] == "console_busy"
     _assert_no_store(response, "a busy login")
+
+
+def test_demoting_refuses_a_redis_the_environment_names(monkeypatch) -> None:
+    """The guard, not the module's fixture, is what keeps REPLICAOF off a shared Redis should
+    a later test here take the suite's redis_url again: it refuses before connecting."""
+    monkeypatch.setenv(EXTERNAL_REDIS_URL_ENVS[0], UNUSED_REDIS_URL)
+    # Anything raised is caught, so that without the guard the connection error REPLICAOF
+    # meets on this unused port is reported as the attempt it is.
+    with pytest.raises(Exception) as raised:
+        with _demoted(UNUSED_REDIS_URL):
+            pass
+    assert isinstance(raised.value, RuntimeError), f"REPLICAOF was attempted: {raised.value!r}"
+    assert "this run did not start it" in str(raised.value)
 
 
 def test_the_failover_answer_app_py_renders_is_no_store(app_client, redis_url) -> None:
