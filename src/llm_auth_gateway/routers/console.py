@@ -140,6 +140,16 @@ class ConsoleNoStore:
     the exemption is by path, not method: the page's and the font's paths are left alone
     whatever the method, a 405 included. It also takes app.py to install it -- an app around
     the router alone (tests/unit/test_console_font_route.py) has no no-store.
+
+    A root_path deployment (uvicorn --root-path, the app served under a path prefix) is not
+    supported. The page calls the console at absolute /console paths (page.py), so it does not
+    work under a prefix in the first place. And under one this middleware would miss too:
+    uvicorn puts the root_path in front of scope["path"] (uvicorn/protocols/http/
+    h11_impl.py and httptools_impl.py) and only Starlette's routing takes it off again
+    (starlette._utils.get_route_path), so `_no_store` -- which compares scope["path"] with
+    router.prefix -- would match no console path and no answer would carry no-store.
+    Supporting root_path means changing both: the page's paths, and this path match, which
+    would have to drop scope["root_path"] the way routing does.
     """
 
     def __init__(self, app: ASGIApp) -> None:
