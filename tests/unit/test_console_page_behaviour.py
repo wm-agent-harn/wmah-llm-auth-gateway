@@ -1008,8 +1008,9 @@ def test_the_teardown_leaves_the_sign_in_generation_alone() -> None:
 
 def test_a_new_sign_in_starts_from_an_empty_view() -> None:
     """The other half of that decision: answers of an ended sign-in can still write into the
-    hidden view -- a key list its rows, a refusal its error line -- and the next sign-in must
-    not find them there. showApp clears what the teardown cleared, before the view is shown."""
+    hidden view -- a key list its rows, a refusal its error line -- and into the status line
+    the sign-in form shows, and the next sign-in must not find them there. showApp clears what
+    the teardown cleared, and the status line, before the view is shown."""
     shown = _function_body("function showApp(session) {")
     reveal = '$("app").classList.remove("hidden")'
     steps = (
@@ -1018,6 +1019,7 @@ def test_a_new_sign_in_starts_from_an_empty_view() -> None:
         '$("keys-empty").classList.remove("hidden");',
         'text($("issue-error"), "");',
         'text($("password-error"), "");',
+        'text($("page-status"), "");',
         reveal,
     )
     for step in steps:

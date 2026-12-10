@@ -368,12 +368,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // The same goes for every other answer of that sign-in that lands at the sign-in form
     // (returnToSignIn says why they are let through): a key list renders its rows and a
     // refusal writes its error line, all into the hidden view. The next sign-in starts
-    // without them, as the teardown left it.
+    // without them, as the teardown left it. The status line too: the login click emptied
+    // it, so whatever it says now an answer of the ended sign-in announced on the way -- a
+    // revoke naming that person's key, the session-ended sentence -- not news for this one.
     var rows = $("key-rows");
     while (rows.firstChild) { rows.removeChild(rows.firstChild); }
     $("keys-empty").classList.remove("hidden");
     text($("issue-error"), "");
     text($("password-error"), "");
+    text($("page-status"), "");
     text($("who"), session.username + " (" + session.team + ")");
     $("session-bar").classList.remove("hidden");
     $("login-panel").classList.add("hidden");
