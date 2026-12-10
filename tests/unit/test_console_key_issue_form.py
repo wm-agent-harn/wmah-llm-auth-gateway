@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 
-from tests.security.test_console_page_invariants import page_code
+from tests.security.test_console_page_invariants import _branch_body, page_code
 
 
 def _issue_handler() -> str:
@@ -91,8 +91,16 @@ def test_a_refusal_the_page_cannot_parse_still_says_the_issue_failed() -> None:
     network failure. fetch() fulfils on 4xx and 5xx, so neither is covered by the status
     checks -- an unhandled one leaves issue-error empty and the click looks like nothing
     happened.
+
+    Each rejection callback is read to its own closing brace (#83): since the sign-in guard
+    opens each one, reading only up to the first closing brace would read the guard alone.
     """
-    bodies = re.findall(r"\}, function \(\) \{(.*?)\}", _issue_handler(), re.S)
+    handler = _issue_handler()
+    header = "}, function ()"
+    bodies = [
+        _branch_body(handler[match.start():], header)
+        for match in re.finditer(re.escape(header), handler)
+    ]
     reporting = [body for body in bodies if "key를 발급하지 못했습니다." in body]
     assert len(reporting) >= 2, (
         f"only {len(reporting)} rejection handler(s) report the failure; a rejection that "

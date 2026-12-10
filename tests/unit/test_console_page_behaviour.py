@@ -441,8 +441,8 @@ def test_every_callback_writing_outside_the_dialog_yields_to_it_first() -> None:
 
 
 def test_the_yield_is_always_a_brace_free_statement() -> None:
-    """Never `if (...) { yieldRevokeDialog(...); }`: the key-issue rejection pin reads each
-    rejection callback only up to its first closing brace."""
+    """Never `if (...) { yieldRevokeDialog(...); }`: the writer-set rule above reads the yield
+    as its callback's first statement, after at most the sign-in guards."""
     calls = [line.strip() for line in CODE.splitlines() if "yieldRevokeDialog(" in line]
     declaration = "function yieldRevokeDialog(target) {"
     assert declaration in calls

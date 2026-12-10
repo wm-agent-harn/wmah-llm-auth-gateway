@@ -458,8 +458,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   // For a callback about to write somewhere outside the dialog: close it, and move focus from
   // the row button it went back to onto a control that survives what is about to happen.
-  // Always called as a plain statement, never inside an if with braces: the tests read some of
-  // these callbacks only up to their first closing brace.
+  // Always called as a plain statement, never inside an if with braces: the tests read it as
+  // the first statement of its callback, after at most the sign-in guards.
   function yieldRevokeDialog(target) {
     if (dismissRevokeDialog()) { target.focus(); }
   }
@@ -644,7 +644,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         loadKeys();
         // The button that had focus is about to be removed by the re-render above.
         $("page-status").focus();
-      }, function () { announce("key 폐기에 실패했습니다: " + kid + "."); });
+      }, function () {
+        // A request that never got an answer is placed in a sign-in like one that did (#83).
+        // A body that fails to parse needs nothing here: errorCode resolves it to null and
+        // handledSessionEnd places it.
+        if (generation !== signedInGeneration) { return; }
+        announce("key 폐기에 실패했습니다: " + kid + ".");
+      });
   }
 
   $("login-button").addEventListener("click", function () {
@@ -720,11 +726,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       }, function () {
         // An intermediary answering with an HTML error page makes response.json() reject.
         // Without this the chain dies unhandled: nothing is written, and the click looks
-        // like nothing happened at all.
+        // like nothing happened at all. A rejection is placed in a sign-in like an answer
+        // (#83): one for a sign-in that has ended writes nothing and closes no dialog.
+        if (generation !== signedInGeneration) { return; }
         yieldRevokeDialog($("issue-button"));
         text($("issue-error"), "key를 발급하지 못했습니다.");
       });
     }, function () {
+      // The request never got an answer -- a network failure -- and is placed the same way.
+      if (generation !== signedInGeneration) { return; }
       yieldRevokeDialog($("issue-button"));
       text($("issue-error"), "key를 발급하지 못했습니다.");
     });

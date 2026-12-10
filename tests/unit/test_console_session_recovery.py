@@ -252,6 +252,46 @@ def test_a_revoke_that_lands_after_its_sign_in_ended_says_nothing() -> None:
     assert [after.index(step) for step in steps] == sorted(after.index(step) for step in steps)
 
 
+REJECTION = "}, function ()"
+
+
+def _rejections(handler: str) -> list[str]:
+    """Every `}, function () { ... }` rejection callback in a handler, each read to its own
+    closing brace."""
+    return [
+        _branch_body(handler[match.start():], REJECTION)
+        for match in re.finditer(re.escape(REJECTION), handler)
+    ]
+
+
+def test_a_rejection_from_an_ended_sign_in_writes_nothing() -> None:
+    """The rejection side for issue and revoke (#83).
+
+    A request that never got an answer (a network failure), or an issue answer whose body
+    would not parse, settles through a rejection callback -- and those wrote their failure
+    sentence for whichever sign-in was current when they settled. After a logout, or a
+    teardown and a new sign-in, that told the next sign-in an issue or a revoke of its own had
+    failed, and closed a dialog it had opened. Each rejection now opens with the same guard
+    as the answers, before the dialog yields and before anything is written. Revoke has one:
+    its unparseable body resolves to a null code and is placed by handledSessionEnd.
+    """
+    expected = {
+        KEY_ISSUE: ('text($("issue-error"), "key를 발급하지 못했습니다.");', 2),
+        KEY_REVOKE: ('announce("key 폐기에 실패했습니다: "', 1),
+    }
+    for opens_with, (failure, count) in expected.items():
+        rejections = _rejections(_handler(opens_with))
+        assert len(rejections) == count, (
+            f"the handler at {opens_with} has {len(rejections)} rejection callbacks, not {count}"
+        )
+        for body in rejections:
+            assert failure in body, f"a rejection at {opens_with} no longer reports the failure"
+            assert body.strip().startswith(GUARD), (
+                f"a rejection at {opens_with} acts before it is placed in a sign-in:\n"
+                + body.strip()[:200]
+            )
+
+
 def test_a_sign_out_does_not_erase_what_a_finished_action_already_reported() -> None:
     """The status line can hold the only record of something that cannot be undone.
 
