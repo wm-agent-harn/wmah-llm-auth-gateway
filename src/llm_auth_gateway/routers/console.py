@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from llm_auth_gateway.audit import append_lifecycle_event
 from llm_auth_gateway.config import Settings
@@ -108,6 +109,52 @@ CONSOLE_PAGE_HEADERS: Final = {
     "Content-Security-Policy": "frame-ancestors 'none'",
     "X-Frame-Options": "DENY",
 }
+
+# Every answer under /console but the page and its font is about one person's session and
+# keys -- a one-time secret among them -- so no browser or shared cache may keep it (#83). The
+# page is left out on purpose: it carries nothing of anyone's until its script asks, and
+# no-store would keep it out of the back/forward cache, whose restore pagehide already makes
+# safe (admin-ui/console-e2e/bfcache.spec.ts). The font is immutable by URL.
+CONSOLE_NO_STORE: Final = "no-store"
+CONSOLE_NO_STORE_EXEMPT_PATHS: Final = frozenset({router.prefix, CONSOLE_FONT_PATH})
+
+
+def _no_store(path: str) -> bool:
+    console = path == router.prefix or path.startswith(f"{router.prefix}/")
+    return console and path not in CONSOLE_NO_STORE_EXEMPT_PATHS
+
+
+class ConsoleNoStore:
+    """`Cache-Control: no-store` on every answer under /console except the page and its font.
+
+    Declared once, by path, for the reason the Origin check is declared on the router: a route
+    added later inherits it instead of having to remember it. It is middleware rather than a
+    router dependency because a dependency only reaches answers its route returns; this one
+    also sees the answers raised on the way -- a 401 from the session check, a 403 from the
+    Origin check, a 422 -- and the failover 503 that app.py's exception handlers render.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not _no_store(scope["path"]):
+            await self.app(scope, receive, send)
+            return
+
+        async def send_no_store(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (name, value)
+                    for name, value in message.get("headers", [])
+                    if name.lower() != b"cache-control"
+                ]
+                headers.append((b"cache-control", CONSOLE_NO_STORE.encode("latin-1")))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_no_store)
+
 
 CONSOLE_FONT_RESOURCE: Final = "data/fonts/PretendardStdVariable.woff2"
 CONSOLE_FONT_MEDIA_TYPE: Final = "font/woff2"

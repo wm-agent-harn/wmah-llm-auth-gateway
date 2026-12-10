@@ -175,7 +175,10 @@ test("a revoke succeeding after logout announces nothing, refreshes nothing, mov
   revoke.release()
   const response = await answered
   expect(response.ok(), "the real gateway revoked the key").toBe(true)
-  await response.finished()
+  // Not response.finished(): the page acts on a revoke answer when its headers arrive and
+  // never reads the body, and the answer is no-store (#83), so Chromium does not buffer the
+  // unread body and never reports it finished (measured). The arm has run once the response
+  // is here; what it may not do is watched for SETTLE_MS below.
 
   await staysEqual(
     () => screen(page, issued.secret),

@@ -53,6 +53,8 @@ export const CONSOLE_LOGOUT_PATH = `${CONSOLE_PATH}/logout`
 export const CONSOLE_PASSWORD_PATH = `${CONSOLE_PATH}/password`
 export const ADMIN_CONSOLE_USERS_PATH = "/admin/console/users"
 export const ADMIN_SECRETS_PATH = "/admin/secrets"
+// What every console answer but the page and its font carries (routers/console.py, #83).
+export const NO_STORE = "no-store"
 
 export const SESSION_ENDED =
   "session이 더 이상 유효하지 않습니다. 다시 로그인하세요."

@@ -114,6 +114,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_console.router)
     app.include_router(console.router)
     app.include_router(openai.router)
+    # Outside the exception handlers below, so the answers they render are covered too.
+    app.add_middleware(console.ConsoleNoStore)
 
     @app.exception_handler(ReadOnlyError)
     async def _redis_read_only_handler(request: Request, _exc: ReadOnlyError) -> JSONResponse:
