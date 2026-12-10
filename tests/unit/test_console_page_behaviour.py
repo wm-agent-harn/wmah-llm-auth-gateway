@@ -878,3 +878,50 @@ def test_no_switch_is_restored_by_the_browser() -> None:
     every load ends in."""
     for switch in PASSWORD_SWITCHES:
         assert 'autocomplete="off"' in _open_tag(switch), f"#{switch} can be restored checked"
+
+
+# --- #83 ---------------------------------------------------------------------------------------
+
+def test_the_teardown_leaves_the_sign_in_generation_alone() -> None:
+    """Decided in #83, and the reason is the second-arrival arm.
+
+    The generation tells one sign-in from the next; the next starts in showApp, and logout
+    ends one before its request leaves. The teardown is neither: the person at the sign-in
+    form is still the one whose requests are answering, and a password change that went
+    through after another request found the session gone is the only thing that tells them
+    which password to use now. Moved here, the generation would make every such answer stale
+    and the arm that adds its sentence unreachable. So exactly two statements move it.
+    """
+    teardown = _teardown_body()
+    assert "signedInGeneration" not in teardown, "the teardown moves the generation"
+    writes = re.findall(r"\bsignedInGeneration\s*(?:\+\+|--|[-+*/]?=(?!=))[^;]*;", CODE)
+    assert sorted(writes) == sorted(
+        ["signedInGeneration = 0;", "signedInGeneration += 1;", "signedInGeneration += 1;"]
+    ), writes
+    shown = _function_body("function showApp(session) {")
+    assert shown.lstrip().startswith("signedInGeneration += 1;")
+    assert _normalised(_listener("logout-button", "click")).startswith("signedInGeneration += 1;")
+    arm = 'if (!$("login-panel").classList.contains("hidden"))'
+    assert arm in teardown and "announce(message);" in _branch_body(teardown, arm), (
+        "the arm a later answer of the same sign-in adds its sentence through is gone"
+    )
+
+
+def test_a_new_sign_in_starts_from_an_empty_view() -> None:
+    """The other half of that decision: answers of an ended sign-in can still write into the
+    hidden view -- a key list its rows, a refusal its error line -- and the next sign-in must
+    not find them there. showApp clears what the teardown cleared, before the view is shown."""
+    shown = _function_body("function showApp(session) {")
+    reveal = '$("app").classList.remove("hidden")'
+    steps = (
+        "signedInGeneration += 1;",
+        "while (rows.firstChild) { rows.removeChild(rows.firstChild); }",
+        '$("keys-empty").classList.remove("hidden");',
+        'text($("issue-error"), "");',
+        'text($("password-error"), "");',
+        reveal,
+    )
+    for step in steps:
+        assert step in shown, f"{step} is gone from showApp"
+    assert 'var rows = $("key-rows");' in shown
+    assert [shown.index(step) for step in steps] == sorted(shown.index(step) for step in steps)

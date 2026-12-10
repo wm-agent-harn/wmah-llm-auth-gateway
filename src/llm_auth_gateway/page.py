@@ -361,6 +361,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // the old generation and writes its secret into the hidden panel; whoever signs in next
     // on this tab must not find it there.
     hideSecretPanel();
+    // The same goes for every other answer of that sign-in that lands at the sign-in form
+    // (returnToSignIn says why they are let through): a key list renders its rows and a
+    // refusal writes its error line, all into the hidden view. The next sign-in starts
+    // without them, as the teardown left it.
+    var rows = $("key-rows");
+    while (rows.firstChild) { rows.removeChild(rows.firstChild); }
+    $("keys-empty").classList.remove("hidden");
+    text($("issue-error"), "");
+    text($("password-error"), "");
     text($("who"), session.username + " (" + session.team + ")");
     $("session-bar").classList.remove("hidden");
     $("login-panel").classList.add("hidden");
@@ -370,6 +379,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   // Tears the signed-in view down without reloading, because a reload would discard the very
   // message that explains why the user is back at the sign-in form.
+  //
+  // It leaves signedInGeneration alone, on purpose (#83). The generation tells one sign-in
+  // from the next, and the next starts in showApp. Until then the person at this form is the
+  // one whose requests are still answering, and some of those answers are what they most
+  // need to hear: a password change that went through after another request had already
+  // found the session gone is the only thing that says which password to sign in with now,
+  // and a revoke that took effect is the only record of something irreversible. They arrive
+  // as the second arrival below, or through announce, and add their sentence. Moving the
+  // generation here would make every one of them stale and that arm unreachable. What such an
+  // answer writes into the hidden view -- rows, an error line, a secret -- showApp clears
+  // before the next sign-in is shown.
   function returnToSignIn(message) {
     // Four paths reach here now, and nothing disables a button while its request is in
     // flight or cancels one after the view is gone: an outstanding Issue and a confirmed
