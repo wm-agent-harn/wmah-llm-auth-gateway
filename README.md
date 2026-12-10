@@ -334,7 +334,9 @@ Docker·`uv`·Chromium이 없으면 **조용히 SKIP**합니다 — `LAG_ADMIN_R
 개발자 콘솔(`/console`)의 브라우저 회귀 시험은 관리 앱과 같은 `admin-ui` 도구(Playwright)를 쓰는
 **별도 레인**입니다(`admin-ui/console-e2e/`). 실제 게이트웨이(`uv run uvicorn`)를 버리는 Redis
 컨테이너 위에 띄우고 Chromium으로 로그인, 발급, 복사, 닫기, 폐기 확인(「유지」·Esc·「key 폐기」),
-비밀번호 표시, teardown, 로그아웃 뒤 늦게 도착한 응답, back/forward cache 복원을 확인합니다.
+비밀번호 표시, teardown, 로그아웃(secret을 띄운 채, 서버가 거절할 때와 재시도), 로그아웃 뒤 늦게
+도착한 응답, 패널이 바뀐 뒤 끝난 복사, back/forward cache 복원, 드러낸 비밀번호가 Chromium의
+session 복원 파일에 남지 않음을 확인합니다.
 PostgreSQL과 migration은 필요 없고 Docker·`uv`·Chromium만 있으면 됩니다. 없으면 SKIP하며,
 `LAG_CONSOLE_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다.
 

@@ -65,3 +65,5 @@ it.) The admin lane keeps `trace: "retain-on-failure"` under `test-results/`.
 `session-restore.spec.ts` launches the full Chromium build itself, with a profile in a temp
 dir it deletes afterwards, kills it with SIGKILL and searches the profile for a password that
 was shown as text.
+`logout.spec.ts` makes a logout fail for real by demoting the lane's Redis to a replica (it
+refuses writes, as a failed-over master does) and promotes it back before the retry.

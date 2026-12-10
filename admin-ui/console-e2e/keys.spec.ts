@@ -7,6 +7,7 @@ import {
   isCall,
   issueKey,
   openConsole,
+  recordWrites,
   signIn,
   staysEqual,
   test,
@@ -16,6 +17,7 @@ import {
   CONSOLE_KEYS_PATH,
   COPIED,
   COPIED_LABEL,
+  COPY_LABEL,
   EXPIRING_LABEL,
   REVOKED_LABEL,
   revokeButtonName,
@@ -27,6 +29,11 @@ const COPY_PROJECT = "copied"
 const REVOKE_PROJECT = "revoked"
 const SOON_PROJECT = "soon"
 const LATER_PROJECT = "later"
+const STALE_COPY_PROJECT = "copy-stale"
+const NEXT_COPY_PROJECT = "copy-next"
+
+// What the init script below leaves on window: whether a copy is being held, and its release.
+type HeldCopy = { lagCopyHeld?: boolean; lagReleaseCopy?: () => void }
 
 /** How many times the secret's text appears in the page, without handing it to a report. */
 async function secretCount(page: Page, secret: string): Promise<number> {
@@ -157,4 +164,74 @@ test("a key inside the expiring-soon window wears 만료 임박, one day longer 
   await expect(laterRow.locator(".expiry-left")).toHaveText(
     `${soonDays + 1}일 남음`
   )
+})
+
+test("a copy that settles after its secret was replaced says nothing beside the new one", async ({
+  page,
+  context,
+  lane,
+  account,
+  seen,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: lane.origin,
+  })
+  // The page's clipboard write really happens; only the promise the page waits on is held,
+  // until the test lets it settle. Nothing else makes a copy outlast a panel change on demand,
+  // and it is the one thing this scenario needs (#83).
+  await page.addInitScript(() => {
+    const clipboard = navigator.clipboard
+    if (!clipboard) return
+    const write = clipboard.writeText.bind(clipboard)
+    clipboard.writeText = (text: string) =>
+      write(text).then(
+        () =>
+          new Promise<void>((resolve) => {
+            const held = window as unknown as HeldCopy
+            held.lagCopyHeld = true
+            held.lagReleaseCopy = resolve
+          })
+      )
+  })
+  await openConsole(page, lane)
+  await signIn(page, account, seen)
+  const first = await issueKey(page, seen, STALE_COPY_PROJECT)
+  await page.click("#copy-button")
+  await expect
+    .poll(() =>
+      page.evaluate(() => (window as unknown as HeldCopy).lagCopyHeld === true)
+    )
+    .toBe(true)
+
+  // While that copy is in flight, a new secret takes the panel.
+  const second = await issueKey(page, seen, NEXT_COPY_PROJECT)
+  expect(
+    await page.evaluate(
+      (secret) =>
+        document.getElementById("secret-value")?.textContent === secret,
+      second.secret
+    ),
+    "#secret-value holds the second secret"
+  ).toBe(true)
+  const writes = await recordWrites(page, "copy-status")
+  await page.evaluate(() => (window as unknown as HeldCopy).lagReleaseCopy?.())
+
+  await staysEqual(
+    () =>
+      page.evaluate(() => ({
+        status: document.getElementById("copy-status")?.textContent,
+        label: document.getElementById("copy-button")?.textContent,
+      })),
+    { status: "", label: COPY_LABEL },
+    "the first secret's copy outcome was written beside the second secret"
+  )
+  expect(writes, "#copy-status was written after the copy settled").toEqual([])
+  // The write itself went through, with the secret that was on screen when it started.
+  expect(
+    await page.evaluate(
+      async (secret) => (await navigator.clipboard.readText()) === secret,
+      first.secret
+    ),
+    "the clipboard holds the first secret"
+  ).toBe(true)
 })

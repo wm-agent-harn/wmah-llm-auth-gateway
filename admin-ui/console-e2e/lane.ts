@@ -77,6 +77,7 @@ export const SESSION_ENDED =
 export const LOGOUT_PENDING = "로그아웃하는 중입니다."
 export const LOGOUT_FAILED =
   "로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요."
+export const COPY_LABEL = "복사"
 export const COPIED_LABEL = "복사됨"
 export const COPIED = "secret을 클립보드에 복사했습니다."
 export const REVOKED_LABEL = "폐기됨"
@@ -101,6 +102,8 @@ export type ConsoleLaneState = {
   direct: string
   adminToken: string
   log: string
+  // The lane's own Redis, for a spec that makes it fail for real (logout.spec.ts).
+  redisUrl: string
   // The gateway's CONSOLE_EXPIRING_SOON_DAYS, as the package the lane runs holds it.
   expiringSoonDays: number
 }

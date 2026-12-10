@@ -55,6 +55,7 @@ export default async function globalSetup(): Promise<() => Promise<void>> {
       direct: gateway.url,
       adminToken: secrets.adminToken,
       log: gateway.log,
+      redisUrl: redis.url,
       expiringSoonDays: expiringSoonDays(),
     }
     process.env[CONSOLE_LANE_STATE_ENV] = JSON.stringify(state)
