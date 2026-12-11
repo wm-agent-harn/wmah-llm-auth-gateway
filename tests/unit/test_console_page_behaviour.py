@@ -54,36 +54,73 @@ COPY_FAILED = "클립보드에 복사하지 못했습니다. secret을 직접 �
 SHOW_PASSWORD = "비밀번호 표시"
 
 
-class _PasswordInputs(HTMLParser):
-    """Every <input> whose type is password, as the browser reads the markup (#83): tag and
-    attribute names in any case, whitespace around `=`, a type value in any case. Each one is
-    kept as the list of its `id` attributes -- data-id is an attribute of its own, not an id."""
+class _TypedInputs(HTMLParser):
+    """Every <input> of one type, as the browser reads the markup (#83): tag and attribute
+    names in any case, whitespace around `=`, a type value in any case. Each one is kept as the
+    list of its `id` attributes -- data-id is an attribute of its own, not an id."""
 
-    def __init__(self) -> None:
+    def __init__(self, kind: str) -> None:
         super().__init__(convert_charrefs=True)
+        self.kind = kind
         self.ids: list[list[str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         types = [(value or "").strip().lower() for name, value in attrs if name == "type"]
-        if tag == "input" and "password" in types:
+        if tag == "input" and self.kind in types:
             self.ids.append([value or "" for name, value in attrs if name == "id"])
 
     handle_startendtag = handle_starttag
 
 
-def _password_inputs(markup: str) -> list[list[str]]:
-    parser = _PasswordInputs()
+def _typed_inputs(markup: str, kind: str) -> list[list[str]]:
+    parser = _TypedInputs(kind)
     parser.feed(markup)
     parser.close()
     return parser.ids
 
 
+class _ErrorLines(HTMLParser):
+    """Every role="alert" element, as the list of its `id` attributes and whether it sits
+    inside <div id="app">, the signed-in view."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.app_depth = 0
+        self.found: list[tuple[list[str], bool]] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        ids = [value or "" for name, value in attrs if name == "id"]
+        if tag == "div" and (self.app_depth or "app" in ids):
+            self.app_depth += 1
+        if "alert" in [(value or "").strip().lower() for name, value in attrs if name == "role"]:
+            self.found.append((ids, self.app_depth > 0))
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "div" and self.app_depth:
+            self.app_depth -= 1
+
+
+def _error_lines(markup: str) -> list[tuple[list[str], bool]]:
+    parser = _ErrorLines()
+    parser.feed(markup)
+    parser.close()
+    return parser.found
+
+
 # Every password input the page delivers, by id, in document order. Read from the markup, not
 # listed here: leaving and the teardown have to mask every one, so a field added to the page
 # has to join each check below that covers them all.
-PASSWORD_INPUT_TAGS = _password_inputs(STATIC_MARKUP)
+PASSWORD_INPUT_TAGS = _typed_inputs(STATIC_MARKUP, "password")
 PASSWORD_INPUTS = tuple(found for ids in PASSWORD_INPUT_TAGS for found in ids)
-PASSWORD_SWITCHES = ("login-show-password", "change-show-passwords")
+# Every checkbox the page delivers is a show-password switch, so the switches are read from
+# the markup the same way (#86, PR #88 review): a switch added to the page has to join the
+# page's SHOW_PASSWORD_SWITCHES, or leaving and the teardown would leave it on.
+PASSWORD_SWITCH_TAGS = _typed_inputs(STATIC_MARKUP, "checkbox")
+PASSWORD_SWITCHES = tuple(found for ids in PASSWORD_SWITCH_TAGS for found in ids)
+# Every error line on the page, and the ones in the signed-in view: what a sign-in leaves there
+# includes each of these, so a line added to the view has to join what clears it.
+ERROR_LINES = _error_lines(STATIC_MARKUP)
+SIGNED_IN_ERROR_LINES = tuple(found for ids, in_app in ERROR_LINES if in_app for found in ids)
 STATUS_LABELS = {
     "active": "활성",
     "expiring": "만료 임박",
@@ -161,8 +198,7 @@ SIGNED_IN_LEFTOVERS = (
     SECRET_DROPPED,
     "while (rows.firstChild) { rows.removeChild(rows.firstChild); }",
     '$("keys-empty").classList.remove("hidden");',
-    'text($("issue-error"), "");',
-    'text($("password-error"), "");',
+    *(f'text($("{line}"), "");' for line in SIGNED_IN_ERROR_LINES),
 )
 
 
@@ -768,6 +804,31 @@ def test_the_password_inputs_are_read_from_the_delivered_markup() -> None:
     assert revealed, "no switch reveals a field"
     assert set(revealed) <= set(PASSWORD_INPUTS), (
         f"a switch reveals {sorted(set(revealed) - set(PASSWORD_INPUTS))}, not delivered masked"
+    )
+
+
+def test_the_switches_and_the_error_lines_are_read_from_the_delivered_markup() -> None:
+    """#86, PR #88 review (the #82 finding, r4835649956, for the two lists still written by
+    hand): every checkbox the page delivers is a show-password switch, and every error line in
+    the signed-in view is something a sign-in leaves there. Each set is read from the markup
+    and has to be the page's own: the switches its SHOW_PASSWORD_SWITCHES, the lines the ones
+    clearSignedInView empties -- so a switch or a line added to the page cannot be left out."""
+    assert PASSWORD_SWITCHES, "the delivered markup has no checkbox"
+    for ids in PASSWORD_SWITCH_TAGS:
+        assert len(ids) == 1 and re.fullmatch(r"[\w-]+", ids[0]), f"a checkbox's id: {ids}"
+    assert sorted(PASSWORD_SWITCHES) == sorted(_named_lists().get("SHOW_PASSWORD_SWITCHES", [])), (
+        "a checkbox on the page is not in SHOW_PASSWORD_SWITCHES, or the list names another"
+    )
+
+    assert SIGNED_IN_ERROR_LINES, "the signed-in view has no error line"
+    for ids, _ in ERROR_LINES:
+        assert len(ids) == 1 and re.fullmatch(r"[\w-]+", ids[0]), f"an error line's id: {ids}"
+    error_lines = {found for ids, _ in ERROR_LINES for found in ids}
+    helpers = _helpers()
+    assert "clearSignedInView" in helpers, "clearSignedInView is gone"
+    emptied = re.findall(r'\btext\(\$\("([\w-]+)"\), ""\);', _inlined(helpers["clearSignedInView"]))
+    assert sorted(set(emptied) & error_lines) == sorted(SIGNED_IN_ERROR_LINES), (
+        "the error lines clearSignedInView empties are not every one in the signed-in view"
     )
 
 
