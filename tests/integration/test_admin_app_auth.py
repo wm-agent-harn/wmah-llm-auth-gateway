@@ -321,6 +321,16 @@ def test_api_and_auth_responses_are_never_stored(admin_client) -> None:
         assert response.headers["cache-control"] == "no-store"
 
 
+def test_only_api_and_auth_responses_are_no_store(admin_client) -> None:
+    """no-store is for /api and /auth (#87 keeps it there): the static UI is left to be cached,
+    and so is a path that only begins with one of those names."""
+    sign_in(admin_client)
+
+    for path in ("/", "/index.html", "/apix", "/authors"):
+        response = admin_client.get(path)
+        assert "no-store" not in response.headers.get("cache-control", ""), path
+
+
 def test_each_operator_signs_in_with_their_own_password_only(admin_client) -> None:
     assert login(admin_client, "bob", ALICE_PASSWORD).status_code == 401
     assert login(admin_client, "bob", BOB_PASSWORD).status_code == 200
