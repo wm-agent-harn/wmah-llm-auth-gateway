@@ -22,10 +22,13 @@ import {
 
 // What both lanes share (../e2e-shared/lane.ts), under the names this lane's files use.
 export {
+  laneOutputDir,
   POLL_INTERVAL_MS,
   READY_TIMEOUT_MS,
   REDIS_IMAGE,
+  removeLaneOutput,
   REPO_ROOT,
+  runPlaywright,
   runtimeProblems,
   SETTLE_MS,
   UI_ROOT,
@@ -37,6 +40,13 @@ export const MIGRATION_DIR_ENV = "WMAH_DATA_MIGRATION_DIR"
 export const V003 = "V003__lag_audit_schema.sql"
 // Set by global setup for the test workers: the running lane, as JSON.
 export const LANE_STATE_ENV = "LAG_ADMIN_UI_E2E_LANE"
+// Playwright's output directory for this lane (#87), as the console lane's (#83): failure
+// artifacts such as error-context.md hold the page's text, and the admin screens show the run's
+// raw keys and temporary passwords. It is a directory of the run's own under the system temp
+// dir, never admin-ui/test-results/: global teardown deletes the artifacts, and the runner the
+// directory (playwright.config.ts).
+export const OUTPUT_DIR_ENV = "LAG_ADMIN_UI_E2E_OUTPUT_DIR"
+export const OUTPUT_DIR_PREFIX = "lag-admin-ui-e2e-results-"
 
 export const UI_DIST = resolve(UI_ROOT, "dist")
 const DEFAULT_MIGRATION_DIR = resolve(REPO_ROOT, "..", "wmah-data", "migration")

@@ -17,7 +17,8 @@ const BFCACHE_SPEC = "bfcache.spec.ts"
 // hands over a temp directory and removes it once Playwright exits; a direct
 // `playwright test --config` run makes one here instead, by the first process to load this
 // file, and the workers that load it again inherit it. Either way global teardown deletes what
-// the tests wrote into it (console-e2e/global-setup.ts).
+// the tests wrote into it (console-e2e/global-setup.ts). The admin lane does the same, through
+// the same functions (e2e-shared/lane.ts).
 const outputDir = laneOutputDir(
   CONSOLE_OUTPUT_DIR_ENV,
   CONSOLE_OUTPUT_DIR_PREFIX

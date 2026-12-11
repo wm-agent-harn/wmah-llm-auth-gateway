@@ -53,14 +53,18 @@ that cache.
 list what either lane left behind.
 
 **Failure artifacts and secrets.** Playwright writes a failing test's `error-context.md` — the
-page's text, which in the console lane can hold the run's throwaway secrets and passwords — into
-its output directory. The console lane's output directory is a temp directory of the run's own
-(`LAG_CONSOLE_E2E_OUTPUT_DIR`, created by the runner), never `admin-ui/test-results/`; global
-teardown deletes the artifacts and the runner deletes the directory once Playwright exits. What
-a failure said is in the list reporter's output. Traces, screenshots and videos are off. (A
-direct `npx playwright test --config playwright.console.config.ts` run makes its own temp
-directory; teardown still deletes the artifacts, and Playwright's `.last-run.json` is left in
-it.) The admin lane keeps `trace: "retain-on-failure"` under `test-results/`.
+page's text, which in either lane can hold the run's throwaway secrets and passwords (a console
+key's one-time secret; an admin screen's raw key or temporary password) — into its output
+directory. Each lane's output directory is a temp directory of the run's own
+(`LAG_ADMIN_UI_E2E_OUTPUT_DIR`, `LAG_CONSOLE_E2E_OUTPUT_DIR`, created by the lane's runner),
+never `admin-ui/test-results/`; global teardown deletes the artifacts and the runner deletes the
+directory once Playwright exits. Both lanes do this through the same functions in
+`e2e-shared/lane.ts`. What a failure said is in the list reporter's output. Traces, screenshots
+and videos are off in both lanes — the admin lane kept `trace: "retain-on-failure"` under
+`test-results/` until #87 — so an admin-lane failure is read from that output and the backend
+log in the work dir the run prints. (A direct `npx playwright test [--config
+playwright.console.config.ts]` run makes its own temp directory; teardown still deletes the
+artifacts, and Playwright's `.last-run.json` is left in it.)
 
 `session-restore.spec.ts` launches the full Chromium build itself, with a profile in a temp
 dir it deletes afterwards, kills it with SIGKILL and searches the profile for a password that
