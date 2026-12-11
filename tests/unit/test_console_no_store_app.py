@@ -33,6 +33,8 @@ UNKNOWN_KID = "kid0000000000001"
 PATH_PARAMETER = re.compile(r"\{[^}]+\}")
 # A root_path as `uvicorn --root-path` would set it (#86, PR #88 review).
 ROOT_PATH = "/lag"
+# A root_path that /console starts with, but not at a "/": it is not the console's prefix.
+PARTIAL_SEGMENT_ROOT_PATH = "/con"
 
 
 def _client(root_path: str = "") -> TestClient:
@@ -91,6 +93,17 @@ def test_a_root_path_does_not_take_no_store_off() -> None:
     client = _client(ROOT_PATH)
     _assert_refusals_are_no_store(client, ROOT_PATH)
     _assert_page_and_font_are_cacheable(client, ROOT_PATH)
+
+
+def test_a_root_path_comes_off_only_at_a_path_segment() -> None:
+    """Routing takes the root_path off only where it ends at a "/" (starlette._utils.
+    get_route_path), so under a root_path of /con a request for /console/... is still the
+    console's -- and ConsoleNoStore has to read it the same way, not as "sole/..." (#86, PR #88
+    delta review). Asked unprefixed: TestClient, unlike uvicorn, does not put the root_path in
+    front of the path."""
+    client = _client(PARTIAL_SEGMENT_ROOT_PATH)
+    _assert_refusals_are_no_store(client)
+    _assert_page_and_font_are_cacheable(client)
 
 
 def test_the_answers_outside_the_console_are_left_alone() -> None:
