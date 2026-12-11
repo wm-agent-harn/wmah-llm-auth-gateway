@@ -252,12 +252,19 @@ def _branching(body: str) -> list[str]:
 def _unconditional(body: str, at: int) -> bool:
     """Whether the statement starting at `at` runs every time `body` does: one of `body`'s own
     statements, outside every block in it and not the tail of a brace-free `if` or loop, with
-    no `return` before it."""
-    before = _without_strings(body[:at])
+    no `return` or `throw` before it. A function literal that closes before `at` is cut out
+    first: what it returns or throws leaves only itself, not `body`."""
+    parts, cursor = [], 0
+    for match in FUNCTION_LITERAL.finditer(body, 0, at):
+        end = _closing_brace(body, match.end() - 1)
+        if match.start() >= cursor and end < at:
+            parts.append(body[cursor:match.start()])
+            cursor = end + 1
+    before = _without_strings("".join(parts) + body[cursor:at])
     last = before.rstrip()[-1:]
     return (
         before.count("{") == before.count("}")
-        and not re.search(r"\breturn\b", before)
+        and not re.search(r"\b(?:return|throw)\b", before)
         and last in ("", ";", "}")
     )
 
