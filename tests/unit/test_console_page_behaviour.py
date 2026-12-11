@@ -191,19 +191,75 @@ SWITCHED_OFF = ".checked = false;"
 # Where the secret panel is hidden and its secret dropped (hideSecretPanel, the one place).
 PANEL_HIDDEN = '$("secret-box").classList.add("hidden")'
 SECRET_DROPPED = 'text($("secret-value"), "")'
+# The one loop a helper on the secret path may hold: emptying the key rows.
+ROWS_EMPTIED = "while (rows.firstChild) { rows.removeChild(rows.firstChild); }"
 # What a sign-in leaves in the signed-in view (#83, #86): the teardown takes each down, and the
 # next sign-in clears each again before its view is shown. The page writes them in one place.
 SIGNED_IN_LEFTOVERS = (
     PANEL_HIDDEN,
     SECRET_DROPPED,
-    "while (rows.firstChild) { rows.removeChild(rows.firstChild); }",
+    ROWS_EMPTIED,
     '$("keys-empty").classList.remove("hidden");',
     *(f'text($("{line}"), "");' for line in SIGNED_IN_ERROR_LINES),
 )
+# The helpers that hide the secret, clear the view and mask the fields (#86, PR #88 review):
+# each runs straight through, so whatever reaches one does all of it, every time.
+SECRET_PATH_HELPERS = ("hideSecretPanel", "clearSignedInView", "maskPasswordFields", "hideSecrets")
+# What a helper on the secret path may not hold once its walks and ROWS_EMPTIED are cut out: a
+# branch, a loop, a way out early, or a block -- a deferred callback opens one too.
+BRANCHING = re.compile(
+    r"\b(?:if|else|while|for|do|switch|try|return|break|continue|throw)\b|\?|&&|\|\||[{}]"
+)
+# Masking, as a walk does it to each id and as one statement does it to one field.
+MASK_EACH = ('$(id).type = "password";', "$(id).checked = false;")
+MASK_ONE = re.compile(r'\$\("[\w-]+"\)(?:\.type = "password"|\.checked = false);')
+# Every write to a type or a checked state, page-wide, by the value it writes.
+TYPE_WRITE = re.compile(r"\.type\s*=(?!=)\s*([^;]*);")
+CHECKED_WRITE = re.compile(r"\.checked\s*=(?!=)\s*([^;]*);")
+# What the sign-in form's switch sets its field's type to: what the switch says.
+LOGIN_SWITCH_TYPE = '$("login-show-password").checked ? "text" : "password"'
+STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
 
 
 def _normalised(text: str) -> str:
     return " ".join(text.split())
+
+
+def _statements(code: str) -> list[str]:
+    """`code`, normalised, cut after every `;`: a block left in comes out as pieces that no
+    plain statement matches. No statement this reads holds a `;` inside a string."""
+    pieces = _normalised(code).split(";")
+    found = [f"{piece.strip()};" for piece in pieces[:-1]]
+    return found + [pieces[-1].strip()] if pieces[-1].strip() else found
+
+
+def _without_strings(code: str) -> str:
+    """`code` with every string literal emptied, so a brace, a `?` or a keyword inside a
+    message is not read as code."""
+    return STRING_LITERAL.sub(lambda match: match.group(0)[0] * 2, code)
+
+
+def _branching(body: str) -> list[str]:
+    """What branches, loops, leaves early or opens a block in `body`, once its walks over a
+    list of ids -- each callback one statement -- and ROWS_EMPTIED are cut out."""
+    rest = body
+    for match in FIELD_LOOP.finditer(body):
+        if len(_statements(match.group(3))) == 1:
+            rest = rest.replace(match.group(0), "", 1)
+    return BRANCHING.findall(_without_strings(_normalised(rest).replace(ROWS_EMPTIED, "")))
+
+
+def _unconditional(body: str, at: int) -> bool:
+    """Whether the statement starting at `at` runs every time `body` does: one of `body`'s own
+    statements, outside every block in it and not the tail of a brace-free `if` or loop, with
+    no `return` before it."""
+    before = _without_strings(body[:at])
+    last = before.rstrip()[-1:]
+    return (
+        before.count("{") == before.count("}")
+        and not re.search(r"\breturn\b", before)
+        and last in ("", ";", "}")
+    )
 
 
 def _listeners() -> dict[tuple[str, str], str]:
@@ -314,10 +370,13 @@ def _walks(body: str) -> list[tuple[int, list[str], str]]:
 
 def _assigned(body: str, assignment: str) -> list[str]:
     """Every field id `body` makes `assignment` to (`.checked = false;`, or a prefix such as
-    `.type = `): in a walk over a list of ids, or one `$("<id>")<assignment>` at a time."""
+    `.type = `): in a walk over a list of ids whose callback is that one statement, or one
+    `$("<id>")<assignment>` at a time. A walk that guards the write, or writes again after it,
+    counts for none of its ids (#86, PR #88 review): it no longer does that to every one."""
     fields = []
     for _, ids, each in _walks(body):
-        if f"$(id){assignment}" in each:
+        statements = _statements(each)
+        if len(statements) == 1 and statements[0].startswith(f"$(id){assignment}"):
             fields += ids
     fields += re.findall(rf'\$\("([\w-]+)"\){re.escape(assignment)}', body)
     return fields
@@ -466,6 +525,13 @@ def test_only_the_confirm_button_can_confirm_a_revoke() -> None:
     assert "confirmedRevokeKid = kid; revoke(kid);" in confirm, (
         "the confirmation is not spent on the kid it was given, at once"
     )
+    # #86, PR #88 review: the kid is bound once, before the dialog closes -- read again after,
+    # it is always null and no key can ever be revoked -- and the listener ends with the guard,
+    # the confirmation and the revoke, nothing between them and nothing after.
+    assert re.findall(r"\bkid\s*=(?!=)", confirm) == ["kid ="], "the kid is read more than once"
+    assert confirm.endswith("if (kid === null) { return; } confirmedRevokeKid = kid; revoke(kid);"), (
+        "something runs between the guard and the revoke, or after it"
+    )
     assert len(re.findall(r"\brevoke\(", confirm)) == 1, "the confirm button revokes twice"
     assert "api(" not in confirm, "the confirm button calls the API around revoke()"
 
@@ -532,6 +598,9 @@ def test_the_dialog_helpers_do_exactly_what_the_policy_says() -> None:
     dismiss = _normalised(_function_body("function dismissRevokeDialog() {"))
     steps = ("pendingRevoke = null;", "confirmedRevokeKid = null;", DIALOG_OPEN)
     _assert_in_order(dismiss, steps, "dismissRevokeDialog")
+    # Both resets first, then the question (#86, PR #88 review): nothing before them can skip
+    # them for a dialog that is already closed.
+    assert dismiss.startswith(" ".join(steps)), "the dialog state is not dropped before anything else"
     closed = _branch_body(dismiss, DIALOG_OPEN)
     _assert_in_order(closed, ('$("revoke-dialog").close();', "return true;"), "the open arm")
     after = dismiss.split(closed, 1)[1]
@@ -701,6 +770,8 @@ def test_issuing_closing_and_the_teardown_all_hide_through_it() -> None:
     close = _listener("secret-close", "click")
     _assert_in_order(close, ("hideSecretPanel();", '$("issue-button").focus();'), "closing")
     assert close.count(".focus(") == 1, "closing the panel moves focus twice"
+    # Two statements are all it does, like the other short bodies (#86, PR #88 review).
+    assert _normalised(close) == 'hideSecretPanel(); $("issue-button").focus();', close
     assert "hideSecretPanel" in _calls(_without_guard_arm(_teardown_body())), (
         "the teardown does not hide the panel through its one hiding place"
     )
@@ -1032,6 +1103,15 @@ PAGEHIDE = 'window.addEventListener("pagehide", hideSecrets);'
 # What leaving does not do: it only stops showing. Blanking a field, writing a sentence,
 # moving focus, ending the sign-in and the request are the logout's own steps, around it.
 NOT_ON_LEAVING = (".value =", "announce(", 'text($("page-status")', ".focus(", "signedInGeneration", "api(")
+# The logout before its request leaves: the three statements it opens with, then the rest.
+LOGOUT_OPENS = ("signedInGeneration += 1;", "hideSecrets();", "var generation = signedInGeneration;")
+LOGOUT_UNDER_WAY = (
+    '$("logout-button").disabled = true;',
+    'text($("page-status"), "");',
+    "announce(LOGOUT_PENDING_MESSAGE);",
+    '$("page-status").focus();',
+    "var failed = function () {};",
+)
 
 
 def _logout() -> tuple[str, str, str, str]:
@@ -1062,6 +1142,18 @@ def test_leaving_hides_the_secret_and_masks_both_forms() -> None:
     )
     for step in NOT_ON_LEAVING:
         assert step not in leaving, f"leaving does {step}, which belongs to the logout around it"
+    # And nothing else (#86, PR #88 review): each statement is one of the panel's one hiding
+    # place, or masks a field or turns a switch off -- a walk doing only that to each id.
+    rest = leaving
+    for match in FIELD_LOOP.finditer(leaving):
+        each = _statements(match.group(3))
+        if len(each) == 1 and each[0] in MASK_EACH:
+            rest = rest.replace(match.group(0), "", 1)
+    panel = _statements(_inlined(_helpers()["hideSecretPanel"]))
+    for statement in _statements(rest):
+        assert statement in panel or MASK_ONE.fullmatch(statement), (
+            f"leaving does {statement}, which neither hides the panel nor masks"
+        )
 
 
 def test_leaving_and_the_teardown_mask_every_password_input_the_page_has() -> None:
@@ -1076,6 +1168,77 @@ def test_leaving_and_the_teardown_mask_every_password_input_the_page_has() -> No
     )
 
 
+def test_what_the_sign_in_and_leaving_clear_runs_every_time() -> None:
+    """#86, PR #88 review. The pins above read what runs as text, and text inside an `if`, a
+    deferred callback or after an early return still reads as present and in order. So the
+    helpers that hide the secret, clear the view and mask the fields run straight through --
+    nothing that branches, loops, returns or opens a block, beyond their walks of one statement
+    and the loop emptying the key rows -- and each helper showApp, the teardown and leaving
+    call, and each walk of the teardown, is one of their own statements, outside every block,
+    with no return before it. maskPasswordFields serves pagehide, logout and the teardown at
+    once, so one condition in it would take masking off all three. And the teardown runs
+    leaving itself, so a step added to leaving reaches it."""
+    helpers = _helpers()
+    for name in SECRET_PATH_HELPERS:
+        assert name in helpers, f"{name} is gone"
+        branching = _branching(_inlined(helpers[name]))
+        assert not branching, f"{name} does not run straight through: {branching}"
+
+    call = re.compile(rf"(?<![\w.$])(?:{'|'.join(map(re.escape, helpers))})\(\);")
+    teardown = _without_guard_arm(_teardown_body())
+    for where, body in (
+        ("showApp", _function_body("function showApp(session) {")),
+        ("returnToSignIn", teardown),
+        ("hideSecrets", helpers["hideSecrets"]),
+    ):
+        sites = [match.start() for match in call.finditer(body)]
+        assert sites, f"{where} calls no helper"
+        for at in sites + [start for start, _, _ in _walks(body)]:
+            assert _unconditional(body, at), (
+                f"{where} runs {_normalised(body[at:]).split(';', 1)[0]} only some of the time"
+            )
+    called = [match.group(0) for match in call.finditer(teardown)]
+    assert "hideSecrets();" in called, "the teardown does not run what leaving runs"
+
+
+def test_only_the_two_switches_ever_show_a_password() -> None:
+    """#86, PR #88 review, page-wide so that no path -- leaving, the teardown, logout, the
+    observer's setup -- can show a field again after masking it, through whatever helper. A
+    type is set to anything but "password" only by the two switch listeners, each to what its
+    switch says, and on the row button loadKeys creates, which is no input; and every write to
+    a checked state turns a switch off -- only the person ever turns one on."""
+
+    def shown(body: str) -> list[str]:
+        return [value.strip() for value in TYPE_WRITE.findall(body) if value.strip() != '"password"']
+
+    login = shown(_listener("login-show-password", "change"))
+    change = shown(_listener("change-show-passwords", "change"))
+    assert login == [LOGIN_SWITCH_TYPE], login
+    assert change == ["type"], change
+    load_keys = _function_body("function loadKeys() {")
+    assert 'var button = document.createElement("button");' in load_keys
+    assert 'button.type = "button";' in load_keys and shown(load_keys) == ['"button"'], load_keys
+    assert sorted(shown(CODE)) == sorted([*login, *change, '"button"']), (
+        f"something else shows a field: {shown(CODE)}"
+    )
+    turned = [value.strip() for value in CHECKED_WRITE.findall(CODE)]
+    assert turned and set(turned) == {"false"}, f"a script turns a switch on: {turned}"
+
+
+def test_the_helpers_are_only_declared_called_or_listened_with() -> None:
+    """#86, PR #88 review: the pins read what runs by inlining each helper's declared body, so
+    that body has to be what runs -- declared once, and only ever called or handed to a
+    listener. `maskPasswordFields = function () {};` would leave every pin reading masking
+    that no longer happens."""
+    for name in _helpers():
+        uses = len(re.findall(rf"\b{name}\b", CODE))
+        declared = len(re.findall(rf"\bfunction {name}\(", CODE))
+        called = len(re.findall(rf"(?<![\w.$]){name}\(\)", CODE)) - declared
+        listened = len(re.findall(rf'addEventListener\("\w+", {name}\)', CODE))
+        assert declared == 1, f"{name} is declared {declared} times"
+        assert uses == declared + called + listened, f"{name} is used other than called or listened with"
+
+
 def test_logout_ends_the_sign_in_before_its_request_leaves() -> None:
     """Logout used to reload only once its POST answered, and never moved the generation: an
     issue answer landing in between was taken for the current sign-in's, and its secret went
@@ -1086,6 +1249,15 @@ def test_logout_ends_the_sign_in_before_its_request_leaves() -> None:
     assert _normalised(before).startswith("signedInGeneration += 1;"), (
         "something runs before the sign-in ends"
     )
+    # #86, PR #88 review: the sign-in ends, the screen is cleared and the generation is taken
+    # first, unconditionally and with nothing between them; what follows before the request is
+    # exactly the steps below, each once, and the page sends one logout.
+    statements = _statements(before)
+    assert statements[:3] == list(LOGOUT_OPENS), statements[:3]
+    assert sorted(statements[3:]) == sorted(LOGOUT_UNDER_WAY), (
+        f"the logout does something else before its request: {statements[3:]}"
+    )
+    assert CODE.count("/console/logout") == 1, "the page sends a second logout"
     opening = _inlined(before)
     steps = (
         "signedInGeneration += 1;",
@@ -1131,12 +1303,20 @@ def test_logout_reloads_only_when_the_server_signed_the_session_out() -> None:
         "loadKeys();",
     )
     _assert_in_order(failed, steps, "the logout's failure arm")
+    # #86, PR #88 review: nothing runs before the guard but giving the button back -- a stale
+    # answer moves no focus and writes nothing -- and the guard's is the arm's only way out.
+    assert _normalised(failed).startswith(" ".join(steps[:2])), (
+        "something runs before the failure arm checks it is still the current sign-in's"
+    )
+    assert len(re.findall(r"\breturn\b", failed)) == 1, "the failure arm leaves early"
     pending_only = _branch_body(failed, PENDING_STILL_STANDING)
     assert 'text($("page-status"), "")' in pending_only
     assert 'text($("page-status")' not in failed.replace(pending_only, "", 1), (
         "a failed logout erases a sentence that is not the logout's own"
     )
-    assert "window.location.reload" not in failed, "a failed logout reloads to the sign-in form"
+    # No navigation of any spelling in the arm (#83), and the 2xx reload is the page's one.
+    assert "location" not in failed, "a failed logout navigates to the sign-in form"
+    assert len(re.findall(r"\blocation\b", CODE)) == 1, "the page navigates somewhere else too"
     assert f'var LOGOUT_PENDING_MESSAGE = "{LOGOUT_PENDING}";' in HEAD
 
 
@@ -1331,9 +1511,18 @@ def test_a_password_shown_as_text_is_never_saved_with_the_page() -> None:
     token = 'var token = field.getAttribute("autocomplete");'
     watcher = "new MutationObserver(function () {"
     _assert_in_order(per_field, (token, watcher), "the per-field setup")
-    assert TOKEN_FOLLOWS_TYPE in _branch_body(per_field, watcher.rstrip(" {")), (
+    callback = _branch_body(per_field, watcher.rstrip(" {"))
+    assert TOKEN_FOLLOWS_TYPE in callback, (
         "the observer does not give a shown field off and a masked one its token"
     )
+    # #86, PR #88 review: the rule is all the observer does -- not under a condition, not
+    # overwritten, the token not read again -- and the setup around it is the token read and
+    # the observe call, nothing more; and nothing else on the page sets autocomplete.
+    assert _normalised(callback) == TOKEN_FOLLOWS_TYPE, callback
+    setup = _statements(per_field.replace(callback, "", 1))
+    assert len(setup) == 2 and setup[0] == token, setup
+    assert setup[1].startswith("new MutationObserver(function () {}).observe(field, {"), setup
+    assert CODE.count('setAttribute("autocomplete"') == 1, "something else sets autocomplete"
     observed = re.search(r"\}\)\.observe\(field, \{([^{}]*)\}\);", per_field)
     assert observed, "the observer watches something other than the field"
     assert re.search(r"\battributes: true\b", observed.group(1)), observed.group(1)
