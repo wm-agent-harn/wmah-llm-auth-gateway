@@ -520,8 +520,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // shown, because a late answer of the ended sign-in can write into the hidden view: an issue
   // answer landing after a teardown still carries the old generation and puts its secret into
   // the hidden panel. Only view state belongs here, what a back/forward cache restore may
-  // keep: anything secret-bearing goes in hideSecretPanel or hideSecrets, which leaving runs
-  // too -- leaving never runs this.
+  // keep: anything secret-bearing goes in hideSecretPanel, which leaving and the teardown both
+  // run -- leaving never runs this.
   function clearSignedInView() {
     hideSecretPanel();
     var rows = $("key-rows");
