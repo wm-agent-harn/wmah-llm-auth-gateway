@@ -3,6 +3,7 @@
 Request path, outermost first:
 
   _SecurityHeaders  every response refuses framing; /api and /auth responses are no-store
+                    (security_headers.py, shared with the gateway console)
   _HostAllowlist    Host must be this app's own loopback address -- what nginx rewrites to
   _SessionGate      every /api and /auth route needs a live session, and every state-changing
                     one that session's CSRF token -- except sign-in itself
@@ -36,7 +37,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ReadOnlyError
 from starlette.concurrency import run_in_threadpool
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from llm_auth_gateway import admin_ops
 from llm_auth_gateway.admin_app.audit_pg import (
@@ -83,6 +84,7 @@ from llm_auth_gateway.schemas import (
     CONSOLE_USERNAME_PATTERN,
     SecretReissueRequest,
 )
+from llm_auth_gateway.security_headers import HeaderRule, SecurityHeaders, every_path, under
 from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import (
     MAX_SECRET_TTL_DAYS,
@@ -143,40 +145,21 @@ class ApiError(Exception):
 
 
 def _governed(path: str) -> bool:
-    return any(
-        path == prefix or path.startswith(f"{prefix}/") for prefix in (API_PREFIX, AUTH_PREFIX)
-    )
+    return any(under(path, prefix) for prefix in (API_PREFIX, AUTH_PREFIX))
 
 
-class _SecurityHeaders:
+class _SecurityHeaders(SecurityHeaders):
     """Framing is refused on every response, the static UI included. Anything under /api or
-    /auth -- raw keys and temporary passwords among it -- is also never stored."""
+    /auth -- raw keys and temporary passwords among it -- is also never stored.
 
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
+    The gateway console's no-store middleware is the same implementation with its own rule
+    (security_headers.py, #87)."""
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        no_store = _governed(scope["path"])
-
-        async def send_with_headers(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                headers = [
-                    (name, value)
-                    for name, value in message.get("headers", [])
-                    if name.lower() not in (b"content-security-policy", b"x-frame-options")
-                ]
-                headers.append((b"content-security-policy", b"frame-ancestors 'none'"))
-                headers.append((b"x-frame-options", b"DENY"))
-                if no_store:
-                    headers = [(n, v) for n, v in headers if n.lower() != b"cache-control"]
-                    headers.append((b"cache-control", b"no-store"))
-                message = {**message, "headers": headers}
-            await send(message)
-
-        await self.app(scope, receive, send_with_headers)
+    rules = (
+        HeaderRule("content-security-policy", "frame-ancestors 'none'", every_path),
+        HeaderRule("x-frame-options", "DENY", every_path),
+        HeaderRule("cache-control", "no-store", _governed),
+    )
 
 
 class _HostAllowlist:

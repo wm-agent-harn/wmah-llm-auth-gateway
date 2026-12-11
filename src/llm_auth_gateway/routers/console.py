@@ -9,7 +9,6 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, ValidationError
 from starlette.concurrency import run_in_threadpool
-from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from llm_auth_gateway.audit import append_lifecycle_event
 from llm_auth_gateway.config import Settings
@@ -48,6 +47,7 @@ from llm_auth_gateway.schemas import (
     ConsoleSessionResponse,
 )
 from llm_auth_gateway.secrets import generate_gateway_secret
+from llm_auth_gateway.security_headers import HeaderRule, SecurityHeaders, under
 from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
 from llm_auth_gateway.vault import (
     DEFAULT_SECRET_TTL_SECONDS,
@@ -121,11 +121,10 @@ CONSOLE_NO_STORE_EXEMPT_PATHS: Final = frozenset({router.prefix, CONSOLE_FONT_PA
 
 
 def _no_store(path: str) -> bool:
-    console = path == router.prefix or path.startswith(f"{router.prefix}/")
-    return console and path not in CONSOLE_NO_STORE_EXEMPT_PATHS
+    return under(path, router.prefix) and path not in CONSOLE_NO_STORE_EXEMPT_PATHS
 
 
-class ConsoleNoStore:
+class ConsoleNoStore(SecurityHeaders):
     """`Cache-Control: no-store` on every answer under /console except the page and its font.
 
     Declared once, by path, for the reason the Origin check is declared on the router: a route
@@ -133,6 +132,13 @@ class ConsoleNoStore:
     router dependency because a dependency only reaches answers its route returns; this one
     also sees the answers raised on the way -- a 401 from the session check, a 403 from the
     Origin check, a 422 -- and the failover 503 that app.py's exception handlers render.
+
+    It is the shared SecurityHeaders with the console's one rule (security_headers.py, #87); the
+    admin app's security headers are the same implementation with that app's rules, so the two
+    attach their headers the same way. It says nothing about framing: the page's CSP and
+    X-Frame-Options come from CONSOLE_PAGE_HEADERS on the page route, and no other console
+    answer carries either. A rule here could not carry them as they are -- it would append them
+    after the page's own headers, and put them on the 405s at the page's path too.
 
     Two answers it does not reach. The 500 for an unhandled exception is rendered by
     Starlette's ServerErrorMiddleware, outside every middleware app.py adds, so it carries no
@@ -144,35 +150,12 @@ class ConsoleNoStore:
     The page calls the console at absolute /console paths (page.py), so serving it under a
     path prefix is unsupported. The path match strips scope["root_path"] from scope["path"]
     the way routing does (starlette._utils.get_route_path), so a stray --root-path, which
-    uvicorn puts in front of scope["path"], cannot silently drop no-store.
+    uvicorn puts in front of scope["path"], cannot silently drop no-store. The strip is the
+    shared SecurityHeaders' (security_headers.py route_path), done before `_no_store` or any
+    other rule sees the path, so the admin app's rules are judged on the same path.
     """
 
-    def __init__(self, app: ASGIApp) -> None:
-        self.app = app
-
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        if scope["type"] != "http":
-            await self.app(scope, receive, send)
-            return
-        path, root = scope["path"], scope.get("root_path", "")
-        if root and (path == root or path.startswith(f"{root}/")):
-            path = path[len(root):] or "/"
-        if not _no_store(path):
-            await self.app(scope, receive, send)
-            return
-
-        async def send_no_store(message: Message) -> None:
-            if message["type"] == "http.response.start":
-                headers = [
-                    (name, value)
-                    for name, value in message.get("headers", [])
-                    if name.lower() != b"cache-control"
-                ]
-                headers.append((b"cache-control", CONSOLE_NO_STORE.encode("latin-1")))
-                message = {**message, "headers": headers}
-            await send(message)
-
-        await self.app(scope, receive, send_no_store)
+    rules = (HeaderRule("cache-control", CONSOLE_NO_STORE, _no_store),)
 
 
 CONSOLE_FONT_RESOURCE: Final = "data/fonts/PretendardStdVariable.woff2"
