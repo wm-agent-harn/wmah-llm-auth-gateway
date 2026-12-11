@@ -55,24 +55,24 @@ def test_readme_records_what_the_show_password_switches_rely_on() -> None:
     assert "측정된 Chromium 동작에 기댑니다" in delivery
 
 
-def test_a_root_path_deployment_is_recorded_as_unsupported_with_what_it_would_take() -> None:
-    # #86 item 4. ConsoleNoStore compares scope["path"] with /console, and under a root_path
-    # uvicorn prefixes scope["path"] with it, so no console answer would carry no-store. Not a
-    # defect while root_path is unsupported -- which is what both places have to say, with the
-    # path match named as the second thing that would have to change.
+def test_a_prefix_deployment_is_unsupported_and_a_root_path_cannot_drop_no_store() -> None:
+    # #86 item 4, as the PR #88 review left it. The page calls the console at absolute
+    # /console paths, so serving it under a prefix is unsupported. uvicorn --root-path puts
+    # the root_path in front of scope["path"], and ConsoleNoStore strips it the way routing
+    # does, so a stray --root-path cannot quietly take no-store off every console answer.
+    # Both places say both halves; tests/unit/test_console_no_store_app.py holds the behaviour.
     section = _read("README.md").split("### 개발자 콘솔 페이지 전달", 1)
     assert len(section) == 2, "README lost its '개발자 콘솔 페이지 전달' section"
     delivery = section[1].split("\n### ", 1)[0]
-    unsupported = "root_path 배치(`uvicorn --root-path`, 경로 접두사 아래 서빙)는 지원하지 않습니다"
+    unsupported = "**경로 접두사 아래 서빙은 지원하지 않습니다**: 페이지가 콘솔을 `/console` 절대 경로로"
     assert unsupported in delivery
-    supporting = delivery.split(unsupported, 1)[1].split("root_path를 지원하기로 하면", 1)
-    assert len(supporting) == 2, "README does not say what supporting root_path would take"
-    assert "`_no_store`" in supporting[1].split("|", 1)[0], (
-        "README does not name the no-store path match among what supporting root_path takes"
-    )
+    stripped = delivery.split(unsupported, 1)[1].split("|", 1)[0]
+    assert "`ConsoleNoStore`는 라우팅처럼(`starlette._utils.get_route_path`)" in stripped
+    assert '`scope["path"]`에서 `scope["root_path"]`를 뗀 경로로 판정' in stripped
+    assert "`--root-path`가 no-store를 조용히 빼지 못합니다" in stripped
 
     docstring = " ".join((ConsoleNoStore.__doc__ or "").split())
-    assert "A root_path deployment (uvicorn --root-path" in docstring
-    assert "is not supported" in docstring
-    assert "`_no_store`" in docstring
-    assert "Supporting root_path means changing both: the page's paths, and this path match" in docstring
+    assert "absolute /console paths (page.py), so serving it under a path prefix is unsupported" in docstring
+    assert 'The path match strips scope["root_path"] from scope["path"] the way routing does' in docstring
+    assert "starlette._utils.get_route_path" in docstring
+    assert 'a stray --root-path, which uvicorn puts in front of scope["path"], cannot silently drop no-store' in docstring
