@@ -87,9 +87,21 @@ test("the audit search sends nothing without a period, then searches the seeded 
   await page
     .getByLabel("until (이전, 제외)")
     .fill(localInput(new Date(Date.now() + MS_PER_HOUR)))
+  // Until this period's histogram arrives, the last week's stays on screen as a placeholder
+  // -- six-hour columns too, but disabled, so a column pressed then narrows nothing (#87).
+  // Its read is answered, and its columns are no longer the placeholder's, before one is.
+  const typedHistogram = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      url.pathname === AUDIT_HISTOGRAM_PATH &&
+      url.searchParams.get("since") === since.toISOString()
+    )
+  })
   await search.click()
   const histogram = page.getByTestId("audit-histogram")
   const columns = histogram.locator("button[data-count]")
+  expect((await typedHistogram).status()).toBe(200)
+  await expect(columns.first()).not.toHaveAttribute("aria-disabled")
   await expect(histogram.getByRole("heading")).toContainText("6시간 단위")
   const earliest = Number(await columns.first().getAttribute("data-count"))
   await columns.first().focus()
