@@ -603,6 +603,9 @@ def test_the_dialog_helpers_do_exactly_what_the_policy_says() -> None:
     assert dismiss.startswith(" ".join(steps)), "the dialog state is not dropped before anything else"
     closed = _branch_body(dismiss, DIALOG_OPEN)
     _assert_in_order(closed, ('$("revoke-dialog").close();', "return true;"), "the open arm")
+    # Its two statements are all it does, like the other short bodies (#86, PR #88 delta
+    # review): a focus moved here would move through every caller -- 유지 and announce() alike.
+    assert _normalised(closed) == '$("revoke-dialog").close(); return true;', closed
     after = dismiss.split(closed, 1)[1]
     assert after.startswith("}"), "the open arm does not end where it was cut"
     assert after[1:].strip() == "return false;", "a dialog that was not open is reported open"
