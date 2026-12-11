@@ -213,11 +213,20 @@ BRANCHING = re.compile(
 # Masking, as a walk does it to each id and as one statement does it to one field.
 MASK_EACH = ('$(id).type = "password";', "$(id).checked = false;")
 MASK_ONE = re.compile(r'\$\("[\w-]+"\)(?:\.type = "password"|\.checked = false);')
-# Every write to a type or a checked state, page-wide, by the value it writes.
-TYPE_WRITE = re.compile(r"\.type\s*=(?!=)\s*([^;]*);")
+# Every write to a type, page-wide: the name written to (empty when the receiver is a call,
+# such as $("id")) and the value written. And every write to a checked state, by its value.
+TYPE_WRITE = re.compile(r"(?:(?<![\w$.])([A-Za-z_$][\w$]*))?\.type\s*=(?!=)\s*([^;]*);")
 CHECKED_WRITE = re.compile(r"\.checked\s*=(?!=)\s*([^;]*);")
+# An element the script creates, by the name it is bound to.
+CREATED_ELEMENT = re.compile(r"(?<![\w$.])([A-Za-z_$][\w$]*)\s*=\s*document\.createElement\(")
 # What the sign-in form's switch sets its field's type to: what the switch says.
 LOGIN_SWITCH_TYPE = '$("login-show-password").checked ? "text" : "password"'
+# The two switch listeners, whole: each sets its own form's fields to what its switch says.
+LOGIN_SWITCH_BODY = f'$("password").type = {LOGIN_SWITCH_TYPE};'
+CHANGE_SWITCH_BODY = (
+    'var type = $("change-show-passwords").checked ? "text" : "password"; '
+    "CHANGE_PASSWORD_FIELDS.forEach(function (id) { $(id).type = type; });"
+)
 STRING_LITERAL = re.compile(r'"(?:[^"\\]|\\.)*"|\'(?:[^\'\\]|\\.)*\'')
 
 
@@ -949,6 +958,11 @@ def test_each_switch_governs_the_fields_of_its_own_form() -> None:
     assert _typed_fields(change, "type;") == ["current-password", "new-password", "new-password-confirm"], (
         "the change form's switch no longer shows and hides exactly its three fields"
     )
+    # Each listener is all of that and nothing else, like the other short bodies (#86, PR #88
+    # delta review): `type = "text";` after the switch is read would leave the change form's
+    # fields shown whatever the switch says.
+    assert _normalised(login) == LOGIN_SWITCH_BODY, login
+    assert _normalised(change) == CHANGE_SWITCH_BODY, change
 
 
 def test_the_teardown_masks_every_field_again() -> None:
@@ -1215,24 +1229,45 @@ def test_only_the_two_switches_ever_show_a_password() -> None:
     """#86, PR #88 review, page-wide so that no path -- leaving, the teardown, logout, the
     observer's setup -- can show a field again after masking it, through whatever helper. A
     type is set to anything but "password" only by the two switch listeners, each to what its
-    switch says, and on the row button loadKeys creates, which is no input; and every write to
-    a checked state turns a switch off -- only the person ever turns one on."""
+    switch says, and on elements the script creates, which are no fields; every write to a
+    checked state turns a switch off -- only the person ever turns one on; and no other
+    spelling sets a type or an autocomplete token (#86, PR #88 delta review)."""
 
-    def shown(body: str) -> list[str]:
-        return [value.strip() for value in TYPE_WRITE.findall(body) if value.strip() != '"password"']
+    def shown(body: str) -> list[tuple[str, str]]:
+        return [(name, value.strip()) for name, value in TYPE_WRITE.findall(body) if value.strip() != '"password"']
 
     login = shown(_listener("login-show-password", "change"))
     change = shown(_listener("change-show-passwords", "change"))
-    assert login == [LOGIN_SWITCH_TYPE], login
-    assert change == ["type"], change
+    assert login == [("", LOGIN_SWITCH_TYPE)], login
+    assert change == [("", "type")], change
+    # A created element is left out by the name it is bound to, and that name is bound once,
+    # to what was created: rebound to a field first, a type set on it would show the field.
+    functions = _function_literals()
+    on_created = []
+    for _, body_start, body_end in functions:
+        own = _own_body(body_start, body_end, functions)
+        for name in CREATED_ELEMENT.findall(own):
+            bound = re.findall(rf"(?<![\w$.]){re.escape(name)}\s*=(?!=)", CODE[body_start:body_end])
+            assert len(bound) == 1, f"{name} is created and then bound to something else: {bound}"
+            on_created += [write for write in shown(own) if write[0] == name]
     load_keys = _function_body("function loadKeys() {")
     assert 'var button = document.createElement("button");' in load_keys
-    assert 'button.type = "button";' in load_keys and shown(load_keys) == ['"button"'], load_keys
-    assert sorted(shown(CODE)) == sorted([*login, *change, '"button"']), (
-        f"something else shows a field: {shown(CODE)}"
-    )
+    assert 'button.type = "button";' in load_keys and ("button", '"button"') in on_created, load_keys
+    rest = sorted((Counter(shown(CODE)) - Counter(on_created)).elements())
+    assert rest == sorted([*login, *change]), f"something else shows a field: {rest}"
     turned = [value.strip() for value in CHECKED_WRITE.findall(CODE)]
     assert turned and set(turned) == {"false"}, f"a script turns a switch on: {turned}"
+
+    script = CODE.split("<script>", 1)[1]
+    assert script.count(TOKEN_FOLLOWS_TYPE) == 1, "the observer's rule is gone or repeated"
+    elsewhere = script.replace(TOKEN_FOLLOWS_TYPE, "", 1)
+    assert not re.search(r"""(?:set|remove|toggle)Attribute\(\s*["'](?:type|autocomplete)["']""", elsewhere), (
+        "a type or an autocomplete token is set through its attribute outside the observer's rule"
+    )
+    assert not re.search(r"\.autocomplete\s*=(?!=)", script), "an autocomplete token is set as a property"
+    assert not re.search(r"""\[\s*["'](?:type|autocomplete)["']\s*\]\s*=(?!=)""", script), (
+        "a type or an autocomplete token is set by a computed property name"
+    )
 
 
 def test_the_helpers_are_only_declared_called_or_listened_with() -> None:
