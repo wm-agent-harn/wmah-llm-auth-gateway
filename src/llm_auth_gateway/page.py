@@ -431,10 +431,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     text($("login-error"), "");
 
     // A field left showing its text would show the next person typing here what they type.
+    // Blanked here, then masked by hideSecrets: the teardown runs everything leaving runs (the
+    // panel it hides is already hidden), so a step added to leaving reaches it too.
     PASSWORD_FIELDS.forEach(function (id) {
       $(id).value = "";
     });
-    maskPasswordFields();
+    hideSecrets();
 
     announce(message);
     // Whatever had focus is inside the view this just tore down -- the Revoke button that
@@ -512,12 +514,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     text($("copy-button"), "복사");
   }
 
-  // What a sign-in leaves in the signed-in view, in one place: the secret panel, the key rows
-  // (the empty-state line comes back in their place) and the error lines of the two forms in
-  // it. The teardown takes them down, and showApp clears them again before the next sign-in
-  // is shown, because a late answer of the ended sign-in can write into the hidden view: an
-  // issue answer landing after a teardown still carries the old generation and puts its
-  // secret into the hidden panel.
+  // What a sign-in leaves in the signed-in view: the secret panel, the key rows (the
+  // empty-state line comes back in their place) and the error lines of the two forms in it.
+  // The teardown takes them down, and showApp clears them again before the next sign-in is
+  // shown, because a late answer of the ended sign-in can write into the hidden view: an issue
+  // answer landing after a teardown still carries the old generation and puts its secret into
+  // the hidden panel. Only view state belongs here, what a back/forward cache restore may
+  // keep: anything secret-bearing goes in hideSecretPanel or hideSecrets, which leaving runs
+  // too -- leaving never runs this.
   function clearSignedInView() {
     hideSecretPanel();
     var rows = $("key-rows");
@@ -539,8 +543,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   }
 
   // What leaving the page must not leave on screen: the one-time secret, and a password shown
-  // as text. Logout and pagehide call it. returnToSignIn masks the same fields and blanks them
-  // too, because someone signs in at that form next; leaving only has to stop showing them.
+  // as text. Logout, pagehide and returnToSignIn call it; returnToSignIn blanks the fields
+  // first, because someone signs in at that form next, while leaving only has to stop showing
+  // them.
   function hideSecrets() {
     hideSecretPanel();
     maskPasswordFields();
