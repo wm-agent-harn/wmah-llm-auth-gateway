@@ -106,6 +106,29 @@ def test_a_root_path_comes_off_only_at_a_path_segment() -> None:
     _assert_page_and_font_are_cacheable(client)
 
 
+def test_only_the_page_carries_framing_headers() -> None:
+    """The page's CSP and X-Frame-Options are its route's own (CONSOLE_PAGE_HEADERS). The
+    console's no-store middleware is the same implementation as the admin app's (#87), and that
+    app refuses framing on every answer -- the console does not: a refusal, an unknown path and
+    the font carry neither header."""
+    client = _client()
+    page = client.get("/console")
+    assert page.status_code == 200
+    assert page.headers.get("x-frame-options") == "DENY"
+    assert "frame-ancestors 'none'" in page.headers.get("content-security-policy", "")
+    posts = [
+        route.path
+        for route in console.router.routes
+        if "POST" in getattr(route, "methods", set())
+    ]
+    others = [client.post(PATH_PARAMETER.sub(UNKNOWN_KID, path), json={}) for path in posts]
+    others += [client.get(UNKNOWN_CONSOLE_PATH), client.get(CONSOLE_FONT_PATH)]
+    for response in others:
+        path = response.request.url.path
+        assert "content-security-policy" not in response.headers, path
+        assert "x-frame-options" not in response.headers, path
+
+
 def test_the_answers_outside_the_console_are_left_alone() -> None:
     """Scoped to /console: the admin and proxy families decide their own caching."""
     client = _client()
