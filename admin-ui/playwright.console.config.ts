@@ -1,9 +1,6 @@
-import { mkdtempSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-
 import { defineConfig, devices } from "@playwright/test"
 
+import { laneOutputDir } from "./e2e-shared/lane.ts"
 import {
   CONSOLE_OUTPUT_DIR_ENV,
   CONSOLE_OUTPUT_DIR_PREFIX,
@@ -21,9 +18,10 @@ const BFCACHE_SPEC = "bfcache.spec.ts"
 // `playwright test --config` run makes one here instead, by the first process to load this
 // file, and the workers that load it again inherit it. Either way global teardown deletes what
 // the tests wrote into it (console-e2e/global-setup.ts).
-const outputDir = (process.env[CONSOLE_OUTPUT_DIR_ENV] ??= mkdtempSync(
-  join(tmpdir(), CONSOLE_OUTPUT_DIR_PREFIX)
-))
+const outputDir = laneOutputDir(
+  CONSOLE_OUTPUT_DIR_ENV,
+  CONSOLE_OUTPUT_DIR_PREFIX
+)
 
 export default defineConfig({
   testDir: "./console-e2e",

@@ -1,14 +1,16 @@
 // What every browser lane in admin-ui stands on, whichever product it tests: where the repo
-// is, the Redis image, the timings, the flag that turns "cannot run" into a failure, and the
-// check that docker, uv and the Playwright chromium build are there.
+// is, the Redis image, the timings, the flag that turns "cannot run" into a failure, the
+// check that docker, uv and the Playwright chromium build are there, and where a run's failure
+// artifacts go.
 //
 // Shared by the admin app's lane (../e2e) and the developer console's lane (../console-e2e),
 // and owned by neither: nothing here knows about either product. Lane-specific settings stay in
 // each lane's own lane.ts.
 
 import { execFileSync, spawnSync } from "node:child_process"
-import { existsSync } from "node:fs"
-import { resolve } from "node:path"
+import { existsSync, mkdtempSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
 
 export const UI_ROOT = resolve(import.meta.dirname, "..")
 export const REPO_ROOT = resolve(UI_ROOT, "..")
@@ -64,4 +66,42 @@ export async function runtimeProblems(): Promise<string[]> {
 
 export function uvCacheDir(): string {
   return execFileSync("uv", ["cache", "dir"], { encoding: "utf-8" }).trim()
+}
+
+// --- failure artifacts -----------------------------------------------------------------------
+
+/** A lane's Playwright output directory (#83, #87). A failing test's artifacts land there, and
+ * its error-context.md is the failing page's text — which, in either lane, can hold the run's
+ * throwaway secrets and passwords — so it is a directory of the run's own under the system temp
+ * dir, never admin-ui/test-results/. The lane's runner makes it and hands it over in `env`
+ * (runPlaywright); under a direct `playwright test` run the first process to load the config
+ * makes one here instead, and the workers that load the config again inherit it through `env`. */
+export function laneOutputDir(env: string, prefix: string): string {
+  return (process.env[env] ??= mkdtempSync(join(tmpdir(), prefix)))
+}
+
+/** Global teardown's part: deletes what the run's tests wrote into its output directory. What a
+ * failure said is in the list reporter's output already. Playwright writes its .last-run.json
+ * there after teardown, so the directory itself is the runner's to remove. */
+export function removeLaneOutput(env: string): void {
+  const outputDir = process.env[env]
+  if (outputDir) rmSync(outputDir, { recursive: true, force: true })
+}
+
+/** `npx playwright test <args>` in admin-ui, with an output directory of the run's own handed
+ * over in `env` and removed once Playwright has exited. Returns Playwright's exit status. */
+export function runPlaywright(
+  args: string[],
+  env: string,
+  prefix: string
+): number {
+  const outputDir = mkdtempSync(join(tmpdir(), prefix))
+  const result = spawnSync("npx", ["playwright", "test", ...args], {
+    cwd: UI_ROOT,
+    stdio: "inherit",
+    env: { ...process.env, [env]: outputDir },
+  })
+  rmSync(outputDir, { recursive: true, force: true })
+  if (result.error) throw result.error
+  return result.status ?? 1
 }
