@@ -60,7 +60,9 @@ def make_admin_client(redis_url: str, redis_key_prefix: str, ui_dist: Path):
     """Build an admin app on the same Redis and key prefix as `make_client`'s gateway."""
     clients: list[TestClient] = []
 
-    def factory(*, app_wrapper=None, **overrides: Any) -> tuple[TestClient, AdminAppSettings]:
+    def factory(
+        *, app_wrapper=None, root_path: str = "", **overrides: Any
+    ) -> tuple[TestClient, AdminAppSettings]:
         settings = admin_settings(
             **{
                 "redis_url": redis_url,
@@ -70,7 +72,12 @@ def make_admin_client(redis_url: str, redis_key_prefix: str, ui_dist: Path):
             }
         )
         app = create_app(settings)
-        client = TestClient(app_wrapper(app) if app_wrapper else app, base_url=ADMIN_BASE_URL)
+        client = TestClient(
+            app_wrapper(app) if app_wrapper else app,
+            base_url=ADMIN_BASE_URL,
+            # As uvicorn --root-path sets it; a request names the root_path in its path too.
+            root_path=root_path,
+        )
         client.__enter__()
         clients.append(client)
         return client, settings

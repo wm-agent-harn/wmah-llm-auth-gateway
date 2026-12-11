@@ -26,6 +26,8 @@ from tests.integration.admin_app_harness import (
 )
 
 NEW_ACCOUNT = {"username": "carol", "team": "wm-team"}
+# A root_path as `uvicorn --root-path` would set it (#87).
+ROOT_PATH = "/lag"
 
 
 def _cookie_attributes(set_cookie: str) -> tuple[str, str, dict[str, str | bool]]:
@@ -329,6 +331,25 @@ def test_only_api_and_auth_responses_are_no_store(admin_client) -> None:
     for path in ("/", "/index.html", "/apix", "/authors"):
         response = admin_client.get(path)
         assert "no-store" not in response.headers.get("cache-control", ""), path
+
+
+def test_api_keeps_no_store_under_a_root_path(make_admin_client) -> None:
+    """uvicorn --root-path puts the root_path in front of scope["path"] and routing takes it off
+    again; the security headers judge that routed path (security_headers.py, #87), so /api keeps
+    no-store under one and the static UI still has none. Shown on the Host check's refusal,
+    which comes before anything else, so nothing else about a root_path is relied on."""
+    client, _settings = make_admin_client(root_path=ROOT_PATH)
+
+    api = client.get(f"{ROOT_PATH}/api/keys", headers={"host": "evil.example"})
+    ui = client.get(f"{ROOT_PATH}/", headers={"host": "evil.example"})
+
+    assert (api.status_code, api.json()) == (400, {"error": "host_not_allowed"})
+    assert ui.status_code == 400
+    assert api.headers["cache-control"] == "no-store"
+    assert "no-store" not in ui.headers.get("cache-control", "")
+    for response in (api, ui):
+        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+        assert response.headers["x-frame-options"] == "DENY"
 
 
 def test_each_operator_signs_in_with_their_own_password_only(admin_client) -> None:
