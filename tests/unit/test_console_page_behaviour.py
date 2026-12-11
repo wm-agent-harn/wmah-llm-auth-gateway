@@ -922,6 +922,17 @@ def test_the_switches_and_the_error_lines_are_read_from_the_delivered_markup() -
     )
 
 
+def test_every_element_the_script_names_is_in_the_markup() -> None:
+    """#86, PR #88 delta review: `$("id")` on an id the page does not deliver is null, and the
+    first write to it throws -- inside hideSecretPanel that would stop pagehide, logout and the
+    teardown before they mask a field, which no straight-line check can see. So every id the
+    script names is one the markup has."""
+    named = set(re.findall(r'\$\("([^"]*)"\)', CODE.split("<script>", 1)[1]))
+    delivered = set(re.findall(r'(?<![\w-])id="([^"]*)"', STATIC_MARKUP))
+    assert named, "the script names no element"
+    assert named <= delivered, f"the script names {sorted(named - delivered)}, which the page does not deliver"
+
+
 def test_no_password_field_goes_to_a_spellchecker() -> None:
     """Shown as text, a password is what enhanced spellcheck services send off the machine."""
     for field in PASSWORD_INPUTS:
