@@ -5,14 +5,14 @@
 // there is one, is `npm run e2e:console`'s decision (run-lane.ts), never this one's.
 
 import { randomBytes, randomUUID } from "node:crypto"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 import type { FullConfig } from "@playwright/test"
 
 import { removeLabelled, startRedis, stopBackend } from "../e2e-shared/infra.ts"
-import { runtimeProblems } from "../e2e-shared/lane.ts"
+import { removeLaneOutput, runtimeProblems } from "../e2e-shared/lane.ts"
 import { expiringSoonDays, startGateway, type Gateway } from "./gateway.ts"
 import {
   CONSOLE_CONTAINER_LABEL,
@@ -83,8 +83,7 @@ export default async function globalSetup(
     await stop()
     // The run's failure artifacts can hold its secrets (playwright.console.config.ts); what a
     // failure said is in the list reporter's output already.
-    const output = process.env[CONSOLE_OUTPUT_DIR_ENV]
-    if (output) rmSync(output, { recursive: true, force: true })
+    removeLaneOutput(CONSOLE_OUTPUT_DIR_ENV)
     const text = readFileSync(log, "utf-8")
     const named = Object.entries(secrets)
       .filter(([, value]) => text.includes(value))

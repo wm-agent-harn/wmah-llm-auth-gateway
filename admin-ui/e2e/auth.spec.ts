@@ -1,4 +1,9 @@
-import { JSON_MEDIA_TYPE, KEYS_PATH, LOGIN_PATH } from "../src/lib/constants.ts"
+import {
+  ACCOUNTS_PATH,
+  JSON_MEDIA_TYPE,
+  KEYS_PATH,
+  LOGIN_PATH,
+} from "../src/lib/constants.ts"
 import { expect, settle, signIn, test, uniqueName } from "./fixtures.ts"
 
 test("signing in sends JSON and shows the operator", async ({
@@ -34,8 +39,21 @@ test("an expired session sends a read back to sign-in, and says why", async ({
   lane,
   ledger,
 }) => {
+  // Signing in reads the accounts and the keys (the sidebar counts both). Each is answered
+  // before the session is expired: a read still in flight then would be refused instead, and
+  // sign the screen out before the refresh this test presses (#87).
+  const initialReads = Promise.all(
+    [ACCOUNTS_PATH, KEYS_PATH].map((path) =>
+      page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === path &&
+          response.request().method() === "GET"
+      )
+    )
+  )
   await signIn(page, lane, "alice", "#/accounts")
   await expect(page.getByRole("heading", { name: "콘솔 계정" })).toBeVisible()
+  for (const read of await initialReads) expect(read.status()).toBe(200)
   expect(await ledger.expireAdminSessions()).toBeGreaterThan(0)
 
   await page.getByRole("button", { name: "새로고침" }).click()

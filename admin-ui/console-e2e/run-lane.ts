@@ -6,12 +6,11 @@
 // the flag it exits 1. Invoking `playwright test --config playwright.console.config.ts`
 // directly skips this gate: global setup then refuses to start on the same problems, always.
 
-import { spawnSync } from "node:child_process"
-import { mkdtempSync, rmSync } from "node:fs"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
-
-import { laneRequired, runtimeProblems, UI_ROOT } from "../e2e-shared/lane.ts"
+import {
+  laneRequired,
+  runPlaywright,
+  runtimeProblems,
+} from "../e2e-shared/lane.ts"
 import {
   CONSOLE_CONFIG,
   CONSOLE_OUTPUT_DIR_ENV,
@@ -36,16 +35,10 @@ if (problems.length > 0) {
 // The run's Playwright output directory (playwright.console.config.ts): global teardown deletes
 // the failure artifacts in it, and Playwright writes its .last-run.json there after that, so
 // the directory itself goes once Playwright has exited.
-const outputDir = mkdtempSync(join(tmpdir(), CONSOLE_OUTPUT_DIR_PREFIX))
-const result = spawnSync(
-  "npx",
-  ["playwright", "test", "--config", CONSOLE_CONFIG, ...process.argv.slice(2)],
-  {
-    cwd: UI_ROOT,
-    stdio: "inherit",
-    env: { ...process.env, [CONSOLE_OUTPUT_DIR_ENV]: outputDir },
-  }
+process.exit(
+  runPlaywright(
+    ["--config", CONSOLE_CONFIG, ...process.argv.slice(2)],
+    CONSOLE_OUTPUT_DIR_ENV,
+    CONSOLE_OUTPUT_DIR_PREFIX
+  )
 )
-rmSync(outputDir, { recursive: true, force: true })
-if (result.error) throw result.error
-process.exit(result.status ?? 1)

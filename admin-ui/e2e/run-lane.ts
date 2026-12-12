@@ -5,9 +5,14 @@
 // the flag exists. With the flag it exits 1. Invoking `playwright test` directly skips this
 // gate: global setup then refuses to start on the same problems, always.
 
-import { spawnSync } from "node:child_process"
-
-import { laneProblems, laneRequired, REQUIRE_E2E_ENV, UI_ROOT } from "./lane.ts"
+import {
+  laneProblems,
+  laneRequired,
+  OUTPUT_DIR_ENV,
+  OUTPUT_DIR_PREFIX,
+  REQUIRE_E2E_ENV,
+  runPlaywright,
+} from "./lane.ts"
 
 const required = laneRequired()
 const problems = await laneProblems()
@@ -23,13 +28,9 @@ if (problems.length > 0) {
   process.exit(0)
 }
 
-const result = spawnSync(
-  "npx",
-  ["playwright", "test", ...process.argv.slice(2)],
-  {
-    cwd: UI_ROOT,
-    stdio: "inherit",
-  }
+// The run's Playwright output directory (playwright.config.ts): global teardown deletes the
+// failure artifacts in it, and Playwright writes its .last-run.json there after that, so the
+// directory itself goes once Playwright has exited.
+process.exit(
+  runPlaywright(process.argv.slice(2), OUTPUT_DIR_ENV, OUTPUT_DIR_PREFIX)
 )
-if (result.error) throw result.error
-process.exit(result.status ?? 1)

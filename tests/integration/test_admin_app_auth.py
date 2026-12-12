@@ -26,6 +26,11 @@ from tests.integration.admin_app_harness import (
 )
 
 NEW_ACCOUNT = {"username": "carol", "team": "wm-team"}
+# A root_path as `uvicorn --root-path` would set it (#87).
+ROOT_PATH = "/lag"
+# A root_path /api begins with, but not at a "/": routing does not take it off /api/keys.
+PARTIAL_SEGMENT_ROOT_PATH = "/ap"
+UNAUTHENTICATED = (401, {"error": "unauthenticated"})
 
 
 def _cookie_attributes(set_cookie: str) -> tuple[str, str, dict[str, str | bool]]:
@@ -319,6 +324,86 @@ def test_api_and_auth_responses_are_never_stored(admin_client) -> None:
     assert created.status_code == 201 and "temporary_password" in created.json()
     for response in (issued, created, session):
         assert response.headers["cache-control"] == "no-store"
+
+
+def test_only_api_and_auth_responses_are_no_store(admin_client) -> None:
+    """no-store is for /api and /auth (#87 keeps it there): the static UI is left to be cached,
+    and so is a path that only begins with one of those names."""
+    sign_in(admin_client)
+
+    for path in ("/", "/index.html", "/apix", "/authors"):
+        response = admin_client.get(path)
+        assert "no-store" not in response.headers.get("cache-control", ""), path
+
+
+def test_api_keeps_no_store_under_a_root_path(make_admin_client) -> None:
+    """uvicorn --root-path puts the root_path in front of scope["path"] and routing takes it off
+    again; the security headers judge that routed path (security_headers.py, #87), so /api keeps
+    no-store under one and the static UI still has none. Shown on the Host check's refusal,
+    which comes before anything else, so nothing else about a root_path is relied on."""
+    client, _settings = make_admin_client(root_path=ROOT_PATH)
+
+    api = client.get(f"{ROOT_PATH}/api/keys", headers={"host": "evil.example"})
+    ui = client.get(f"{ROOT_PATH}/", headers={"host": "evil.example"})
+
+    assert (api.status_code, api.json()) == (400, {"error": "host_not_allowed"})
+    assert ui.status_code == 400
+    assert api.headers["cache-control"] == "no-store"
+    assert "no-store" not in ui.headers.get("cache-control", "")
+    for response in (api, ui):
+        assert response.headers["content-security-policy"] == "frame-ancestors 'none'"
+        assert response.headers["x-frame-options"] == "DENY"
+
+
+def test_a_root_path_does_not_open_the_session_gate(make_admin_client) -> None:
+    """Routing takes the root_path off before it picks a route, so the gate judges that same
+    path: judged on the raw one, /lag/api/keys was not under /api and reached its route with
+    no session at all (#87)."""
+    client, _settings = make_admin_client(root_path=ROOT_PATH)
+
+    for path in (f"{ROOT_PATH}/api/keys", f"{ROOT_PATH}/api/accounts"):
+        response = client.get(path)
+        assert (response.status_code, response.json()) == UNAUTHENTICATED, path
+        assert response.headers["cache-control"] == "no-store", path
+
+
+def test_signing_in_under_a_root_path_works_as_without_one(make_admin_client) -> None:
+    """Sign-in is the one /auth route the gate lets through without a session; under a
+    root_path it is still that route, it answers as it does without one, and the session it
+    opens passes the gate there."""
+    rooted, _settings = make_admin_client(root_path=ROOT_PATH)
+    plain, _settings = make_admin_client()
+    wrong = {"username": "alice", "password": "wrong-password"}
+    right = {"username": "alice", "password": ALICE_PASSWORD}
+
+    for body in (wrong, right):
+        under_root = rooted.post(f"{ROOT_PATH}/auth/login", json=body)
+        without = plain.post("/auth/login", json=body)
+        assert under_root.status_code == without.status_code, under_root.text
+        assert under_root.json().keys() == without.json().keys()
+    assert under_root.status_code == 200
+    assert under_root.json()["username"] == "alice"
+
+    keys = rooted.get(f"{ROOT_PATH}/api/keys")
+    session = rooted.get(f"{ROOT_PATH}/auth/session")
+    assert keys.status_code == 200 and "keys" in keys.json(), keys.text
+    assert (session.status_code, session.json()["username"]) == (200, "alice")
+
+
+def test_a_root_path_comes_off_only_at_a_path_segment(make_admin_client) -> None:
+    """The root_path comes off only where it ends at a "/", as routing takes it off. Under /ap,
+    /api/keys is still /api/keys -- its route runs, so the gate refuses it -- and not "i/keys";
+    under /lag, /lagx/api/keys is no route at all, and not /x/api/keys."""
+    partial, _settings = make_admin_client(root_path=PARTIAL_SEGMENT_ROOT_PATH)
+    rooted, _settings = make_admin_client(root_path=ROOT_PATH)
+
+    for path in ("/api/keys", "/api/accounts"):
+        response = partial.get(path)
+        assert (response.status_code, response.json()) == UNAUTHENTICATED, path
+        assert response.headers["cache-control"] == "no-store", path
+    lookalike = rooted.get(f"{ROOT_PATH}x/api/keys")
+    assert lookalike.status_code == 404, lookalike.text
+    assert "no-store" not in lookalike.headers.get("cache-control", "")
 
 
 def test_each_operator_signs_in_with_their_own_password_only(admin_client) -> None:
