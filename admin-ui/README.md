@@ -66,6 +66,10 @@ log in the work dir the run prints. (A direct `npx playwright test [--config
 playwright.console.config.ts]` run makes its own temp directory; teardown still deletes the
 artifacts, and Playwright's `.last-run.json` is left in it.)
 
+`motion.spec.ts` (both lanes, #90) runs each check twice, with the OS motion setting off and with
+`page.emulateMedia({ reducedMotion: 'reduce' })`, and reads what the page computes: the console
+pauses its dialog and secret panel half way through their entrance, the admin app reads its
+dialog's zoom, a toast's first frame and the button's transition list.
 `session-restore.spec.ts` launches the full Chromium build itself, with a profile in a temp
 dir it deletes afterwards, kills it with SIGKILL and searches the profile for a password that
 was shown as text.
