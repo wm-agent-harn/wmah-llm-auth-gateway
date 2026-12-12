@@ -62,6 +62,17 @@
     --radius-4xl: calc(var(--radius) * 2.6);
 }
 
+/* Motion tokens (#90): Carbon productive motion, the same values as the developer console
+   (src/llm_auth_gateway/page.py) so both screens move alike. Utilities read them as
+   duration-(--motion-fast), ease-(--motion-ease-entrance) and so on, never as a literal.
+   Entering things get the entrance curve; there is no ease-in on anything that enters. */
+:root {
+    --motion-ease-standard: cubic-bezier(0.2, 0, 0.38, 0.9);
+    --motion-ease-entrance: cubic-bezier(0, 0, 0.38, 0.9);
+    --motion-fast: 110ms;
+    --motion-moderate: 200ms;
+}
+
 /* Direction B "운영 콘솔형". Light: the tokens as given. Dark: the same roles at night —
    text >= 4.5:1 on its surface, control boundaries (--input) and the focus ring >= 3:1.
    Red (--destructive) is for destructive buttons only, never for a status.

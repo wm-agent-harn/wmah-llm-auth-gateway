@@ -81,6 +81,8 @@ export const SESSION_ENDED =
 export const LOGOUT_PENDING = "로그아웃하는 중입니다."
 export const LOGOUT_FAILED =
   "로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요."
+// What the page says when a sign-in is refused (page.py).
+export const LOGIN_FAILED = "로그인에 실패했습니다."
 export const COPY_LABEL = "복사"
 export const COPIED_LABEL = "복사됨"
 export const COPIED = "secret을 클립보드에 복사했습니다."

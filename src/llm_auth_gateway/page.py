@@ -53,6 +53,18 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      surface where it is used, as an unset colour. The top bar is the one fixed surface -- the
      same dark in both themes -- so its rules use plain colours only. */
   :root { color-scheme: light dark; }
+  /* Motion tokens (#90): Carbon productive motion, the same values as the admin app
+     (admin-ui/src/index.css), and tests/unit/test_motion_tokens.py holds the two equal. Every
+     duration and curve below reads one of these, never a literal. Nothing that enters uses
+     ease-in, and nothing animates anything but transform, opacity or filter (a button's text
+     and fill colours only transition). Focus is an outline and never transitions: it shows at
+     once. */
+  :root {
+    --motion-ease-standard: cubic-bezier(0.2, 0, 0.38, 0.9);
+    --motion-ease-entrance: cubic-bezier(0, 0, 0.38, 0.9);
+    --motion-fast: 110ms;
+    --motion-moderate: 200ms;
+  }
   /* Font sizes are in rem, never px: a reader who sets a larger default text size (1.4.4,
      text only, no zoom) gets every line larger, not only the rem-sized ones. 15px by default. */
   body {
@@ -175,6 +187,27 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   /* !important because .session-bar sets display:flex at the same specificity: without it,
      whichever rule came last would decide whether a signed-out page shows the sign-out bar. */
   .hidden { display: none !important; }
+  /* Motion (#90). Each rule plays when its element starts to match, so nothing here runs on
+     the page's own load and nothing is left mid-way by a back/forward cache restore: the
+     panel's rule stops matching the moment pagehide hides it, and a dialog
+     that comes back open has long finished a 200 ms entrance. The dialog and its backdrop
+     use [open] and a keyframe rather than a transition, so there is no state to get stuck in
+     and a browser without :has() or the animation simply shows the element at once. */
+  @keyframes motion-fade-in { from { opacity: 0; } }
+  @keyframes motion-dialog-in { from { opacity: 0; transform: scale(.96); } }
+  @keyframes motion-rise-in { from { opacity: 0; transform: translateY(.25rem); } }
+  button { transition-property: color, background-color, transform; transition-duration: var(--motion-fast); transition-timing-function: var(--motion-ease-standard); }
+  button:active:not(:disabled) { transform: translateY(1px); }
+  dialog[open] { animation: motion-dialog-in var(--motion-moderate) var(--motion-ease-entrance); }
+  dialog[open]::backdrop { animation: motion-fade-in var(--motion-moderate) var(--motion-ease-entrance); }
+  .secret-panel:has(> #secret-box:not(.hidden)) { animation: motion-rise-in var(--motion-moderate) var(--motion-ease-entrance); }
+  [role="alert"]:not(:empty), .status-line:not(:empty) { animation: motion-fade-in var(--motion-fast) var(--motion-ease-entrance); }
+  /* Reduced motion keeps every fade and drops every movement: no press nudge, no scale, no rise. */
+  @media (prefers-reduced-motion: reduce) {
+    button:active:not(:disabled) { transform: none; }
+    dialog[open] { animation-name: motion-fade-in; }
+    .secret-panel:has(> #secret-box:not(.hidden)) { animation-name: motion-fade-in; }
+  }
 </style>
 </head>
 <body>
