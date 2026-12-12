@@ -1,13 +1,15 @@
 // Starts Redis and the real gateway, hands the lane to the workers through
 // CONSOLE_LANE_STATE_ENV, and on the way out stops both, deletes the run's Playwright output
 // directory, and reads the gateway's log for the run's own secrets and for any secret-shaped
-// value. Refuses to start on any missing piece — the skip, when there is one, is
-// `npm run e2e:console`'s decision (run-lane.ts), never this one's.
+// value. Refuses to start on more than one worker, and on any missing piece — the skip, when
+// there is one, is `npm run e2e:console`'s decision (run-lane.ts), never this one's.
 
 import { randomBytes, randomUUID } from "node:crypto"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
+
+import type { FullConfig } from "@playwright/test"
 
 import { removeLabelled, startRedis, stopBackend } from "../e2e-shared/infra.ts"
 import { runtimeProblems } from "../e2e-shared/lane.ts"
@@ -26,7 +28,17 @@ import {
 const generatedSecret = () =>
   randomBytes(GENERATED_SECRET_BYTES).toString("base64url")
 
-export default async function globalSetup(): Promise<() => Promise<void>> {
+export default async function globalSetup(
+  config: FullConfig
+): Promise<() => Promise<void>> {
+  // Before anything starts. logout.spec.ts demotes the one Redis every spec here stands on
+  // (REPLICAOF), so it is safe only while no other test runs beside it; the config holds the
+  // lane to one worker (playwright.console.config.ts), and a --workers flag or an edit there
+  // would otherwise turn that into other specs failing for no reason of their own.
+  if (config.workers > 1)
+    throw new Error(
+      `the console e2e lane runs on one worker, not ${config.workers}: logout.spec.ts demotes the Redis the whole lane shares (REPLICAOF), and a test running beside it would fail for no reason of its own`
+    )
   const problems = await runtimeProblems()
   if (problems.length > 0)
     throw new Error(`the console e2e lane cannot run: ${problems.join("; ")}`)

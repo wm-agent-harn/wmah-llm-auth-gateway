@@ -12,7 +12,8 @@ import {
 // The developer console's browser lane (#81): the real gateway over a throwaway Redis
 // (console-e2e/global-setup.ts), driven at /console. Kept apart from playwright.config.ts,
 // whose testDir is ./e2e, so neither lane collects the other's specs. One worker, in order:
-// the specs share one gateway and read its one log.
+// the specs share one gateway and read its one log, and logout.spec.ts demotes their one Redis
+// -- global setup refuses to start on more than one worker (console-e2e/global-setup.ts).
 const BFCACHE_SPEC = "bfcache.spec.ts"
 // Failure artifacts go here, not to admin-ui/test-results/: an error-context.md holds the
 // failing page's text, the run's throwaway secrets among it. The runner (console-e2e/run-lane.ts)

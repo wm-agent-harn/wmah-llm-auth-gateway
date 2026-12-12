@@ -31,9 +31,13 @@ UNKNOWN_CONSOLE_PATH = "/console/no-such-route"
 # Fills a route's path parameters; the Origin check refuses before anything reads it.
 UNKNOWN_KID = "kid0000000000001"
 PATH_PARAMETER = re.compile(r"\{[^}]+\}")
+# A root_path as `uvicorn --root-path` would set it (#86, PR #88 review).
+ROOT_PATH = "/lag"
+# A root_path that /console starts with, but not at a "/": it is not the console's prefix.
+PARTIAL_SEGMENT_ROOT_PATH = "/con"
 
 
-def _client() -> TestClient:
+def _client(root_path: str = "") -> TestClient:
     settings = make_settings(
         redis_url=UNUSED_REDIS_URL,
         redis_key_prefix=UNUSED_REDIS_KEY_PREFIX,
@@ -42,14 +46,10 @@ def _client() -> TestClient:
     app = create_app(settings)
     # Set by the lifespan, which never runs here: the Origin check reads nothing else.
     app.state.settings = settings
-    return TestClient(app, base_url=SENTINEL_CONSOLE_ORIGIN)
+    return TestClient(app, base_url=SENTINEL_CONSOLE_ORIGIN, root_path=root_path)
 
 
-def test_a_refusal_before_any_route_runs_is_no_store() -> None:
-    """The Origin check refuses every state-changing route before it reaches Redis, so each
-    POST route answers 403 here -- and carries no-store, read from the router so a route added
-    later is in the list."""
-    client = _client()
+def _assert_refusals_are_no_store(client: TestClient, root_path: str = "") -> None:
     posts = [
         route.path
         for route in console.router.routes
@@ -57,21 +57,53 @@ def test_a_refusal_before_any_route_runs_is_no_store() -> None:
     ]
     assert posts, "the console router has no POST route"
     for path in posts:
-        response = client.post(PATH_PARAMETER.sub(UNKNOWN_KID, path), json={})
-        assert response.status_code == 403, f"{path}: {response.status_code}"
-        assert response.headers.get("cache-control") == NO_STORE, path
-    missing = client.get(UNKNOWN_CONSOLE_PATH)
+        response = client.post(root_path + PATH_PARAMETER.sub(UNKNOWN_KID, path), json={})
+        assert response.status_code == 403, f"{root_path}{path}: {response.status_code}"
+        assert response.headers.get("cache-control") == NO_STORE, root_path + path
+    missing = client.get(root_path + UNKNOWN_CONSOLE_PATH)
     assert missing.status_code == 404
     assert missing.headers.get("cache-control") == NO_STORE
 
 
-def test_the_page_and_the_font_are_left_to_be_cached() -> None:
-    client = _client()
-    page = client.get("/console")
-    font = client.get(CONSOLE_FONT_PATH)
+def _assert_page_and_font_are_cacheable(client: TestClient, root_path: str = "") -> None:
+    page = client.get(f"{root_path}/console")
+    font = client.get(root_path + CONSOLE_FONT_PATH)
     assert page.status_code == 200 and font.status_code == 200
     assert NO_STORE not in page.headers.get("cache-control", "")
     assert font.headers.get("cache-control") == FONT_CACHE_CONTROL
+
+
+def test_a_refusal_before_any_route_runs_is_no_store() -> None:
+    """The Origin check refuses every state-changing route before it reaches Redis, so each
+    POST route answers 403 here -- and carries no-store, read from the router so a route added
+    later is in the list."""
+    _assert_refusals_are_no_store(_client())
+
+
+def test_the_page_and_the_font_are_left_to_be_cached() -> None:
+    _assert_page_and_font_are_cacheable(_client())
+
+
+def test_a_root_path_does_not_take_no_store_off() -> None:
+    """uvicorn --root-path puts the root_path in front of scope["path"] (uvicorn/protocols/
+    http/h11_impl.py and httptools_impl.py), and routing takes it off again, so the console
+    still answers under it. ConsoleNoStore takes it off the same way, so the same answers keep
+    no-store and the page and the font are still left alone. Requested as uvicorn builds the
+    path: the root_path, then the path the browser asked for."""
+    client = _client(ROOT_PATH)
+    _assert_refusals_are_no_store(client, ROOT_PATH)
+    _assert_page_and_font_are_cacheable(client, ROOT_PATH)
+
+
+def test_a_root_path_comes_off_only_at_a_path_segment() -> None:
+    """Routing takes the root_path off only where it ends at a "/" (starlette._utils.
+    get_route_path), so under a root_path of /con a request for /console/... is still the
+    console's -- and ConsoleNoStore has to read it the same way, not as "sole/..." (#86, PR #88
+    delta review). Asked unprefixed: TestClient, unlike uvicorn, does not put the root_path in
+    front of the path."""
+    client = _client(PARTIAL_SEGMENT_ROOT_PATH)
+    _assert_refusals_are_no_store(client)
+    _assert_page_and_font_are_cacheable(client)
 
 
 def test_the_answers_outside_the_console_are_left_alone() -> None:

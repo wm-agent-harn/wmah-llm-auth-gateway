@@ -3,11 +3,17 @@
 // its containers carry, and removes them by that label.
 
 import { execFileSync, type ChildProcess } from "node:child_process"
+import { readFileSync } from "node:fs"
 import { createServer } from "node:net"
 import { setTimeout as sleep } from "node:timers/promises"
 import { createClient } from "redis"
 
-import { POLL_INTERVAL_MS, READY_TIMEOUT_MS, REDIS_IMAGE } from "./lane.ts"
+import {
+  BACKEND_START_TIMEOUT_MS,
+  POLL_INTERVAL_MS,
+  READY_TIMEOUT_MS,
+  REDIS_IMAGE,
+} from "./lane.ts"
 
 const REDIS_PORT = 6379
 
@@ -156,4 +162,34 @@ export async function stopBackend(backend: Backend): Promise<void> {
   )
   signalGroup(child.pid, "SIGTERM")
   await exited
+}
+
+/** Waits until a backend a lane has just spawned is `ready`, and stops it if it never is.
+ * Its process is checked by signal as well as by exit code, on both sides of each probe:
+ * `uv` killed on its own leaves the python it started answering the probe for a backend whose
+ * process is gone. A dead one fails at once, as "<label> exited with code N:" or "<label> was
+ * killed by SIGKILL:", followed by its log. */
+export async function waitForBackend(
+  label: string,
+  backend: Backend,
+  ready: () => Promise<boolean>
+): Promise<void> {
+  const alive = () => {
+    const end = ended(backend.process)
+    if (end !== null)
+      throw new ProbeFatal(
+        `${label} ${end}:\n${readFileSync(backend.log, "utf-8")}`
+      )
+  }
+  try {
+    await waitUntil(label, BACKEND_START_TIMEOUT_MS, async () => {
+      alive()
+      const isReady = await ready()
+      alive()
+      return isReady
+    })
+  } catch (error) {
+    await stopBackend(backend)
+    throw error
+  }
 }

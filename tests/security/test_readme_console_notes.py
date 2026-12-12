@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from llm_auth_gateway.routers.console import ConsoleNoStore
+
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,3 +53,26 @@ def test_readme_records_what_the_show_password_switches_rely_on() -> None:
     assert "4.10.5.1.15" in delivery
     assert "must not be specified and do not apply" in delivery
     assert "측정된 Chromium 동작에 기댑니다" in delivery
+
+
+def test_a_prefix_deployment_is_unsupported_and_a_root_path_cannot_drop_no_store() -> None:
+    # #86 item 4, as the PR #88 review left it. The page calls the console at absolute
+    # /console paths, so serving it under a prefix is unsupported. uvicorn --root-path puts
+    # the root_path in front of scope["path"], and ConsoleNoStore strips it the way routing
+    # does, so a stray --root-path cannot quietly take no-store off every console answer.
+    # Both places say both halves; tests/unit/test_console_no_store_app.py holds the behaviour.
+    section = _read("README.md").split("### 개발자 콘솔 페이지 전달", 1)
+    assert len(section) == 2, "README lost its '개발자 콘솔 페이지 전달' section"
+    delivery = section[1].split("\n### ", 1)[0]
+    unsupported = "**경로 접두사 아래 서빙은 지원하지 않습니다**: 페이지가 콘솔을 `/console` 절대 경로로"
+    assert unsupported in delivery
+    stripped = delivery.split(unsupported, 1)[1].split("|", 1)[0]
+    assert "`ConsoleNoStore`는 라우팅처럼(`starlette._utils.get_route_path`)" in stripped
+    assert '`scope["path"]`에서 `scope["root_path"]`를 뗀 경로로 판정' in stripped
+    assert "`--root-path`가 no-store를 조용히 빼지 못합니다" in stripped
+
+    docstring = " ".join((ConsoleNoStore.__doc__ or "").split())
+    assert "absolute /console paths (page.py), so serving it under a path prefix is unsupported" in docstring
+    assert 'The path match strips scope["root_path"] from scope["path"] the way routing does' in docstring
+    assert "starlette._utils.get_route_path" in docstring
+    assert 'a stray --root-path, which uvicorn puts in front of scope["path"], cannot silently drop no-store' in docstring
