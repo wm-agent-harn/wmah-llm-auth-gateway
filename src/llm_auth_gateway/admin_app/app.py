@@ -84,7 +84,13 @@ from llm_auth_gateway.schemas import (
     CONSOLE_USERNAME_PATTERN,
     SecretReissueRequest,
 )
-from llm_auth_gateway.security_headers import HeaderRule, SecurityHeaders, every_path, under
+from llm_auth_gateway.security_headers import (
+    HeaderRule,
+    SecurityHeaders,
+    every_path,
+    route_path,
+    under,
+)
 from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import (
     MAX_SECRET_TTL_DAYS,
@@ -194,13 +200,19 @@ class _SessionGate:
     its body. The operator is re-read from the settings on every request: the session only
     proves it was opened, and an operator removed from the list -- or whose entry changed --
     must lose it at the next restart even though the record is still in Redis.
+
+    It judges the path routing will match: scope["path"] with scope["root_path"] taken off
+    (security_headers.route_path). Judged on the raw path, a root_path in front of it --
+    uvicorn --root-path puts it there, and routing takes it off -- would let a sessionless
+    request through to the route (#87). main.py starts the app with no root_path; this keeps
+    the gate and the route in step if one is ever set.
     """
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        path = scope["path"] if scope["type"] == "http" else ""
+        path = route_path(scope) if scope["type"] == "http" else ""
         if not _governed(path) or path == LOGIN_PATH:
             await self.app(scope, receive, send)
             return
