@@ -12,6 +12,7 @@ import {
   openConsole,
   openPasswordPanel,
   revealed,
+  revokeDialogFor,
   signIn,
   test,
 } from "./fixtures.ts"
@@ -88,4 +89,78 @@ test("a page back from the cache shows no secret and no password as text", async
       issued.secret
     )
   ).toEqual({ secretLength: 0, secretInPage: false, panelHidden: true })
+})
+
+test("a page back from the cache is at rest: no panel, no animation left half way (#90)", async ({
+  page,
+  lane,
+  account,
+  seen,
+}) => {
+  await openConsole(page, lane)
+  await signIn(page, account, seen)
+  const issued = await issueKey(page, seen, CACHED_PROJECT)
+  await expect(page.locator("#secret-box")).toBeVisible()
+  // Leave while both are fresh: the panel has just appeared, the dialog has just opened, each
+  // with an entrance that takes a few hundred milliseconds.
+  await revokeDialogFor(page, issued.kid)
+  await page.evaluate(() => {
+    window.addEventListener("pageshow", (event) => {
+      ;(window as Restored).lagPageshowPersisted = event.persisted
+    })
+  })
+
+  await page.goto(`${lane.origin}${HEALTH_PATH}`)
+  await page.goBack({ waitUntil: "commit" })
+  await expect
+    .poll(
+      () => page.evaluate(() => (window as Restored).lagPageshowPersisted),
+      { message: "the page was loaded again, not restored from the cache" }
+    )
+    .toBe(true)
+
+  // The panel went with pagehide, and its animation with it, at once.
+  expect(
+    await page.evaluate(() => ({
+      panelHidden: document
+        .getElementById("secret-box")
+        ?.classList.contains("hidden"),
+      panelAnimations:
+        document.querySelector(".secret-panel")?.getAnimations().length ?? -1,
+    }))
+  ).toEqual({ panelHidden: true, panelAnimations: 0 })
+
+  // Whatever was running ends within its own duration, and the dialog rests whole.
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          () =>
+            document
+              .getAnimations()
+              .filter((animation) => animation.playState === "running").length
+        ),
+      { message: "an animation is still running after the restore" }
+    )
+    .toBe(0)
+  expect(
+    await page.evaluate(() => {
+      const dialog = document.getElementById(
+        "revoke-dialog"
+      ) as HTMLDialogElement
+      const style = getComputedStyle(dialog)
+      const backdrop = getComputedStyle(dialog, "::backdrop")
+      return {
+        open: dialog.open,
+        opacity: style.opacity,
+        transform: style.transform,
+        backdropOpacity: backdrop.opacity,
+      }
+    })
+  ).toEqual({
+    open: true,
+    opacity: "1",
+    transform: "none",
+    backdropOpacity: "1",
+  })
 })
