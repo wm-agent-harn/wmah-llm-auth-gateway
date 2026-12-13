@@ -156,7 +156,7 @@ export function KeyTrends({
       </div>
       {lines.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
-          이 기간에 키가 있는 요청이 없습니다.
+          이 기간에 요청한 키가 없습니다.
         </p>
       ) : (
         <>

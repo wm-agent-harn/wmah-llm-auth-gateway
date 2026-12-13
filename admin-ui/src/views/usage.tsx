@@ -180,7 +180,7 @@ export function UsageView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="사용량"
-        description="프록시 결과(proxy_usage · outcome)를 키 또는 소유자별로 셉니다 — 기간 필수."
+        description="요청 결과를 키별 또는 소유자별로 셉니다. 기간을 정해야 조회됩니다."
       >
         {applied !== null && (
           <RefreshButton

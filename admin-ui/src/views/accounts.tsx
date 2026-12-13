@@ -87,7 +87,7 @@ export function AccountsView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="콘솔 계정"
-        description="개발자 콘솔(/console) 사용자. 퇴사·이동은 삭제가 아니라 오프보딩으로 — 그 사람의 활성 키까지 폐기합니다."
+        description="개발자 콘솔(/console) 사용자 계정입니다. 퇴사나 이동 때는 삭제 대신 오프보딩을 쓰세요. 오프보딩은 그 사람의 활성 키까지 폐기합니다."
       >
         <RefreshButton
           onRefresh={() => list.refetch()}

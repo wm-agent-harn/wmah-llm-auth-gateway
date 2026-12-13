@@ -133,7 +133,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "locked",
         "로그인이 잠겼습니다",
-        "이 이름으로 실패가 많아 잠시 잠겼습니다. 기다리는 동안 업무는 bearer /admin/* 로 계속할 수 있습니다."
+        "이 이름으로 실패가 많아 잠시 잠겼습니다. 기다리는 동안에도 bearer /admin/* 로 업무를 계속할 수 있습니다."
       )
     case "csrf_token_invalid":
       return make(
@@ -163,7 +163,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "busy",
         "그래프 조회가 몰려 있습니다",
-        "감사 DB 에 동시에 걸린 그래프 조회가 많습니다. 잠시 후 다시 조회하세요. 표 조회는 이 제한을 받지 않습니다."
+        "감사 DB 에 동시에 실행 중인 그래프 조회가 많습니다. 잠시 후 다시 조회하세요. 표 조회는 이 제한을 받지 않습니다."
       )
     case "audit_query_timeout":
       return make(
@@ -227,7 +227,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
       const remaining = stringList(body.remaining_kids)
       const next =
         body.account_deleted === true
-          ? "계정은 삭제됐습니다. 남은 키는 손으로 폐기하세요."
+          ? "계정은 삭제됐습니다. 남은 키는 직접 폐기하세요."
           : "계정은 남아 있습니다. 오프보딩을 다시 시도하세요."
       return make(
         "incomplete",
