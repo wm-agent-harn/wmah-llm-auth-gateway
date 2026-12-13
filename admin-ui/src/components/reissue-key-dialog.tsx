@@ -128,7 +128,7 @@ export function ReissueKeyDialog({
                 onChange={(event) => setTtlDays(event.target.value)}
               />
               <FieldDescription>
-                비우면 기존 키가 발급될 때의 기간을 지금부터 다시 적용합니다.
+                비우면 기존 키가 발급될 때 정한 기간을 지금부터 다시 적용합니다.
               </FieldDescription>
             </Field>
             <DialogFooter>

@@ -170,7 +170,7 @@ export function AuditView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="감사"
-        description="PostgreSQL lag_audit.usage_events — 최신순, 기간 필수. Redis 스트림은 7일, 이 표는 그 이후의 유일한 사본입니다."
+        description="최신 기록부터 보여 줍니다. 기간을 정해야 조회됩니다. Redis 에는 7일 치만 남고, 그보다 오래된 기록은 여기에만 있습니다."
       >
         {applied !== null && (
           <RefreshButton
