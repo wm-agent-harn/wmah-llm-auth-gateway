@@ -5,6 +5,8 @@ import type {
   KeyList,
 } from "../src/lib/api-types.ts"
 import {
+  accountAction,
+  accountMenuButton,
   apiPost,
   apiSignIn,
   consoleName,
@@ -20,6 +22,11 @@ const TEAM = "e2e-team"
 
 // Base UI's toast viewport: the one live region every action result is announced in.
 const ANNOUNCEMENTS = { name: "Notifications" } as const
+
+// A row's actions sit behind one menu button named for its account (#94).
+const RESET = "비밀번호 리셋"
+const OFFBOARD = "오프보딩"
+const DELETE = "계정 삭제"
 
 test("create → offboard: the temporary password shown once, the person's keys revoked with the account", async ({
   page,
@@ -78,7 +85,7 @@ test("create → offboard: the temporary password shown once, the person's keys 
 
   // --- offboard, only after the confirmation ---
   mark = await ledger.mark()
-  await page.getByRole("button", { name: `${username} 오프보딩` }).click()
+  await accountAction(page, username, OFFBOARD)
   const confirm = page.getByRole("alertdialog", { name: "오프보딩" })
   await expect(confirm).toContainText(username)
   await confirm.getByRole("button", { name: "유지", exact: true }).click()
@@ -86,7 +93,7 @@ test("create → offboard: the temporary password shown once, the person's keys 
   expect(await ledger.since(mark)).toEqual([])
 
   // The rare, severe action: confirmed only by typing the username exactly.
-  await page.getByRole("button", { name: `${username} 오프보딩` }).click()
+  await accountAction(page, username, OFFBOARD)
   const typed = confirm.getByRole("textbox")
   const confirmButton = confirm.getByRole("button", {
     name: "오프보딩",
@@ -148,7 +155,7 @@ test("reset shows a new temporary password once; delete needs the confirmation a
 
   // --- reset ---
   let mark = await ledger.mark()
-  await page.getByRole("button", { name: `${username} 비밀번호 리셋` }).click()
+  await accountAction(page, username, RESET)
   const resetDialog = page.getByRole("dialog", { name: "비밀번호 리셋" })
   await resetDialog.getByRole("button", { name: "리셋" }).click()
   const shown = resetDialog.getByTestId("one-time-value")
@@ -168,7 +175,7 @@ test("reset shows a new temporary password once; delete needs the confirmation a
   // --- delete ---
   mark = await ledger.mark()
   const since = Date.now()
-  await page.getByRole("button", { name: `${username} 삭제` }).click()
+  await accountAction(page, username, DELETE)
   const confirm = page.getByRole("alertdialog", { name: "계정 삭제" })
   await confirm.getByRole("button", { name: "계정 삭제", exact: true }).click()
   await expect(confirm).toBeHidden()
@@ -213,7 +220,7 @@ test("an offboarding the vault cannot finish keeps the confirmation open, names 
   const confirm = page.getByRole("alertdialog", { name: "오프보딩" })
   const unjam = await ledger.jamRevokeOf(held.kid)
   try {
-    await page.getByRole("button", { name: `${username} 오프보딩` }).click()
+    await accountAction(page, username, OFFBOARD)
     await confirm.getByRole("textbox").fill(username)
     await confirm.getByRole("button", { name: "오프보딩", exact: true }).click()
     const refusal = confirm.locator('[data-error-code="offboard_incomplete"]')
@@ -241,4 +248,100 @@ test("an offboarding the vault cannot finish keeps the confirmation open, names 
     ["revoke", held.kid],
     ["offboard", ""],
   ])
+})
+
+test("the row menu from the keyboard: arrows move, Esc closes, and every dialog it opens gives focus back to the menu button", async ({
+  page,
+  lane,
+  ledger,
+}) => {
+  const username = consoleName("menu")
+  const bob = await apiSignIn(lane, "bob")
+  await apiPost<AccountWithPassword>(bob, ACCOUNTS_PATH, {
+    username,
+    team: TEAM,
+  })
+  await signIn(page, lane, "alice", "#/accounts")
+  const button = accountMenuButton(page, username)
+  await expect(button).toHaveAttribute("aria-haspopup", "menu")
+  // One menu button per row: the actions are not row buttons any more.
+  const row = page.locator(`tr[data-username="${username}"]`)
+  await expect(row.getByRole("button")).toHaveCount(1)
+  const menu = page.getByRole("menu")
+  const item = (name: string) =>
+    menu.getByRole("menuitem", { name, exact: true })
+  const mark = await ledger.mark()
+
+  // Open, walk the three actions, close: focus is back on the button.
+  await button.focus()
+  await page.keyboard.press("Enter")
+  await expect(menu).toBeVisible()
+  await expect(button).toHaveAttribute("aria-expanded", "true")
+  await expect(menu.getByRole("menuitem")).toHaveText([RESET, OFFBOARD, DELETE])
+  await expect(item(RESET)).toBeFocused()
+  await page.keyboard.press("ArrowDown")
+  await expect(item(OFFBOARD)).toBeFocused()
+  await page.keyboard.press("ArrowDown")
+  await expect(item(DELETE)).toBeFocused()
+  await page.keyboard.press("Escape")
+  await expect(menu).toBeHidden()
+  await expect(button).toBeFocused()
+
+  // Each action opens its dialog from the keyboard; Esc closes it without doing anything,
+  // and focus returns to the menu button, not to the page.
+  const dialogs = [
+    {
+      action: RESET,
+      steps: 0,
+      dialog: page.getByRole("dialog", { name: RESET }),
+    },
+    {
+      action: OFFBOARD,
+      steps: 1,
+      dialog: page.getByRole("alertdialog", { name: "오프보딩" }),
+    },
+    {
+      action: DELETE,
+      steps: 2,
+      dialog: page.getByRole("alertdialog", { name: DELETE }),
+    },
+  ]
+  // Each arrow waits for the focus of the one before: the menu takes focus once it is open.
+  const order = [RESET, OFFBOARD, DELETE]
+  for (const { action, steps, dialog } of dialogs) {
+    expect(order[steps]).toBe(action)
+    await page.keyboard.press("Enter")
+    await expect(item(RESET)).toBeFocused()
+    for (let step = 1; step <= steps; step += 1) {
+      await page.keyboard.press("ArrowDown")
+      await expect(item(order[step])).toBeFocused()
+    }
+    await page.keyboard.press("Enter")
+    await expect(dialog).toBeVisible()
+    await expect(menu).toBeHidden()
+    await expect(dialog.locator(":focus")).toHaveCount(1)
+    await page.keyboard.press("Escape")
+    await expect(dialog).toBeHidden()
+    await expect(button, `${action}: focus left the menu button`).toBeFocused()
+  }
+  await settle(page)
+  expect(await ledger.since(mark)).toEqual([])
+
+  // The delete itself, from the keyboard: the row goes, and focus lands on the count.
+  await page.keyboard.press("Enter")
+  await expect(item(RESET)).toBeFocused()
+  await page.keyboard.press("ArrowDown")
+  await expect(item(OFFBOARD)).toBeFocused()
+  await page.keyboard.press("ArrowDown")
+  await expect(item(DELETE)).toBeFocused()
+  await page.keyboard.press("Enter")
+  const confirm = page.getByRole("alertdialog", { name: DELETE })
+  await expect(confirm).toBeVisible()
+  await confirm.getByRole("button", { name: DELETE, exact: true }).focus()
+  await page.keyboard.press("Enter")
+  await expect(confirm).toBeHidden()
+  await expect(row).toHaveCount(0)
+  await expect(page.getByTestId("account-count").locator("..")).toBeFocused()
+  const events = await ledger.since(mark)
+  expect(events.map((event) => event.fields.action)).toEqual(["delete"])
 })

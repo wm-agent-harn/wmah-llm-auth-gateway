@@ -203,6 +203,24 @@ export async function signIn(
   await expect(page.getByTestId("signed-in-user")).toHaveText(operator)
 }
 
+/** A console account row's menu button: the row's actions sit behind it (#94). */
+export function accountMenuButton(page: Page, username: string) {
+  return page.getByRole("button", {
+    name: `${username} 계정 동작`,
+    exact: true,
+  })
+}
+
+/** Opens an account row's menu with the pointer and picks one of its actions. */
+export async function accountAction(
+  page: Page,
+  username: string,
+  action: string
+) {
+  await accountMenuButton(page, username).click()
+  await page.getByRole("menuitem", { name: action, exact: true }).click()
+}
+
 /** Everywhere a browser could keep a value after the screen that showed it is gone. */
 export async function traces(page: Page): Promise<string> {
   const stores = await page.evaluate(async () => ({

@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
-import { CircleCheckIcon, UserPlusIcon } from "lucide-react"
+import { CircleCheckIcon, EllipsisIcon, UserPlusIcon } from "lucide-react"
 
 import { ConfirmDialog } from "@/components/confirm-dialog"
 import { CreateAccountDialog } from "@/components/create-account-dialog"
@@ -9,6 +9,13 @@ import { PageHeader, RefreshButton } from "@/components/page-header"
 import { ResetPasswordDialog } from "@/components/reset-password-dialog"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   Table,
@@ -24,6 +31,54 @@ import { formatTimestamp } from "@/lib/format"
 import { accountsQuery, queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
+/** A row's actions behind one menu button, named for the row's account. Closing a dialog an
+ * item opened puts focus back on that button; the offboard and delete items also hand it to
+ * their confirmation, since either can remove the row, and focus then has to go elsewhere. */
+function AccountActions({
+  username,
+  onReset,
+  onOffboard,
+  onDelete,
+}: {
+  username: string
+  onReset: () => void
+  onOffboard: (opener: HTMLElement | null) => void
+  onDelete: (opener: HTMLElement | null) => void
+}) {
+  const trigger = React.useRef<HTMLButtonElement>(null)
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger
+        ref={trigger}
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`${username} 계정 동작`}
+          />
+        }
+      >
+        <EllipsisIcon aria-hidden="true" />
+      </DropdownMenuTrigger>
+      <DropdownMenuContent>
+        <DropdownMenuItem onClick={() => onReset()}>
+          비밀번호 리셋
+        </DropdownMenuItem>
+        <DropdownMenuSeparator />
+        <DropdownMenuItem
+          variant="destructive"
+          onClick={() => onOffboard(trigger.current)}
+        >
+          오프보딩
+        </DropdownMenuItem>
+        <DropdownMenuItem onClick={() => onDelete(trigger.current)}>
+          계정 삭제
+        </DropdownMenuItem>
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
+}
+
 export function AccountsView() {
   const api = useApi()
   const queryClient = useQueryClient()
@@ -35,22 +90,23 @@ export function AccountsView() {
     null
   )
   const list = useQuery(accountsQuery(api))
-  // The row button that opened a confirmation. A delete or offboard removes its row, so
-  // focus then goes to what the action left on screen instead of to nowhere.
+  // The row's menu button that opened a confirmation. A delete or offboard removes its row,
+  // so focus then goes to what the action left on screen instead of to nowhere.
   const opener = React.useRef<HTMLElement | null>(null)
   const countRef = React.useRef<HTMLParagraphElement>(null)
   const resultRef = React.useRef<HTMLDivElement>(null)
 
   function openFrom(
-    event: React.MouseEvent<HTMLElement>,
+    button: HTMLElement | null,
     open: (account: Account) => void,
     account: Account
   ) {
-    opener.current = event.currentTarget
+    opener.current = button
     open(account)
   }
 
-  // Back to the row button, or — the row gone with the account — to the result or count.
+  // Back to the row's menu button, or — the row gone with the account — to the result or
+  // count.
   function focusAfterOffboard() {
     const button = opener.current
     return button?.isConnected ? button : resultRef.current
@@ -169,35 +225,17 @@ export function AccountsView() {
                         {formatTimestamp(account.password_changed_at)}
                       </TableCell>
                       <TableCell>
-                        <div className="flex justify-end gap-1">
-                          <Button
-                            size="sm"
-                            variant="outline"
-                            aria-label={`${account.username} 비밀번호 리셋`}
-                            onClick={() => setResetting(account)}
-                          >
-                            리셋
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="destructive-outline"
-                            aria-label={`${account.username} 오프보딩`}
-                            onClick={(event) =>
-                              openFrom(event, setOffboarding, account)
+                        <div className="flex justify-end">
+                          <AccountActions
+                            username={account.username}
+                            onReset={() => setResetting(account)}
+                            onOffboard={(button) =>
+                              openFrom(button, setOffboarding, account)
                             }
-                          >
-                            오프보딩
-                          </Button>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            aria-label={`${account.username} 삭제`}
-                            onClick={(event) =>
-                              openFrom(event, setDeleting, account)
+                            onDelete={(button) =>
+                              openFrom(button, setDeleting, account)
                             }
-                          >
-                            삭제
-                          </Button>
+                          />
                         </div>
                       </TableCell>
                     </TableRow>
