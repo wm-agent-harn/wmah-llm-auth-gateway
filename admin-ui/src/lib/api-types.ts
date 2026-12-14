@@ -51,7 +51,7 @@ export type OffboardResult = {
 
 export type AuditActor = { kind?: string; id?: string }
 
-// audit_pg.py _EVENT_COLUMNS; empty values arrive as null.
+// audit_pg.py EVENT_COLUMNS; empty values arrive as null.
 export type AuditEvent = {
   stream_entry_id: string
   event_kind: string

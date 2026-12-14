@@ -21,6 +21,9 @@ export const AUDIT_PATH = `${API_PREFIX}/audit`
 export const USAGE_SUMMARY_PATH = `${API_PREFIX}/usage/summary`
 export const USAGE_TIMESERIES_PATH = `${API_PREFIX}/usage/timeseries`
 export const AUDIT_HISTOGRAM_PATH = `${AUDIT_PATH}/histogram`
+// The CSV exports (#95): the search's period and filters, every row, as a file.
+export const AUDIT_EXPORT_PATH = `${AUDIT_PATH}/export`
+export const USAGE_SUMMARY_EXPORT_PATH = `${USAGE_SUMMARY_PATH}/export`
 
 // The one Content-Type a sign-in is accepted with (anything else is a 415).
 export const JSON_MEDIA_TYPE = "application/json"

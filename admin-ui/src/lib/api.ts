@@ -24,6 +24,7 @@ import type {
 } from "@/lib/api-types"
 import {
   ACCOUNTS_PATH,
+  AUDIT_EXPORT_PATH,
   AUDIT_HISTOGRAM_PATH,
   AUDIT_PATH,
   CSRF_HEADER_NAME,
@@ -32,6 +33,7 @@ import {
   LOGIN_PATH,
   LOGOUT_PATH,
   SESSION_PATH,
+  USAGE_SUMMARY_EXPORT_PATH,
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
 } from "@/lib/constants"
@@ -368,16 +370,45 @@ function setFilters(params: URLSearchParams, filters: AuditFilters) {
   }
 }
 
+/** What an audit search is about: its period and its filters, never its page. */
+export function auditFilterParams(
+  period: Period,
+  filters: AuditFilters
+): URLSearchParams {
+  const params = periodParams(period)
+  setFilters(params, filters)
+  return params
+}
+
 export function auditSearchParams(
   period: Period,
   filters: AuditFilters,
   page: { limit: number; cursor: string | null }
 ): URLSearchParams {
-  const params = periodParams(period)
-  setFilters(params, filters)
+  const params = auditFilterParams(period, filters)
   params.set("limit", String(page.limit))
   if (page.cursor !== null) params.set("cursor", page.cursor)
   return params
+}
+
+export function usageSummaryParams(
+  period: Period,
+  by: SummaryBy
+): URLSearchParams {
+  const params = periodParams(period)
+  params.set("by", by)
+  return params
+}
+
+/** The CSV of an audit search: every row of its period and filters, from the parameters the
+ * search itself sends. */
+export function auditExportUrl(period: Period, filters: AuditFilters): string {
+  return `${AUDIT_EXPORT_PATH}?${auditFilterParams(period, filters)}`
+}
+
+/** The CSV of a usage summary: every row of its period and grouping, past the summary's cap. */
+export function usageSummaryExportUrl(period: Period, by: SummaryBy): string {
+  return `${USAGE_SUMMARY_EXPORT_PATH}?${usageSummaryParams(period, by)}`
 }
 
 /** A chart read: the period, the bucket and the zone the buckets are aligned in. */
@@ -542,9 +573,10 @@ export class ApiClient {
   }
 
   usageSummary(period: Period, by: SummaryBy): Promise<UsageSummary> {
-    const params = periodParams(period)
-    params.set("by", by)
-    return this.send("GET", `${USAGE_SUMMARY_PATH}?${params}`)
+    return this.send(
+      "GET",
+      `${USAGE_SUMMARY_PATH}?${usageSummaryParams(period, by)}`
+    )
   }
 
   usageTimeseries(

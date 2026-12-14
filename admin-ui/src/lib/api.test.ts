@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import {
   ApiError,
+  auditExportUrl,
   auditSearchParams,
   buildRequestInit,
   describeApiError,
@@ -13,9 +14,15 @@ import {
   parseTtlDays,
   periodParams,
   validationDetail,
+  usageSummaryExportUrl,
   type ErrorKind,
 } from "@/lib/api"
-import { CSRF_HEADER_NAME, JSON_MEDIA_TYPE } from "@/lib/constants"
+import {
+  AUDIT_EXPORT_PATH,
+  CSRF_HEADER_NAME,
+  JSON_MEDIA_TYPE,
+  USAGE_SUMMARY_EXPORT_PATH,
+} from "@/lib/constants"
 
 describe("describeApiError", () => {
   // Every {status, error} pair the backend emits (src/llm_auth_gateway/admin_app/app.py).
@@ -226,5 +233,47 @@ describe("periods", () => {
       "cursor",
     ])
     expect(params.get("actor_kind")).toBe("admin_ui")
+  })
+})
+
+describe("CSV export links", () => {
+  const period = { since: "2026-10-10T00:00", until: "2026-10-11T00:00" }
+  const base = "https://admin.example"
+
+  it("an audit export asks for exactly what the search asks for, its page aside", () => {
+    const filters = {
+      ...EMPTY_AUDIT_FILTERS,
+      event_kind: "proxy_usage",
+      owner: " 김민지 ",
+      kid: " ",
+    }
+    const url = new URL(auditExportUrl(period, filters), base)
+    const search = auditSearchParams(period, filters, {
+      limit: 50,
+      cursor: "abc",
+    })
+    search.delete("limit")
+    search.delete("cursor")
+
+    expect(url.pathname).toBe(AUDIT_EXPORT_PATH)
+    expect([...url.searchParams]).toEqual([...search])
+    expect(url.searchParams.get("owner")).toBe("김민지")
+    expect(url.searchParams.has("kid")).toBe(false)
+  })
+
+  it("a usage export asks for the summary's period and grouping", () => {
+    const url = new URL(usageSummaryExportUrl(period, "owner"), base)
+
+    expect(url.pathname).toBe(USAGE_SUMMARY_EXPORT_PATH)
+    expect([...url.searchParams.keys()]).toEqual(["since", "until", "by"])
+    expect(url.searchParams.get("since")).toBe(localInputToIso(period.since))
+    expect(url.searchParams.get("until")).toBe(localInputToIso(period.until))
+    expect(url.searchParams.get("by")).toBe("owner")
+  })
+
+  it("a period with an end missing makes no link at all", () => {
+    expect(() =>
+      auditExportUrl({ ...period, until: "" }, EMPTY_AUDIT_FILTERS)
+    ).toThrow(RangeError)
   })
 })

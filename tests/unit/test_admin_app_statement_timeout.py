@@ -110,7 +110,7 @@ def test_the_read_transaction_sets_its_timeout_with_set_config() -> None:
 # the pins above hold for the helper alone, so a read that connected by itself would skip
 # both its read-only transaction and its timeout with every other test still green.
 CONNECTION_HELPER = ("AuditReader", "read_only_connection")
-READS = ("search", "summary", "_bucket_rows")
+READS = ("_page", "summary_rows", "_bucket_rows")
 
 
 def _connection_sites(source: str) -> tuple[list[tuple[str, ...]], dict[str, list[bool]]]:
@@ -186,11 +186,11 @@ class AuditReader:
         connection = await psycopg.AsyncConnection.connect(self._dsn)
 '''
     bypass = helper + '''
-    async def search(self, search):
+    async def _page(self, search):
         async with self.read_only_connection() as connection:
             pass
 
-    async def summary(self, *, by, since, until):
+    async def summary_rows(self, *, by, since, until, limit):
         async with await psycopg.AsyncConnection.connect(self._dsn) as connection:
             pass
 
@@ -200,10 +200,10 @@ class AuditReader:
 '''
 
     assert _helper_violations({"audit_pg.py": bypass}) == [
-        "audit_pg.py: connect in AuditReader.summary",
-        "AuditReader.summary: a connection not from the helper",
+        "audit_pg.py: connect in AuditReader.summary_rows",
+        "AuditReader.summary_rows: a connection not from the helper",
         "AuditReader._bucket_rows: a connection not from the helper",
-        "AuditReader.summary: no connection from the helper",
+        "AuditReader.summary_rows: no connection from the helper",
         "AuditReader._bucket_rows: no connection from the helper",
     ]
     # A second connect anywhere else in the app is caught too, by its module.

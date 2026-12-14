@@ -22,7 +22,7 @@ import hmac
 import logging
 import secrets
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
 from zoneinfo import ZoneInfo
@@ -31,7 +31,7 @@ import psycopg
 import redis.asyncio as redis
 from fastapi import FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
@@ -41,8 +41,11 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 
 from llm_auth_gateway import admin_ops
 from llm_auth_gateway.admin_app.audit_pg import (
+    EVENT_COLUMNS,
+    JSON_EVENT_COLUMNS,
     SEARCH_DEFAULT_LIMIT,
     SEARCH_MAX_LIMIT,
+    SUMMARY_COLUMNS,
     AuditCursor,
     AuditReader,
     AuditSearch,
@@ -54,6 +57,13 @@ from llm_auth_gateway.admin_app.audit_pg import (
     TimeseriesGroup,
     UsageBucket,
     resolve_time_zone,
+)
+from llm_auth_gateway.admin_app.csv_export import (
+    CSV_MEDIA_TYPE,
+    UTF8_BOM,
+    attachment,
+    csv_text,
+    export_filename,
 )
 from llm_auth_gateway.admin_app.operators import (
     Operator,
@@ -131,6 +141,14 @@ CHART_READS_MAX = 8
 # audit_reads_busy. A chart read normally ends in milliseconds: one that finds every slot
 # taken for a whole second is queued behind reads the database is already slow on.
 CHART_READ_WAIT_SECONDS = 1.0
+# How many CSV exports (/api/audit/export, /api/usage/summary/export) may be running at once,
+# all operators together -- a cap of their own, apart from the chart reads'. An export holds its
+# slot until its whole file is sent, reading chunk after chunk of the database wmah-data shares
+# while a slow client may take minutes over it.
+CSV_EXPORTS_MAX = 2
+# How long an export past the cap waits for a slot before it is refused with 503
+# audit_reads_busy, as a chart read past its own cap is.
+CSV_EXPORT_WAIT_SECONDS = 1.0
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _LOGGER = logging.getLogger("llm_auth_gateway.audit")
@@ -145,6 +163,12 @@ class ApiError(Exception):
         super().__init__(code)
         self.status = status
         self.code = code
+
+
+class ExportEndedEarly(Exception):
+    """A CSV export's database read failed after its response had started. Raised, not handled,
+    so the server cuts the connection: ending the response cleanly would hand the operator a
+    shorter file that looks whole."""
 
 
 # --- middleware -------------------------------------------------------------------------
@@ -341,6 +365,7 @@ def create_app(settings: AdminAppSettings) -> FastAPI:
             # apps a test process builds (the same reason as the gateway's).
             app.state.hash_slots = HashSlots(settings.hash_slots)
             app.state.chart_read_slots = asyncio.Semaphore(CHART_READS_MAX)
+            app.state.export_slots = asyncio.Semaphore(CSV_EXPORTS_MAX)
             app.state.audit = AuditReader(settings.database_url)
             yield
         finally:
@@ -709,12 +734,13 @@ def _time_zone(name: str) -> ZoneInfo:
 
 
 @asynccontextmanager
-async def _chart_read_slot(request: Request) -> AsyncIterator[None]:
-    """One of the CHART_READS_MAX slots for the length of a chart read, waited for at most
-    CHART_READ_WAIT_SECONDS; past that the read is refused before it opens a connection."""
-    slots: asyncio.Semaphore = request.app.state.chart_read_slots
+async def _read_slot(
+    request: Request, slots: asyncio.Semaphore, wait_seconds: float
+) -> AsyncIterator[None]:
+    """One of `slots` for the length of a read, waited for at most `wait_seconds`; past that
+    the read is refused with 503 audit_reads_busy before it opens a connection."""
     try:
-        async with asyncio.timeout(CHART_READ_WAIT_SECONDS):
+        async with asyncio.timeout(wait_seconds):
             await slots.acquire()
     except TimeoutError:
         _LOGGER.warning("lag_admin_audit_reads_busy", extra={"lag_route": request.url.path})
@@ -723,6 +749,66 @@ async def _chart_read_slot(request: Request) -> AsyncIterator[None]:
         yield
     finally:
         slots.release()
+
+
+def _chart_read_slot(request: Request) -> AbstractAsyncContextManager[None]:
+    """One of the CHART_READS_MAX slots for the length of a chart read."""
+    return _read_slot(request, request.app.state.chart_read_slots, CHART_READ_WAIT_SECONDS)
+
+
+def _export_slot(request: Request) -> AbstractAsyncContextManager[None]:
+    """One of the CSV_EXPORTS_MAX slots for the length of a CSV export -- the chart reads' slots
+    are not touched."""
+    return _read_slot(request, request.app.state.export_slots, CSV_EXPORT_WAIT_SECONDS)
+
+
+def _export_name(kind: str, since: datetime, until: datetime) -> str:
+    try:
+        return export_filename(kind, since, until)
+    except OverflowError:
+        # An end with no UTC instant a datetime holds: no ledger row is that old or that late.
+        raise ApiError(400, "period_out_of_range") from None
+
+
+async def _audit_csv(
+    request: Request, chunks: AsyncIterator[list[dict[str, Any]]]
+) -> AsyncGenerator[str, None]:
+    """An audit export's file, piece by piece, under one export slot for the whole of it: the
+    byte-order mark, the header and the first chunk, then one piece per chunk.
+
+    A database failure after the first piece -- the response has started, its 200 is sent --
+    ends the response early: it is logged and raised on (ExportEndedEarly), so the connection
+    is cut instead of closed as if the file were whole. An incomplete download is the only sign
+    of it the operator gets."""
+    async with _export_slot(request):
+        first = await anext(chunks)
+        yield UTF8_BOM + csv_text(
+            EVENT_COLUMNS, first, header=True, json_columns=JSON_EVENT_COLUMNS
+        )
+        try:
+            async for rows in chunks:
+                yield csv_text(EVENT_COLUMNS, rows, header=False, json_columns=JSON_EVENT_COLUMNS)
+        except psycopg.OperationalError as exc:
+            _LOGGER.warning(
+                "lag_admin_export_ended_early",
+                extra={"lag_route": request.url.path, "lag_error_class": type(exc).__name__},
+            )
+            # From None: the database's own message stays out of the server's error log.
+            raise ExportEndedEarly from None
+
+
+async def _started(stream: AsyncGenerator[str, None]) -> AsyncGenerator[str, None]:
+    """`stream` with its first piece already made -- its slot taken and its first chunk read,
+    so a refusal or a failure there is still a JSON error with its own status -- then the rest
+    of it as the response asks for it."""
+    first = await anext(stream)
+
+    async def resumed() -> AsyncGenerator[str, None]:
+        yield first
+        async for piece in stream:
+            yield piece
+
+    return resumed()
 
 
 def _no_nul(*values: str | None) -> None:
@@ -775,6 +861,42 @@ def _add_audit_routes(app: FastAPI) -> None:
                 actor_id=actor_id,
                 cursor=position,
             )
+        )
+
+    @app.get(f"{API_PREFIX}/audit/export")
+    async def audit_export(
+        request: Request,
+        since: datetime,
+        until: datetime,
+        event_kind: KindQuery = None,
+        action: KindQuery = None,
+        kid: FilterQuery = None,
+        owner: FilterQuery = None,
+        team: FilterQuery = None,
+        actor_kind: KindQuery = None,
+        actor_id: FilterQuery = None,
+    ) -> StreamingResponse:
+        """Every event /api/audit pages through for the same period and filters, as one CSV
+        file, read EXPORT_CHUNK_ROWS at a time (AuditReader.export_chunks)."""
+        since, until = _period(since, until)
+        filters = {
+            "event_kind": event_kind,
+            "action": action,
+            "kid": kid,
+            "owner": owner,
+            "team": team,
+            "actor_kind": actor_kind,
+            "actor_id": actor_id,
+        }
+        _no_nul(*filters.values())
+        filename = _export_name("audit", since, until)
+        chunks = request.app.state.audit.export_chunks(
+            AuditSearch(since=since, until=until, **filters)
+        )
+        return StreamingResponse(
+            await _started(_audit_csv(request, chunks)),
+            media_type=CSV_MEDIA_TYPE,
+            headers={"content-disposition": attachment(filename)},
         )
 
     @app.get(f"{API_PREFIX}/audit/histogram")
@@ -866,6 +988,27 @@ def _add_audit_routes(app: FastAPI) -> None:
     ) -> dict[str, Any]:
         since, until = _period(since, until)
         return await request.app.state.audit.summary(by=by, since=since, until=until)
+
+    @app.get(f"{API_PREFIX}/usage/summary/export")
+    async def usage_summary_export(
+        request: Request,
+        since: datetime,
+        until: datetime,
+        by: Literal["kid", "owner"] = "kid",
+    ) -> Response:
+        """Every row of /api/usage/summary for the same period and grouping, past its
+        SUMMARY_MAX_ROWS, as one CSV file. One statement: there is one row per key or owner."""
+        since, until = _period(since, until)
+        filename = _export_name(f"usage-by-{by}", since, until)
+        async with _export_slot(request):
+            rows = await request.app.state.audit.summary_rows(
+                by=by, since=since, until=until, limit=None
+            )
+        return Response(
+            UTF8_BOM + csv_text(SUMMARY_COLUMNS, rows, header=True),
+            media_type=CSV_MEDIA_TYPE,
+            headers={"content-disposition": attachment(filename)},
+        )
 
 
 # --- error handlers -------------------------------------------------------------------------

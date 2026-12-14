@@ -11,7 +11,7 @@ import { AuditHistogram } from "@/components/audit-histogram"
 import { ErrorAlert } from "@/components/error-alert"
 import { NoChartNotice } from "@/components/no-chart-notice"
 import { FilterChips, type FilterField } from "@/components/filter-chips"
-import { PageHeader, RefreshButton } from "@/components/page-header"
+import { ExportLink, PageHeader, RefreshButton } from "@/components/page-header"
 import { StatusPill } from "@/components/status-badge"
 import {
   isPeriodComplete,
@@ -30,7 +30,12 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { EMPTY_AUDIT_FILTERS, type AuditFilters, type Period } from "@/lib/api"
+import {
+  auditExportUrl,
+  EMPTY_AUDIT_FILTERS,
+  type AuditFilters,
+  type Period,
+} from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
 import { eventOutcome, isFailedProxyOutcome } from "@/lib/audit"
 import { histogramBucket } from "@/lib/charts"
@@ -173,6 +178,8 @@ export function AuditView() {
           }}
           fetching={search.isFetching || histogram.isFetching}
         />
+        {/* The search on screen, not the fields being edited. */}
+        <ExportLink href={auditExportUrl(applied.period, applied.filters)} />
       </PageHeader>
       <Card>
         <CardContent>

@@ -4,7 +4,7 @@ import { SearchIcon, TriangleAlertIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import { NoChartNotice } from "@/components/no-chart-notice"
-import { PageHeader, RefreshButton } from "@/components/page-header"
+import { ExportLink, PageHeader, RefreshButton } from "@/components/page-header"
 import {
   isPeriodComplete,
   PeriodPicker,
@@ -23,7 +23,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import type { Period } from "@/lib/api"
+import { usageSummaryExportUrl, type Period } from "@/lib/api"
 import type { SummaryBy, UsageSummary } from "@/lib/api-types"
 import { successRatePercent, usageBucket } from "@/lib/charts"
 import {
@@ -198,6 +198,8 @@ export function UsageView() {
             summary.isFetching || trend.isFetching || keyTrend.isFetching
           }
         />
+        {/* The summary on screen, every row of it, not the fields being edited. */}
+        <ExportLink href={usageSummaryExportUrl(applied.period, applied.by)} />
       </PageHeader>
       <Card>
         <CardContent>
