@@ -84,6 +84,19 @@ describe("what moves in components/ui", () => {
     }
   })
 
+  it("the dropdown menu moves on the motion tokens, and keeps its fade and drops the zoom under reduced motion", () => {
+    const menu = sources["/src/components/ui/dropdown-menu.tsx"]
+    expect(menu).toMatch(/duration-\(--motion-fast\)/)
+    expect(menu).toMatch(/ease-\(--motion-ease-entrance\)/)
+    expect(menu).not.toMatch(/\bduration-\d/)
+    expect(menu).toContain("data-open:zoom-in-95")
+    expect(menu).toContain("motion-reduce:data-open:zoom-in-100")
+    expect(menu).toContain("data-closed:zoom-out-95")
+    expect(menu).toContain("motion-reduce:data-closed:zoom-out-100")
+    expect(menu.split("data-open:fade-in-0")).toHaveLength(2)
+    expect(menu.split("data-closed:fade-out-0")).toHaveLength(2)
+  })
+
   it("a toast holds its resting transform while it fades under reduced motion", () => {
     const toast = sources["/src/components/ui/toast.tsx"]
     expect(toast).toContain(
