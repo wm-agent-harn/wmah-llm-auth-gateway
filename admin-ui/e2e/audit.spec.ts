@@ -29,6 +29,11 @@ const SIX_HOURS = 6
 const TYPED_SINCE_HOUR = 3
 const TYPED_SINCE_MINUTE = 30
 
+// The seeded proxy outcomes inside the last day (seed.ts): one failed, the rest succeeded.
+const FAILED_PROXY_ROW = "s-proxy-4"
+const FAILED_PROXY_RESULT = "provider_error"
+const SUCCEEDED_PROXY_ROW = "s-proxy-1"
+const SUCCEEDED_PROXY_RESULT = "success"
 // The two kids the seeded proxy outcomes of the last week were made with.
 const KIDS_LAST_WEEK = 2
 // The presets each screen opens on (lib/period.ts presetLabel of the *_OPENING_PERIOD_HOURS).
@@ -90,6 +95,30 @@ test("the audit screen opens on the last day, already searched: one search and o
   expect(histograms).toHaveLength(1)
   expect(histograms[0].get("since")).toBe(searches[0].get("since"))
   expect(histograms[0].get("until")).toBe(searches[0].get("until"))
+})
+
+test("a failed proxy outcome wears the warn badge; a success stays plain text", async ({
+  page,
+  lane,
+}) => {
+  await signIn(page, lane, "alice", "#/audit")
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(ROWS_LAST_DAY)
+  )
+  const results = page.getByRole("region", { name: "감사 이벤트 표" })
+  const failed = results.locator(`tr[data-entry-id="${FAILED_PROXY_ROW}"]`)
+  const badge = failed.getByTestId("failed-outcome")
+  await expect(badge).toHaveText(FAILED_PROXY_RESULT)
+  await expect(badge).toHaveClass(/(^|\s)text-status-warn(\s|$)/)
+  await expect(badge).not.toHaveClass(/destructive/)
+  // Only that row: a success, and an admin event's outcome, stay plain text.
+  await expect(results.getByTestId("failed-outcome")).toHaveCount(1)
+  const succeeded = results.locator(
+    `tr[data-entry-id="${SUCCEEDED_PROXY_ROW}"]`
+  )
+  await expect(succeeded.locator("td").last()).toHaveText(
+    SUCCEEDED_PROXY_RESULT
+  )
 })
 
 test("an incomplete period cannot be searched; a new period searches the seeded rows by it", async ({

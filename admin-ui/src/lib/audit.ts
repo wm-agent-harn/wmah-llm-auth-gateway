@@ -3,6 +3,7 @@
 
 import type { AuditFilters } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
+import { PROXY_SUCCESS_RESULT, PROXY_USAGE_KIND } from "@/lib/constants"
 import { formatActor } from "@/lib/format"
 import { ACTION_LABELS, EVENT_KIND_LABELS, labelOf } from "@/lib/labels"
 
@@ -12,6 +13,18 @@ export function eventOutcome(event: AuditEvent): string {
     [event.result, event.http_status, event.status_after]
       .filter((part) => part !== null && part !== "")
       .join(" · ") || "—"
+  )
+}
+
+/** A proxy call that did not succeed: an outcome whose result is anything but success. The
+ * result column marks it (warn, never red); its text is eventOutcome's, unchanged. An attempt
+ * carries no result yet, and no other kind of event is a proxy call. */
+export function isFailedProxyOutcome(event: AuditEvent): boolean {
+  return (
+    event.event_kind === PROXY_USAGE_KIND &&
+    event.result !== null &&
+    event.result !== "" &&
+    event.result !== PROXY_SUCCESS_RESULT
   )
 }
 

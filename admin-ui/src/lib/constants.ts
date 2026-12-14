@@ -73,6 +73,12 @@ export const ACTOR_KINDS = [
   "bootstrap_admin_bearer",
   "console_user",
 ] as const
+// The proxy_usage event kind, and the result its outcome carries when the provider answered
+// below 400 (routers/openai.py). Every other result of an outcome — provider_error,
+// auth_failure, unsupported_stream, a provider failure's category — is a call that failed.
+export const PROXY_USAGE_KIND =
+  "proxy_usage" satisfies (typeof EVENT_KINDS)[number]
+export const PROXY_SUCCESS_RESULT = "success"
 
 // --- UI choices -------------------------------------------------------------------------
 

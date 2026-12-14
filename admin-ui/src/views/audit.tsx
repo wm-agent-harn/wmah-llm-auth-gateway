@@ -4,7 +4,7 @@ import {
   useInfiniteQuery,
   useQuery,
 } from "@tanstack/react-query"
-import { SearchIcon } from "lucide-react"
+import { SearchIcon, TriangleAlertIcon } from "lucide-react"
 
 import { AuditEventDrawer } from "@/components/audit-event-drawer"
 import { AuditHistogram } from "@/components/audit-histogram"
@@ -12,6 +12,7 @@ import { ErrorAlert } from "@/components/error-alert"
 import { NoChartNotice } from "@/components/no-chart-notice"
 import { FilterChips, type FilterField } from "@/components/filter-chips"
 import { PageHeader, RefreshButton } from "@/components/page-header"
+import { StatusPill } from "@/components/status-badge"
 import {
   isPeriodComplete,
   PeriodPicker,
@@ -31,7 +32,7 @@ import {
 } from "@/components/ui/table"
 import { EMPTY_AUDIT_FILTERS, type AuditFilters, type Period } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
-import { eventOutcome } from "@/lib/audit"
+import { eventOutcome, isFailedProxyOutcome } from "@/lib/audit"
 import { histogramBucket } from "@/lib/charts"
 import {
   ACTIONS,
@@ -296,7 +297,20 @@ export function AuditView() {
                         </TableCell>
                         <TableCell>{formatActor(event.actor)}</TableCell>
                         <TableCell className="tabular-nums">
-                          {eventOutcome(event)}
+                          {/* A failed proxy call in the warn tone, with an icon and its
+                              words: colour never says it alone, and red stays on the
+                              destructive buttons. */}
+                          {isFailedProxyOutcome(event) ? (
+                            <StatusPill
+                              tone="warn"
+                              icon={TriangleAlertIcon}
+                              data-testid="failed-outcome"
+                            >
+                              {eventOutcome(event)}
+                            </StatusPill>
+                          ) : (
+                            eventOutcome(event)
+                          )}
                         </TableCell>
                       </TableRow>
                     )
