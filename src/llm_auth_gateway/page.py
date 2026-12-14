@@ -167,12 +167,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      block of the absolutely positioned .visually-hidden text in the cells; without it that
      text is positioned against the page, escapes this clip and widens the page instead. */
   .table-scroll { overflow-x: auto; max-width: 100%; position: relative; }
-  /* Two columns from 900px. DOM order is the reading order -- the key list and the password
-     form on the left, then issuing on the right -- and nothing here reorders it. A grid item
-     defaults to min-width:auto and would grow to the key table's intrinsic width, which is
-     the fieldset problem above one level up. */
+  /* Two columns from 1280px. Half of a narrower page is less than the key table needs: at
+     1100px a column gave it 472px while a row with a project and a label needed 502px, so the
+     expiry date and the revoke button sat behind the table's own scroll. Below 1280px the
+     columns stack and the table takes the full width (#94). DOM order is the reading order --
+     the key list and the password form on the left, then issuing on the right -- and nothing
+     here reorders it. A grid item defaults to min-width:auto and would grow to the key table's
+     intrinsic width, which is the fieldset problem above one level up. */
   .columns > * { min-width: 0; }
-  @media (min-width: 900px) {
+  @media (min-width: 1280px) {
     .columns { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.5rem; align-items: start; }
   }
   @media (max-width: 599px) {

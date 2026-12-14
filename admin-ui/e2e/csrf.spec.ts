@@ -11,6 +11,7 @@ import {
 } from "../src/lib/constants.ts"
 import { SESSION_COOKIE_NAME, type LaneState } from "./lane.ts"
 import {
+  accountAction,
   apiPost,
   apiSignIn,
   consoleName,
@@ -180,7 +181,7 @@ test("a stale CSRF token on a confirmed account delete keeps the confirmation op
   await signInAgainInAnotherTab(context, lane)
 
   const mark = await ledger.mark()
-  await page.getByRole("button", { name: `${username} 삭제` }).click()
+  await accountAction(page, username, "계정 삭제")
   const confirm = page.getByRole("alertdialog", { name: "계정 삭제" })
   await confirm.getByRole("button", { name: "계정 삭제", exact: true }).click()
   await expect(
@@ -220,7 +221,7 @@ test("a stale CSRF token on a confirmed offboarding keeps the confirmation open 
   await signInAgainInAnotherTab(context, lane)
 
   const mark = await ledger.mark()
-  await page.getByRole("button", { name: `${username} 오프보딩` }).click()
+  await accountAction(page, username, "오프보딩")
   const confirm = page.getByRole("alertdialog", { name: "오프보딩" })
   await confirm.getByRole("textbox").fill(username)
   await confirm.getByRole("button", { name: "오프보딩", exact: true }).click()

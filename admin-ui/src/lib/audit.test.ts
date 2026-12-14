@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest"
 
 import type { AuditEvent } from "@/lib/api-types"
-import { eventFields, eventOutcome, eventSummary } from "@/lib/audit"
+import {
+  eventFields,
+  eventOutcome,
+  eventSummary,
+  isFailedProxyOutcome,
+} from "@/lib/audit"
 
 function event(overrides: Partial<AuditEvent>): AuditEvent {
   return {
@@ -36,6 +41,46 @@ describe("eventOutcome", () => {
     )
     expect(eventOutcome(event({ status_after: "revoked" }))).toBe("revoked")
     expect(eventOutcome(event({ result: "" }))).toBe("—")
+  })
+})
+
+describe("isFailedProxyOutcome", () => {
+  const outcome = (result: string | null) =>
+    event({ event_kind: "proxy_usage", phase: "outcome", result })
+
+  it("marks a proxy outcome whose result is not success", () => {
+    for (const result of [
+      "provider_error",
+      "auth_failure",
+      "unsupported_stream",
+      "upstream_timeout",
+    ]) {
+      expect(isFailedProxyOutcome(outcome(result)), result).toBe(true)
+    }
+  })
+
+  it("leaves a success, an attempt with no result yet and every other kind plain", () => {
+    expect(isFailedProxyOutcome(outcome("success"))).toBe(false)
+    expect(isFailedProxyOutcome(outcome(null))).toBe(false)
+    expect(isFailedProxyOutcome(outcome(""))).toBe(false)
+    expect(
+      isFailedProxyOutcome(
+        event({ event_kind: "proxy_usage", phase: "attempt", result: null })
+      )
+    ).toBe(false)
+    for (const kind of ["admin_lifecycle", "console_lifecycle", "ledger_gap"]) {
+      expect(
+        isFailedProxyOutcome(event({ event_kind: kind, result: "failed" })),
+        kind
+      ).toBe(false)
+    }
+  })
+
+  it("does not change the text the result column shows", () => {
+    const failed = outcome("provider_error")
+    expect(eventOutcome({ ...failed, http_status: 502 })).toBe(
+      "provider_error · 502"
+    )
   })
 })
 

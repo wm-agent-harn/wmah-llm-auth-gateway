@@ -323,8 +323,6 @@ export function parseTtlDays(text: string): number | null {
 // `<input type="datetime-local">` values: local wall-clock time, no offset.
 export type Period = { since: string; until: string }
 
-export const EMPTY_PERIOD: Period = { since: "", until: "" }
-
 /** A datetime-local value as an instant with an explicit offset — the backend refuses a
  * time without one. */
 export function localInputToIso(value: string): string {

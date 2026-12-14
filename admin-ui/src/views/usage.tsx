@@ -6,7 +6,6 @@ import { ErrorAlert } from "@/components/error-alert"
 import { NoChartNotice } from "@/components/no-chart-notice"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import {
-  EMPTY_PERIOD_CHOICE,
   isPeriodComplete,
   PeriodPicker,
   type PeriodChoice,
@@ -24,12 +23,16 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { EMPTY_PERIOD, type Period } from "@/lib/api"
+import type { Period } from "@/lib/api"
 import type { SummaryBy, UsageSummary } from "@/lib/api-types"
 import { successRatePercent, usageBucket } from "@/lib/charts"
-import { KEY_TREND_TOP, LOW_SUCCESS_RATE_PERCENT } from "@/lib/constants"
+import {
+  KEY_TREND_TOP,
+  LOW_SUCCESS_RATE_PERCENT,
+  USAGE_OPENING_PERIOD_HOURS,
+} from "@/lib/constants"
 import { formatCount } from "@/lib/format"
-import { searchPeriod } from "@/lib/period"
+import { presetChoice, searchPeriod } from "@/lib/period"
 import { queryKeys } from "@/lib/query"
 import { barPercent } from "@/lib/usage"
 import { cn } from "@/lib/utils"
@@ -121,45 +124,47 @@ function SuccessCell({ row }: { row: UsageSummary["rows"][number] }) {
 
 export function UsageView() {
   const api = useApi()
-  const [choice, setChoice] = React.useState<PeriodChoice>(EMPTY_PERIOD_CHOICE)
+  const [choice, setChoice] = React.useState<PeriodChoice>(() =>
+    presetChoice(USAGE_OPENING_PERIOD_HOURS, new Date())
+  )
   const [by, setBy] = React.useState<SummaryBy>("kid")
-  // Nothing is read until the operator submits a complete period.
-  const [applied, setApplied] = React.useState<Search | null>(null)
+  // The screen opens on the last week, already read (#94): the reads start out applied, so
+  // each goes out once, with the first render, and no effect sends it again. A new period or
+  // grouping needs 집계.
+  const [applied, setApplied] = React.useState<Search>(() => ({
+    period: choice.period,
+    by,
+  }))
   // The zone the trend's buckets are aligned in: the browser's own, as the period is.
   const [timeZone] = React.useState(browserTimeZone)
   const summary = useQuery({
-    queryKey: queryKeys.usage(
-      applied?.period ?? EMPTY_PERIOD,
-      applied?.by ?? "kid"
-    ),
-    queryFn: () => api.usageSummary(applied!.period, applied!.by),
-    enabled: applied !== null,
+    queryKey: queryKeys.usage(applied.period, applied.by),
+    queryFn: () => api.usageSummary(applied.period, applied.by),
   })
   // Null when the period is too long for any bucket, or the browser's zone has no IANA
   // name: then there is no trend to ask for.
-  const bucket =
-    applied === null || timeZone === null ? null : usageBucket(applied.period)
+  const bucket = timeZone === null ? null : usageBucket(applied.period)
   const trend = useQuery({
     queryKey: queryKeys.usageTimeseries(
-      applied?.period ?? EMPTY_PERIOD,
+      applied.period,
       bucket ?? "day",
       timeZone ?? ""
     ),
-    queryFn: () => api.usageTimeseries(applied!.period, bucket!, timeZone!),
-    enabled: applied !== null && bucket !== null,
+    queryFn: () => api.usageTimeseries(applied.period, bucket!, timeZone!),
+    enabled: bucket !== null,
     // A new period redraws over the last one, dimmed, instead of flashing a skeleton.
     placeholderData: keepPreviousData,
   })
   const keyTrend = useQuery({
     queryKey: queryKeys.usageKeySeries(
-      applied?.period ?? EMPTY_PERIOD,
+      applied.period,
       bucket ?? "day",
       timeZone ?? "",
       KEY_TREND_TOP
     ),
     queryFn: () =>
-      api.usageKeySeries(applied!.period, bucket!, timeZone!, KEY_TREND_TOP),
-    enabled: applied !== null && bucket !== null,
+      api.usageKeySeries(applied.period, bucket!, timeZone!, KEY_TREND_TOP),
+    enabled: bucket !== null,
     placeholderData: keepPreviousData,
   })
 
@@ -180,21 +185,19 @@ export function UsageView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="사용량"
-        description="요청 결과를 키별 또는 소유자별로 셉니다. 기간을 정해야 조회됩니다."
+        description="요청 결과를 키별 또는 소유자별로 셉니다."
       >
-        {applied !== null && (
-          <RefreshButton
-            onRefresh={() => {
-              void summary.refetch()
-              if (bucket === null) return
-              void trend.refetch()
-              void keyTrend.refetch()
-            }}
-            fetching={
-              summary.isFetching || trend.isFetching || keyTrend.isFetching
-            }
-          />
-        )}
+        <RefreshButton
+          onRefresh={() => {
+            void summary.refetch()
+            if (bucket === null) return
+            void trend.refetch()
+            void keyTrend.refetch()
+          }}
+          fetching={
+            summary.isFetching || trend.isFetching || keyTrend.isFetching
+          }
+        />
       </PageHeader>
       <Card>
         <CardContent>
@@ -244,11 +247,9 @@ export function UsageView() {
           </form>
         </CardContent>
       </Card>
-      {applied !== null && bucket === null && (
-        <NoChartNotice timeZone={timeZone} />
-      )}
+      {bucket === null && <NoChartNotice timeZone={timeZone} />}
       {trend.isError && <ErrorAlert error={trend.error} />}
-      {applied !== null && bucket !== null && trend.isPending && (
+      {bucket !== null && trend.isPending && (
         <Skeleton className="h-80 w-full" />
       )}
       {trend.isSuccess && bucket !== null && (
@@ -264,9 +265,7 @@ export function UsageView() {
           fetching={keyTrend.isFetching || keyTrend.isPlaceholderData}
         />
       )}
-      {applied !== null && summary.isPending && (
-        <Skeleton className="h-48 w-full" />
-      )}
+      {summary.isPending && <Skeleton className="h-48 w-full" />}
       {summary.isError && <ErrorAlert error={summary.error} />}
       {summary.isSuccess && (
         <>

@@ -73,6 +73,12 @@ export const ACTOR_KINDS = [
   "bootstrap_admin_bearer",
   "console_user",
 ] as const
+// The proxy_usage event kind, and the result its outcome carries when the provider answered
+// below 400 (routers/openai.py). Every other result of an outcome — provider_error,
+// auth_failure, unsupported_stream, a provider failure's category — is a call that failed.
+export const PROXY_USAGE_KIND =
+  "proxy_usage" satisfies (typeof EVENT_KINDS)[number]
+export const PROXY_SUCCESS_RESULT = "success"
 
 // --- UI choices -------------------------------------------------------------------------
 
@@ -109,5 +115,10 @@ export const CHART_NARROW_WIDTH_PX = 520
 
 // The quick choices that fill a search period. The period itself is always required.
 export const PERIOD_PRESETS_HOURS = [24, 24 * 7, 24 * 30] as const
+
+// The period each screen opens with, already searched (#94): the last day of audit, the last
+// week of usage. Each is one of the presets, so the screen shows that preset as chosen.
+export const AUDIT_OPENING_PERIOD_HOURS = 24
+export const USAGE_OPENING_PERIOD_HOURS = 24 * 7
 
 export const TOAST_TIMEOUT_MS = 5000

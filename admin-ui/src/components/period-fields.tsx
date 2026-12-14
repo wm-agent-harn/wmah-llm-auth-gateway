@@ -2,7 +2,7 @@ import type * as React from "react"
 
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { EMPTY_PERIOD, type Period } from "@/lib/api"
+import type { Period } from "@/lib/api"
 import { PERIOD_PRESETS_HOURS } from "@/lib/constants"
 import { formatTimestamp, lastHours } from "@/lib/format"
 import { presetLabel, timeZoneLabel } from "@/lib/period"
@@ -13,11 +13,6 @@ export function isPeriodComplete(period: Period): boolean {
 
 /** A period and the preset it was filled from; `preset` null is a range typed by hand. */
 export type PeriodChoice = { period: Period; preset: number | null }
-
-export const EMPTY_PERIOD_CHOICE: PeriodChoice = {
-  period: EMPTY_PERIOD,
-  preset: null,
-}
 
 function Segment({
   pressed,
