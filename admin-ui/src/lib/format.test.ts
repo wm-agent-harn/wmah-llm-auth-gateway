@@ -5,6 +5,7 @@ import {
   formatActor,
   formatPercent,
   formatRemaining,
+  formatTimeAgo,
   isExpiringSoon,
   lastHours,
   toLocalInput,
@@ -77,5 +78,41 @@ describe("formatPercent", () => {
     expect(formatPercent(33.333)).toBe("33.3%")
     expect(formatPercent(100)).toBe("100%")
     expect(formatPercent(0)).toBe("0%")
+  })
+})
+
+describe("formatTimeAgo", () => {
+  const now = new Date("2026-12-14T12:00:00Z")
+  const before = (seconds: number) =>
+    new Date(now.getTime() - seconds * 1000).toISOString()
+
+  it.each([
+    [30, "30초 전"],
+    [59, "59초 전"],
+    [60, "1분 전"],
+    [119, "1분 전"],
+    [59 * 60, "59분 전"],
+    [3 * 3600 + 59, "3시간 전"],
+    [25 * 3600, "1일 전"],
+    [47 * 3600, "1일 전"],
+    [8 * 86400, "1주 전"],
+    [40 * 86400, "1개월 전"],
+    [400 * 86400, "1년 전"],
+  ])("%i seconds before is %s", (seconds, expected) => {
+    expect(formatTimeAgo(before(seconds), now)).toBe(expected)
+  })
+
+  it("never says yesterday or last week: those name a calendar day or week", () => {
+    expect(formatTimeAgo(before(25 * 3600), now)).not.toBe("어제")
+    expect(formatTimeAgo(before(8 * 86400), now)).not.toBe("지난주")
+  })
+
+  it("under a second, or after now on a clock behind the server's, is now", () => {
+    expect(formatTimeAgo(now.toISOString(), now)).toBe("지금")
+    expect(formatTimeAgo(before(-5), now)).toBe("지금")
+  })
+
+  it("text that is not a time comes back as it is", () => {
+    expect(formatTimeAgo("not a time", now)).toBe("not a time")
   })
 })

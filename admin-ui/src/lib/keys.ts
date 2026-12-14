@@ -1,8 +1,8 @@
 // What the key screen derives from the list it loaded. Pure: the list (and the time) in.
 
-import type { Key } from "@/lib/api-types"
+import type { Key, ListedKey } from "@/lib/api-types"
 import { RECENT_REVOKED_DAYS } from "@/lib/constants"
-import { formatRemaining, isExpiringSoon } from "@/lib/format"
+import { formatRemaining, formatTimeAgo, isExpiringSoon } from "@/lib/format"
 
 const MS_PER_DAY = 86_400_000
 
@@ -52,6 +52,21 @@ export function keyEnd(key: Key): KeyEnd {
     case "expired":
       return { at: key.expires_at, note: "만료된 날" }
   }
+}
+
+/** The 마지막 사용 column: how long ago the key last served a proxy call, and when — or why
+ * there is no time. `available` false (the audit database could not be read) is not "never
+ * used", so it is never shown as 기록 없음. */
+export type KeyLastUsed = { at: string | null; text: string }
+
+export function keyLastUsed(
+  key: Pick<ListedKey, "last_used_at">,
+  available: boolean,
+  now: Date
+): KeyLastUsed {
+  if (!available) return { at: null, text: "읽지 못함" }
+  if (key.last_used_at === null) return { at: null, text: "기록 없음" }
+  return { at: key.last_used_at, text: formatTimeAgo(key.last_used_at, now) }
 }
 
 /** What a reissue made of the key it replaced, from the reissue's own answer: superseded by

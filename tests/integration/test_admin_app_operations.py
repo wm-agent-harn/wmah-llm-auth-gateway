@@ -121,7 +121,8 @@ def test_a_raw_key_is_returned_once_and_never_listed(apps) -> None:
     listing = admin.get("/api/keys")
     assert issued["secret"] not in listing.text
     (listed,) = listing.json()["keys"]
-    assert set(listed) == KEY_FIELDS
+    # The list adds when the key was last used (#95), read from the audit database.
+    assert set(listed) == KEY_FIELDS | {"last_used_at"}
     # The issued key works at the gateway: the app wrote a real record, not a projection.
     assert gateway.post(
         "/v1/chat/completions",
@@ -226,7 +227,7 @@ def test_a_lifetime_outside_one_to_365_whole_days_is_refused(apps, ttl_days) -> 
     )
 
     assert response.status_code == 422, response.text
-    assert admin.get("/api/keys").json() == {"keys": []}
+    assert admin.get("/api/keys").json() == {"keys": [], "last_used_available": True}
 
 
 def test_the_lifecycle_refusals_name_their_cause(apps) -> None:

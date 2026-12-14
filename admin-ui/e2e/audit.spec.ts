@@ -1,3 +1,7 @@
+import { readFileSync } from "node:fs"
+
+import type { Page } from "@playwright/test"
+
 import {
   AUDIT_HISTOGRAM_PATH,
   AUDIT_OPENING_PERIOD_HOURS,
@@ -7,7 +11,11 @@ import {
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
 } from "../src/lib/constants.ts"
-import type { AuditHistogram } from "../src/lib/api-types.ts"
+import type {
+  AuditHistogram,
+  AuditPage,
+  UsageSummary,
+} from "../src/lib/api-types.ts"
 import { ianaTimeZone } from "../src/lib/time-zone.ts"
 import { SEED } from "./seed.ts"
 import {
@@ -54,6 +62,65 @@ function periodHours(params: URLSearchParams): number {
     (Date.parse(params.get("until")!) - Date.parse(params.get("since")!)) /
     MS_PER_HOUR
   )
+}
+
+// The first bytes of a UTF-8 file that says so — what lets Excel read its Korean.
+const UTF8_BOM = Buffer.from([0xef, 0xbb, 0xbf])
+// An export's file name: lag-<what>_<since>_<until>.csv, each end in UTC to the second.
+const EXPORT_FILE_NAME = /^lag-[a-z-]+_\d{8}T\d{6}Z_\d{8}T\d{6}Z\.csv$/
+
+/** An RFC 4180 CSV as rows of fields: a quoted field may hold commas, doubled quotes and line
+ * breaks. */
+function parseCsv(text: string): string[][] {
+  const rows: string[][] = []
+  let row: string[] = []
+  let field = ""
+  let quoted = false
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at]
+    if (quoted) {
+      if (char === '"' && text[at + 1] === '"') {
+        field += '"'
+        at += 1
+      } else if (char === '"') quoted = false
+      else field += char
+    } else if (char === '"') quoted = true
+    else if (char === ",") {
+      row.push(field)
+      field = ""
+    } else if (char === "\r" && text[at + 1] === "\n") {
+      row.push(field)
+      rows.push(row)
+      row = []
+      field = ""
+      at += 1
+    } else field += char
+  }
+  if (field !== "" || row.length > 0) rows.push([...row, field])
+  return rows
+}
+
+/** Presses the screen's CSV 내보내기 and reads the file the browser saved. */
+async function exportCsv(page: Page) {
+  const downloaded = page.waitForEvent("download")
+  await page.getByRole("link", { name: "CSV 내보내기" }).click()
+  const download = await downloaded
+  const bytes = readFileSync(await download.path())
+  return {
+    name: download.suggestedFilename(),
+    bom: bytes.subarray(0, UTF8_BOM.length).equals(UTF8_BOM),
+    rows: parseCsv(bytes.subarray(UTF8_BOM.length).toString("utf-8")),
+  }
+}
+
+/** A sent period end as it appears in an export's file name. */
+function fileTime(iso: string): string {
+  return iso.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
+}
+
+/** A summary row as its CSV line. */
+function summaryLine(row: UsageSummary["rows"][number]): string[] {
+  return [row.key, row.requests, row.successes, row.total_tokens].map(String)
 }
 
 /** A Date as an `<input type="datetime-local">` value, in local time — the browser and
@@ -424,4 +491,112 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
   await expect(
     page.getByTestId("key-trend-legend").locator("[data-series-key]")
   ).toHaveText([SEED.kid, SEED.otherKid])
+})
+
+test("CSV 내보내기 downloads the audit search on screen: every row and column, not a period only picked", async ({
+  page,
+  lane,
+  traffic,
+}) => {
+  const opened = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === AUDIT_PATH
+  )
+  await signIn(page, lane, "alice", "#/audit")
+  const shown = (await (await opened).json()) as AuditPage
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(ROWS_LAST_DAY)
+  )
+  const [searched] = sentTo(traffic, AUDIT_PATH)
+  // Drawn as the outline button beside it, border and all.
+  const link = page.getByRole("link", { name: "CSV 내보내기" })
+  const refresh = page.getByRole("button", { name: "새로고침" })
+  await expect(refresh).toBeEnabled()
+  for (const property of ["border-top-color", "background-color", "height"]) {
+    const style = (element: Element, name: string) =>
+      getComputedStyle(element).getPropertyValue(name)
+    expect(await link.evaluate(style, property), property).toBe(
+      await refresh.evaluate(style, property)
+    )
+  }
+
+  let file = await exportCsv(page)
+  expect(file.bom).toBe(true)
+  expect(file.name).toMatch(EXPORT_FILE_NAME)
+  expect(file.name).toBe(
+    `lag-audit_${fileTime(searched.get("since")!)}_${fileTime(searched.get("until")!)}.csv`
+  )
+  // The API's own field names, then the rows the screen shows, in its order.
+  expect(file.rows[0]).toEqual(Object.keys(shown.events[0]))
+  const id = file.rows[0].indexOf("stream_entry_id")
+  expect(file.rows.slice(1).map((row) => row[id])).toEqual(
+    shown.events.map((event) => event.stream_entry_id)
+  )
+
+  // A period picked but not searched is not what the file holds; searched, it is.
+  await page.getByRole("button", { name: "최근 7일" }).click()
+  file = await exportCsv(page)
+  expect(file.rows).toHaveLength(1 + ROWS_LAST_DAY)
+  await page.getByRole("button", { name: "검색" }).click()
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(ROWS_LAST_WEEK)
+  )
+  file = await exportCsv(page)
+  expect(file.rows).toHaveLength(1 + ROWS_LAST_WEEK)
+
+  // A filter applied: its rows only.
+  await page.getByRole("button", { name: "행위자 ID 필터 추가" }).click()
+  await page.getByLabel("행위자 ID", { exact: true }).fill("alice")
+  await page.getByRole("button", { name: "적용" }).click()
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(SEED.aliceAdminEvents24h)
+  )
+  file = await exportCsv(page)
+  const actor = file.rows[0].indexOf("actor")
+  expect(file.rows).toHaveLength(1 + SEED.aliceAdminEvents24h)
+  for (const row of file.rows.slice(1)) {
+    expect(JSON.parse(row[actor])).toEqual({ kind: "admin_ui", id: "alice" })
+  }
+})
+
+test("CSV 내보내기 downloads the usage summary on screen: every row, by the grouping last read", async ({
+  page,
+  lane,
+}) => {
+  const opened = page.waitForResponse(
+    (response) => new URL(response.url()).pathname === USAGE_SUMMARY_PATH
+  )
+  await signIn(page, lane, "alice", "#/usage")
+  const byKid = (await (await opened).json()) as UsageSummary
+  await expect(page.getByTestId("usage-row-count")).toHaveText(
+    String(KIDS_LAST_WEEK)
+  )
+
+  let file = await exportCsv(page)
+  expect(file.bom).toBe(true)
+  expect(file.name).toMatch(EXPORT_FILE_NAME)
+  expect(file.name).toMatch(/^lag-usage-by-kid_/)
+  expect(file.rows).toEqual([
+    ["key", "requests", "successes", "total_tokens"],
+    ...byKid.rows.map(summaryLine),
+  ])
+
+  // A grouping picked but not read is not what the file holds; read, it is.
+  await page.getByRole("radio", { name: "소유자별" }).check()
+  file = await exportCsv(page)
+  expect(file.name).toMatch(/^lag-usage-by-kid_/)
+  const read = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      url.pathname === USAGE_SUMMARY_PATH &&
+      url.searchParams.get("by") === "owner"
+    )
+  })
+  await page.getByRole("button", { name: "집계" }).click()
+  const byOwner = (await (await read).json()) as UsageSummary
+  file = await exportCsv(page)
+  expect(file.name).toMatch(/^lag-usage-by-owner_/)
+  expect(file.rows.slice(1)).toEqual(byOwner.rows.map(summaryLine))
+  expect(file.rows.slice(1).map((row) => row[0])).toEqual(
+    expect.arrayContaining([SEED.owner, SEED.otherOwner])
+  )
 })

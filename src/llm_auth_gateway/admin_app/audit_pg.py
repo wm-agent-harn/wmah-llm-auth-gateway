@@ -5,7 +5,8 @@ table is the only copy (wmah-data V003). Columns are the ones that migration def
 the sink promotes; empty values arrive as NULL.
 
 Every query is bounded by a period (`since` <= occurred_at < `until`), which the
-occurred_at indexes serve. A search by actor, owner or kind alone would scan the table.
+occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. The
+one exception, last_used(), names its kids instead and reads the (kid, occurred_at) index.
 
 The chart reads (`timeseries`, `histogram`) put each row into a bucket aligned in the
 operator's time zone, and return every bucket of the period -- the empty ones as zeros, so
@@ -25,9 +26,9 @@ import base64
 import binascii
 import functools
 import json
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal, get_args
 from zoneinfo import ZoneInfo, available_timezones
@@ -45,8 +46,12 @@ PG_STATEMENT_TIMEOUT_SECONDS = 10
 SEARCH_DEFAULT_LIMIT = 50
 SEARCH_MAX_LIMIT = 200
 SUMMARY_MAX_ROWS = 200
+# An audit export reads the search's rows this many at a time, each chunk one statement on a
+# connection of its own (export_chunks): no transaction stays open while a slow client takes
+# the file, and no statement reads more than a chunk -- well inside the statement timeout.
+EXPORT_CHUNK_ROWS = 1000
 
-_EVENT_COLUMNS = (
+EVENT_COLUMNS = (
     "stream_entry_id",
     "event_kind",
     "phase",
@@ -68,9 +73,13 @@ _EVENT_COLUMNS = (
     "status_after",
     "label",
 )
+# Of those, the ones V003 declares jsonb: an export writes them as compact JSON text.
+JSON_EVENT_COLUMNS = frozenset({"provider_usage", "actor"})
 
 # The grouping column is chosen from this map and never from the request text.
 SUMMARY_GROUPS = {"kid": "kid", "owner": "owner"}
+# A summary row's fields, in the order its query selects them: an export's header.
+SUMMARY_COLUMNS = ("key", "requests", "successes", "total_tokens")
 
 # The per-key usage trend: the column its series are grouped by -- chosen from this map and
 # never from the request text -- and how many leading keys get a series of their own (the
@@ -391,7 +400,11 @@ class AuditReader:
         finally:
             await connection.close()
 
-    async def search(self, search: AuditSearch) -> dict[str, Any]:
+    async def _page(
+        self, search: AuditSearch
+    ) -> tuple[list[dict[str, Any]], AuditCursor | None]:
+        """At most `search.limit` rows of the search after its cursor, newest first, and the
+        cursor of the next page when there is one."""
         filter_clauses, filter_params = _filter_sql(
             {name: getattr(search, name) for name in FILTER_NAMES}
         )
@@ -407,21 +420,53 @@ class AuditReader:
             params["cursor_at"] = search.cursor.occurred_at
             params["cursor_id"] = search.cursor.entry_id
         query = (
-            f"select {', '.join(_EVENT_COLUMNS)} from lag_audit.usage_events "
+            f"select {', '.join(EVENT_COLUMNS)} from lag_audit.usage_events "
             f"where {' and '.join(clauses)} "
             "order by occurred_at desc, stream_entry_id desc limit %(limit)s"
         )
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, params)).fetchall()
         page = rows[: search.limit]
-        next_cursor = None
-        if len(rows) > search.limit:
-            last = page[-1]
-            next_cursor = AuditCursor(last["occurred_at"], last["stream_entry_id"]).encode()
-        return {"events": [_event(row) for row in page], "next_cursor": next_cursor}
+        if len(rows) <= search.limit:
+            return page, None
+        last = page[-1]
+        return page, AuditCursor(last["occurred_at"], last["stream_entry_id"])
+
+    async def search(self, search: AuditSearch) -> dict[str, Any]:
+        page, next_page = await self._page(search)
+        return {
+            "events": [_event(row) for row in page],
+            "next_cursor": None if next_page is None else next_page.encode(),
+        }
+
+    async def export_chunks(self, search: AuditSearch) -> AsyncIterator[list[dict[str, Any]]]:
+        """Every event of the search, as search() pages it -- the same filters, the same order,
+        the same keyset -- EXPORT_CHUNK_ROWS at a time, each event as search() returns it.
+
+        Each chunk is one statement on its own connection, closed before the chunk is handed
+        on, so nothing stays open while the caller writes it out. There is always a first
+        chunk, empty when the period holds nothing. The search's own limit and cursor are not
+        used. Like paging, this is not one snapshot: a row the sink adds behind the keyset
+        while the export runs is not in it."""
+        chunk = replace(search, limit=EXPORT_CHUNK_ROWS, cursor=None)
+        while True:
+            rows, next_page = await self._page(chunk)
+            yield [_event(row) for row in rows]
+            if next_page is None:
+                return
+            chunk = replace(chunk, cursor=next_page)
 
     async def summary(self, *, by: str, since: datetime, until: datetime) -> dict[str, Any]:
-        """Proxy outcomes per key or per owner over the period: requests, successes, tokens."""
+        """The first SUMMARY_MAX_ROWS rows of summary_rows()."""
+        rows = await self.summary_rows(by=by, since=since, until=until, limit=SUMMARY_MAX_ROWS)
+        return {"by": by, "rows": rows}
+
+    async def summary_rows(
+        self, *, by: str, since: datetime, until: datetime, limit: int | None
+    ) -> list[dict[str, Any]]:
+        """Proxy outcomes per key or per owner over the period: requests, successes, tokens
+        (SUMMARY_COLUMNS), most requests first, ties by key. A `limit` of None is every row --
+        PostgreSQL reads LIMIT NULL as LIMIT ALL -- which is what an export asks for."""
         column = SUMMARY_GROUPS[by]
         query = f"""
 select {column} as key,
@@ -437,10 +482,39 @@ group by {column}
 order by requests desc, key
 limit %(limit)s
 """
-        params = {"since": since, "until": until, "limit": SUMMARY_MAX_ROWS}
+        params = {"since": since, "until": until, "limit": limit}
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, params)).fetchall()
-        return {"by": by, "rows": [dict(row) for row in rows]}
+        return [dict(row) for row in rows]
+
+    async def last_used(self, kids: Sequence[str]) -> dict[str, datetime]:
+        """When each of `kids` last served a proxy call: the occurred_at of its latest proxy
+        outcome, for the kids that have one.
+
+        An outcome whose result is auth_failure does not count. Its kid is only the one the
+        refused request CLAIMED (routers/openai.py records it under that kid), so anyone who
+        knew a kid could otherwise make the key look used. Lifecycle events are not use either.
+
+        One statement: for each kid a LATERAL read of the (kid, occurred_at) index (V003),
+        newest first, that stops at the first outcome that counts. No kids, no connection."""
+        if not kids:
+            return {}
+        query = """
+select asked.kid, latest.occurred_at
+from unnest(%(kids)s::text[]) as asked(kid)
+cross join lateral (
+    select occurred_at
+    from lag_audit.usage_events
+    where kid = asked.kid
+      and event_kind = 'proxy_usage' and phase = 'outcome'
+      and result is distinct from 'auth_failure'
+    order by occurred_at desc
+    limit 1
+) as latest
+"""
+        async with self.read_only_connection() as connection:
+            rows = await (await connection.execute(query, {"kids": list(kids)})).fetchall()
+        return {row["kid"]: row["occurred_at"] for row in rows}
 
     async def _bucket_rows(
         self,

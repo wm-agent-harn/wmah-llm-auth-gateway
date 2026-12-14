@@ -1,4 +1,5 @@
-"""Audit search and usage summary against a real PostgreSQL (#64, plan §4 #16, §3 B⑮).
+"""Audit search and usage summary against a real PostgreSQL (#64, plan §4 #16, §3 B⑮), and
+the CSV exports and the keys' last use read from it (#95).
 
 The schema is not restated here: a disposable postgres:17 gets wmah-data's own
 `V003__lag_audit_schema.sql`, read from the sibling checkout -- WMAH_DATA_MIGRATION_DIR, or
@@ -12,28 +13,39 @@ proven below comes from the read-only transaction alone, not from a missing priv
 from __future__ import annotations
 
 import asyncio
+import csv
+import gc
 import importlib.resources
+import io
+import json
 import logging
 import os
+import socket
+import threading
 import time
 import zoneinfo
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo
 
+import httpx
 import psycopg
 import pytest
+import uvicorn
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from llm_auth_gateway.admin_app.audit_pg import (
+    EXPORT_CHUNK_ROWS,
     HISTOGRAM_BUCKETS,
     PG_ABBREVIATION_ZONES,
     PG_STATEMENT_TIMEOUT_SECONDS,
+    SUMMARY_MAX_ROWS,
     USAGE_BUCKETS,
     AuditReader,
     _known_time_zones,
@@ -41,8 +53,16 @@ from llm_auth_gateway.admin_app.audit_pg import (
     local_midnight,
     resolve_time_zone,
 )
-from llm_auth_gateway.admin_app.app import CHART_READ_WAIT_SECONDS, CHART_READS_MAX
-from tests.integration.admin_app_harness import sign_in
+from llm_auth_gateway.admin_app.main import uvicorn_config
+from llm_auth_gateway.admin_app.app import (
+    CHART_READ_WAIT_SECONDS,
+    CHART_READS_MAX,
+    CSV_EXPORT_WAIT_SECONDS,
+    CSV_EXPORTS_MAX,
+    LAST_USED_WAIT_SECONDS,
+    ExportEndedEarly,
+)
+from tests.integration.admin_app_harness import ALICE_PASSWORD, admin_settings, csrf, sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
 MIGRATION_DIR_ENV = "WMAH_DATA_MIGRATION_DIR"
@@ -1088,3 +1108,764 @@ def test_a_chart_read_past_the_cap_waits_briefly_then_is_a_503_and_the_cap_is_sh
     # The slots came back with the reads that held them.
     for path in paths:
         assert audit_admin.get(path, params=chart).status_code == 200, path
+
+
+# --- CSV exports and the keys' last use (#95) -----------------------------------------------
+
+AUDIT_EXPORT = "/api/audit/export"
+SUMMARY_EXPORT = "/api/usage/summary/export"
+UTF8_BOM_BYTES = b"\xef\xbb\xbf"
+# Events sharing one occurred_at: every page and chunk boundary then falls inside a tie.
+TIE = 7
+# The characters a spreadsheet starts a formula with (OWASP "CSV Injection"), by hand.
+FORMULA_STARTS = ["=", "+", "-", "@", "\t", "\r"]
+_EVENT_INSERT_COLUMNS = (
+    "stream_entry_id", "event_kind", "phase", "occurred_at", "route", "kid", "owner", "team",
+    "project", "model", "result", "http_status", "provider_usage", "action", "actor",
+    "status_after", "label",
+)
+
+
+def _seed_events(dsn: str, rows: list[dict[str, Any]]) -> None:
+    """Like _seed, for many rows and every promoted column the exports write."""
+    values = []
+    for row in rows:
+        full = {name: None for name in _EVENT_INSERT_COLUMNS} | row
+        for name in ("actor", "provider_usage"):
+            if full[name] is not None:
+                full[name] = Jsonb(full[name])
+        values.append(full)
+    columns = ", ".join(_EVENT_INSERT_COLUMNS)
+    placeholders = ", ".join(f"%({name})s" for name in _EVENT_INSERT_COLUMNS)
+    with psycopg.connect(dsn, autocommit=True) as connection:
+        connection.execute("truncate lag_audit.usage_events")
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                f"insert into lag_audit.usage_events ({columns}, raw) "
+                f"values ({placeholders}, '{{}}'::jsonb)",
+                values,
+            )
+
+
+def _csv_rows(response: Any) -> list[list[str]]:
+    """A CSV export's lines, after checking it is one: its type and its byte-order mark."""
+    assert response.status_code == 200, response.text
+    assert response.headers["content-type"] == "text/csv; charset=utf-8"
+    assert response.content.startswith(UTF8_BOM_BYTES)
+    text = response.content.decode("utf-8").removeprefix("\ufeff")
+    return list(csv.reader(io.StringIO(text, newline="")))
+
+
+def _as_cell(value: Any) -> str:
+    """What a CSV cell holds for a value the JSON API returned: nothing for null, compact JSON
+    for an object (a jsonb column), the digits of a number, text as it is."""
+    if value is None:
+        return ""
+    if isinstance(value, dict | list):
+        return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+    return str(value)
+
+
+def _paged_to_the_end(client: Any, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Every event /api/audit returns for `params`, paged at its largest page with cursors."""
+    events: list[dict[str, Any]] = []
+    cursor = None
+    while True:
+        page = client.get(
+            "/api/audit",
+            params={**params, "limit": 200, **({"cursor": cursor} if cursor else {})},
+        )
+        assert page.status_code == 200, page.text
+        events.extend(page.json()["events"])
+        cursor = page.json()["next_cursor"]
+        if cursor is None:
+            return events
+
+
+def _export_event(n: int) -> dict[str, Any]:
+    """One of a varied run of events: three kinds, Korean, JSON, empty columns, and labels that
+    need quoting -- none starting a formula."""
+    kind = ("proxy_usage", "admin_lifecycle", "console_lifecycle")[n % 3]
+    proxy = kind == "proxy_usage"
+    return {
+        # Text order is not number order ("10-0" sorts before "9-0"), inside a tie too.
+        "stream_entry_id": f"{n}-{n % 2}",
+        "event_kind": kind,
+        "phase": "outcome" if proxy else None,
+        "occurred_at": _at(60) + timedelta(seconds=n // TIE),
+        "route": "/v1/chat/completions" if proxy else "/api/keys",
+        "kid": f"k{n % 11}",
+        "owner": ("김민지", "dan", None)[n % 3],
+        "team": "core",
+        "project": "wmah-be" if n % 5 == 0 else None,
+        "model": "gpt-test" if proxy else None,
+        "result": ("success", "provider_error")[n % 2] if proxy else None,
+        "http_status": (200, 502)[n % 2] if proxy else None,
+        "provider_usage": {"total_tokens": n, "prompt_tokens": n // 2} if proxy else None,
+        "action": None if proxy else "issue",
+        "actor": None if proxy else {"kind": "admin_ui", "id": "alice"},
+        "status_after": None if proxy else "active",
+        "label": f'라벨 {n}, "quoted"\nsecond line' if n % 4 == 0 else None,
+    }
+
+
+@pytest.mark.parametrize("filters", [{}, {"event_kind": "proxy_usage"}])
+def test_an_audit_export_holds_every_row_the_search_pages_through_in_its_order(
+    audit_admin, lag_audit_dsn, filters: dict[str, str]
+) -> None:
+    # A third of the events are proxy outcomes: the filtered export spans chunks too.
+    count = 3 * EXPORT_CHUNK_ROWS + EXPORT_CHUNK_ROWS // 2
+    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(count)])
+    params = _period(**filters)
+
+    events = _paged_to_the_end(audit_admin, params)
+    lines = _csv_rows(audit_admin.get(AUDIT_EXPORT, params=params))
+
+    # More than one chunk, and the unfiltered run ties across the chunk boundary itself.
+    assert len(events) > EXPORT_CHUNK_ROWS
+    if not filters:
+        boundary = events[EXPORT_CHUNK_ROWS - 1 : EXPORT_CHUNK_ROWS + 1]
+        assert boundary[0]["occurred_at"] == boundary[1]["occurred_at"]
+    columns = list(events[0])
+    assert lines[0] == columns
+    assert lines[1:] == [[_as_cell(event[name]) for name in columns] for event in events]
+
+
+def test_a_usage_summary_export_holds_every_group_past_the_summarys_cap(
+    audit_admin, lag_audit_dsn
+) -> None:
+    kids = SUMMARY_MAX_ROWS + 50
+    rows, expected = [], {}
+    for i in range(kids):
+        outcomes = i % 4 + 1
+        kid = f"kid-{i:03d}"
+        for j in range(outcomes):
+            rows.append(
+                _outcome(f"{i}-{j}", _at(30), kid, f"owner-{i % 7}",
+                         "success" if j % 3 == 0 else "provider_error", i + j)
+            )
+        successes = len([j for j in range(outcomes) if j % 3 == 0])
+        tokens = sum(i + j for j in range(outcomes))
+        expected[kid] = [str(outcomes), str(successes), str(tokens)]
+    _seed(lag_audit_dsn, rows)
+
+    lines = _csv_rows(audit_admin.get(SUMMARY_EXPORT, params=_period(by="kid")))
+    capped = audit_admin.get("/api/usage/summary", params=_period(by="kid")).json()["rows"]
+
+    assert lines[0] == ["key", "requests", "successes", "total_tokens"]
+    assert len(lines) - 1 == kids > SUMMARY_MAX_ROWS == len(capped)
+    assert {line[0]: line[1:] for line in lines[1:]} == expected
+    # The summary's own rows are the export's first ones, in its order.
+    assert lines[1 : SUMMARY_MAX_ROWS + 1] == [
+        [_as_cell(row[name]) for name in lines[0]] for row in capped
+    ]
+    # Per owner, every group fits under the cap: the export is the summary.
+    by_owner = audit_admin.get("/api/usage/summary", params=_period(by="owner")).json()["rows"]
+    assert _csv_rows(audit_admin.get(SUMMARY_EXPORT, params=_period(by="owner")))[1:] == [
+        [_as_cell(row[name]) for name in lines[0]] for row in by_owner
+    ]
+
+
+def test_a_cell_that_would_start_a_formula_is_neutralized_and_quoting_round_trips(
+    audit_admin, lag_audit_dsn
+) -> None:
+    typed = {f"f{index}": f"{start}HYPERLINK(\"x\")" for index, start in enumerate(FORMULA_STARTS)}
+    safe = {"plain": "plain", "space": " =after a space", "apostrophe": "'quoted",
+            "quoting": 'a,b "c"\r\nd'}
+    rows = [
+        {**_outcome(name, _at(10), f"kid-{name}", value, "success", 1),
+         "label": value, "project": value}
+        for name, value in {**typed, **safe}.items()
+    ]
+    _seed_events(
+        lag_audit_dsn,
+        [{**{k: v for k, v in row.items() if k != "id"}, "stream_entry_id": row["id"]}
+         for row in rows],
+    )
+
+    lines = _csv_rows(audit_admin.get(AUDIT_EXPORT, params=_period()))
+    header, body = lines[0], lines[1:]
+    by_id = {line[header.index("stream_entry_id")]: dict(zip(header, line, strict=True))
+             for line in body}
+    owners = {line[0]: line for line in _csv_rows(
+        audit_admin.get(SUMMARY_EXPORT, params=_period(by="owner"))
+    )[1:]}
+
+    for name, value in typed.items():
+        for column in ("owner", "label", "project"):
+            assert by_id[name][column] == f"'{value}", (name, column)
+        assert f"'{value}" in owners, name
+    for name, value in safe.items():
+        for column in ("owner", "label", "project"):
+            assert by_id[name][column] == value, (name, column)
+        assert value in owners, name
+
+
+def test_the_exports_need_a_session_and_answer_a_csv_attachment_named_for_the_period(
+    make_admin_client, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [_outcome("1-0", _seoul(1, 12), "k1", "dan", "success", 3)])
+    client, _settings = make_admin_client(database_url=lag_audit_dsn)
+    period = {"since": "2026-10-01T09:00:00+09:00", "until": "2026-10-02T00:00:00Z"}
+
+    for path in (AUDIT_EXPORT, SUMMARY_EXPORT):
+        refused = client.get(path, params=period)
+        assert (refused.status_code, refused.json()) == (401, {"error": "unauthenticated"})
+
+    sign_in(client)
+    audit = client.get(AUDIT_EXPORT, params=period)
+    by_kid = client.get(SUMMARY_EXPORT, params=period)
+    by_owner = client.get(SUMMARY_EXPORT, params={**period, "by": "owner"})
+
+    names = {
+        "lag-audit_20261001T000000Z_20261002T000000Z.csv": audit,
+        "lag-usage-by-kid_20261001T000000Z_20261002T000000Z.csv": by_kid,
+        "lag-usage-by-owner_20261001T000000Z_20261002T000000Z.csv": by_owner,
+    }
+    for name, response in names.items():
+        assert response.headers["content-disposition"] == f'attachment; filename="{name}"'
+        assert response.headers["cache-control"] == "no-store"
+    # The header is the API's own field names, in its order.
+    (event,) = client.get("/api/audit", params=period).json()["events"]
+    (row,) = client.get("/api/usage/summary", params=period).json()["rows"]
+    assert _csv_rows(audit)[0] == list(event)
+    assert _csv_rows(by_kid) == [list(row), ["k1", "1", "1", "3"]]
+    assert _csv_rows(by_owner) == [list(row), ["dan", "1", "1", "3"]]
+
+
+def test_the_exports_refuse_what_the_reads_they_export_refuse_and_have_no_page(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [_outcome(f"{n}-0", _at(10 + n), "k1", "dan", "success", 1)
+                          for n in range(3)])
+    naive = {"since": "2026-10-01T00:00:00", "until": "2026-10-02T00:00:00"}
+    empty = {"since": _at(10).isoformat(), "until": _at(10).isoformat()}
+
+    for read, export in (("/api/audit", AUDIT_EXPORT), ("/api/usage/summary", SUMMARY_EXPORT)):
+        for params in ({"since": _at(60).isoformat()}, naive, empty):
+            expected = audit_admin.get(read, params=params)
+            got = audit_admin.get(export, params=params)
+            assert expected.status_code in (400, 422), (read, params)
+            assert (got.status_code, got.json()["error"]) == (
+                expected.status_code, expected.json()["error"]
+            ), (export, params)
+    for params in (_period(kid="a\x00b"), _period(kid="k" * 201), _period(actor_kind="")):
+        expected = audit_admin.get("/api/audit", params=params)
+        got = audit_admin.get(AUDIT_EXPORT, params=params)
+        assert expected.status_code in (400, 422), params
+        assert (got.status_code, got.json()["error"]) == (
+            expected.status_code, expected.json()["error"]
+        ), params
+    assert audit_admin.get(SUMMARY_EXPORT, params=_period(by="team")).status_code == 422
+    # The search's page parameters mean nothing to an export: every row, whatever they say.
+    paged = audit_admin.get(AUDIT_EXPORT, params=_period(limit=1, cursor="not-a-cursor"))
+    assert len(_csv_rows(paged)) == 1 + 3
+    # A day of year 1 east of UTC has no UTC instant to name the file by.
+    first_day = {"since": "0001-01-01T00:00:00+09:00", "until": "0001-01-02T00:00:00+09:00"}
+    for export in (AUDIT_EXPORT, SUMMARY_EXPORT):
+        response = audit_admin.get(export, params=first_day)
+        assert (response.status_code, response.json()) == (
+            400, {"error": "period_out_of_range"}
+        ), export
+
+
+def test_with_the_audit_database_unreachable_an_export_is_a_503_json_answer(
+    make_admin_client,
+) -> None:
+    client, _settings = make_admin_client(
+        database_url="postgresql://wm_user:unused@127.0.0.1:1/wm_db"
+    )
+    sign_in(client)
+
+    for path in (AUDIT_EXPORT, SUMMARY_EXPORT):
+        response = client.get(path, params=_period())
+        assert (response.status_code, response.json()) == (
+            503, {"error": "audit_database_unavailable"}
+        ), path
+        assert response.headers["content-type"] == "application/json", path
+
+
+DSN_PASSWORD_SENTINEL = "dsn-password-sentinel-not-to-be-logged"
+
+
+def test_with_the_audit_database_unreachable_the_key_list_answers_without_last_use(
+    make_admin_client, caplog
+) -> None:
+    client, _settings = make_admin_client(
+        database_url=f"postgresql://wm_user:{DSN_PASSWORD_SENTINEL}@127.0.0.1:1/wm_db"
+    )
+    token = sign_in(client)
+
+    with caplog.at_level(logging.DEBUG):
+        # No key: no kid to ask about, so nothing is read and nothing is missing.
+        empty = client.get("/api/keys")
+        issued = client.post("/api/keys", json={"owner": "dan", "team": "a"}, headers=csrf(token))
+        listed = client.get("/api/keys")
+
+    assert (empty.status_code, empty.json()) == (200, {"keys": [], "last_used_available": True})
+    assert issued.status_code == 201, issued.text
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["last_used_available"] is False
+    assert [(key["kid"], key["last_used_at"]) for key in body["keys"]] == [
+        (issued.json()["kid"], None)
+    ]
+    (warning,) = [r for r in caplog.records if r.getMessage() == "lag_admin_last_used_unavailable"]
+    assert warning.levelno == logging.WARNING
+    assert warning.lag_error_class == "OperationalError"
+    # Log extras are never redacted (logging.py): the DSN, password and all, is in none.
+    app = [record for record in caplog.records if record.name.startswith("llm_auth_gateway")]
+    assert app
+    assert DSN_PASSWORD_SENTINEL not in " ".join(str(record.__dict__) for record in app)
+
+
+def _last_outcome_that_counts(dsn: str, kid: str) -> datetime | None:
+    """The definition, in SQL of its own: the latest proxy outcome of the kid that is not a
+    refused claim."""
+    with psycopg.connect(dsn) as connection:
+        row = connection.execute(
+            "select max(occurred_at) from lag_audit.usage_events where kid = %s "
+            "and event_kind = 'proxy_usage' and phase = 'outcome' "
+            "and result is distinct from 'auth_failure'",
+            (kid,),
+        ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_a_keys_last_use_is_its_latest_proxy_outcome_that_is_not_a_refused_claim(
+    make_admin_client, lag_audit_dsn
+) -> None:
+    client, _settings = make_admin_client(database_url=lag_audit_dsn)
+    token = sign_in(client)
+
+    def issue(owner: str) -> str:
+        response = client.post("/api/keys", json={"owner": owner, "team": "a"}, headers=csrf(token))
+        assert response.status_code == 201, response.text
+        return response.json()["kid"]
+
+    used, claimed, unused = issue("used-owner"), issue("claimed-owner"), issue("unused-owner")
+
+    def event(id_: str, kid: str, minutes: int, **fields: Any) -> dict[str, Any]:
+        return {"id": id_, "kid": kid, "occurred_at": _at(minutes), **fields}
+
+    proxy = {"event_kind": "proxy_usage"}
+    _seed(
+        lag_audit_dsn,
+        [
+            event("1-0", used, 50, **proxy, phase="outcome", result="success"),
+            event("2-0", used, 30, **proxy, phase="outcome", result="provider_error"),
+            # Newer, and none of them use: a refused claim, an attempt, a lifecycle event.
+            event("3-0", used, 10, **proxy, phase="outcome", result="auth_failure"),
+            event("4-0", used, 8, **proxy, phase="attempt"),
+            event("5-0", used, 5, event_kind="admin_lifecycle", action="revoke", actor=ALICE),
+            # A kid anyone could have claimed, never once served.
+            event("6-0", claimed, 20, **proxy, phase="outcome", result="auth_failure"),
+            event("7-0", claimed, 19, **proxy, phase="attempt"),
+            event("8-0", claimed, 60, event_kind="admin_lifecycle", action="issue", actor=ALICE),
+            # Used long before any period a screen would ask for: last use has no period.
+            event("9-0", "not-in-redis", 1, **proxy, phase="outcome", result="success"),
+        ],
+    )
+
+    listed = client.get("/api/keys")
+    filtered = client.get("/api/keys", params={"owner": "used-owner"})
+
+    assert listed.status_code == filtered.status_code == 200, (listed.text, filtered.text)
+    assert listed.json()["last_used_available"] is True
+    last = {key["kid"]: key["last_used_at"] for key in listed.json()["keys"]}
+    assert set(last) == {used, claimed, unused}
+    expected = _last_outcome_that_counts(lag_audit_dsn, used)
+    assert expected == _at(30)
+    assert last[used] is not None and datetime.fromisoformat(last[used]) == expected
+    assert _last_outcome_that_counts(lag_audit_dsn, claimed) is None
+    assert last[claimed] is None
+    assert last[unused] is None
+    assert [(key["kid"], key["last_used_at"]) for key in filtered.json()["keys"]] == [
+        (used, last[used])
+    ]
+
+
+def test_the_key_list_waits_for_last_use_at_most_its_bound_then_answers_without_it(
+    make_admin_client, lag_audit_dsn, caplog
+) -> None:
+    _seed(lag_audit_dsn, [])
+    client, _settings = make_admin_client(database_url=lag_audit_dsn)
+    token = sign_in(client)
+    issued = client.post("/api/keys", json={"owner": "dan", "team": "a"}, headers=csrf(token))
+    assert issued.status_code == 201, issued.text
+
+    with _usage_events_locked(lag_audit_dsn), caplog.at_level(logging.WARNING):
+        started = time.monotonic()
+        listed = client.get("/api/keys")
+        waited = time.monotonic() - started
+        # The read was cancelled on the server too, not left queued behind the lock.
+        left_waiting = _reads_waiting_on_a_lock(lag_audit_dsn)
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["last_used_available"] is False
+    assert [key["last_used_at"] for key in listed.json()["keys"]] == [None]
+    # Its own bound, not PostgreSQL's statement timeout, ended the wait.
+    assert LAST_USED_WAIT_SECONDS <= waited < PG_STATEMENT_TIMEOUT_SECONDS
+    assert left_waiting == 0
+    (warning,) = [r for r in caplog.records if r.getMessage() == "lag_admin_last_used_unavailable"]
+    assert warning.lag_error_class == "TimeoutError"
+    # The lock gone, the times are back.
+    assert client.get("/api/keys").json()["last_used_available"] is True
+
+
+def test_an_export_past_the_cap_waits_briefly_then_is_a_503_and_takes_no_chart_slot(
+    audit_admin, lag_audit_dsn
+) -> None:
+    _seed(lag_audit_dsn, [])
+    exports = (AUDIT_EXPORT, SUMMARY_EXPORT)
+    chart = ("/api/usage/timeseries", _period(bucket="hour", tz="UTC"))
+
+    with ThreadPoolExecutor(max_workers=CSV_EXPORTS_MAX + 1) as pool:
+        with _usage_events_locked(lag_audit_dsn):
+            # Every export slot taken, each export held inside PostgreSQL behind the lock.
+            held = [
+                pool.submit(audit_admin.get, exports[n % 2], params=_period())
+                for n in range(CSV_EXPORTS_MAX)
+            ]
+            deadline = time.monotonic() + PG_STATEMENT_TIMEOUT_SECONDS / 2
+            while _reads_waiting_on_a_lock(lag_audit_dsn) < CSV_EXPORTS_MAX:
+                assert time.monotonic() < deadline, "the exports never reached PostgreSQL"
+                time.sleep(0.05)
+
+            refused = []
+            for path in exports:
+                started = time.monotonic()
+                response = audit_admin.get(path, params=_period())
+                refused.append((path, response, time.monotonic() - started))
+            # None of the refused exports got as far as PostgreSQL.
+            assert _reads_waiting_on_a_lock(lag_audit_dsn) == CSV_EXPORTS_MAX
+            # A chart read is not held back by them: it passes its own cap and reaches it.
+            charted = pool.submit(audit_admin.get, chart[0], params=chart[1])
+            while _reads_waiting_on_a_lock(lag_audit_dsn) < CSV_EXPORTS_MAX + 1:
+                assert time.monotonic() < deadline, "the chart read never reached PostgreSQL"
+                time.sleep(0.05)
+        served = [future.result() for future in held]
+
+    for path, response, waited in refused:
+        assert (response.status_code, response.json()) == (
+            503, {"error": "audit_reads_busy"}
+        ), path
+        assert waited >= CSV_EXPORT_WAIT_SECONDS, path
+    assert [response.status_code for response in served] == [200] * CSV_EXPORTS_MAX
+    assert charted.result().status_code == 200
+    # The slots came back with the exports that held them.
+    for path in exports:
+        assert audit_admin.get(path, params=_period()).status_code == 200, path
+
+
+class _LockAfterTheFirstPiece:
+    """An ASGI wrapper: once an audit export's first piece has gone out, another session takes
+    ACCESS EXCLUSIVE on the table, so the export's next chunk waits until PostgreSQL cancels
+    it -- a database failure after the response has started."""
+
+    def __init__(self, app: Any, dsn: str) -> None:
+        self.app = app
+        self.dsn = dsn
+        self.lock: psycopg.Connection[Any] | None = None
+        self.sent: list[dict[str, Any]] = []
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope["path"] != AUDIT_EXPORT:
+            await self.app(scope, receive, send)
+            return
+
+        async def watched(message: dict[str, Any]) -> None:
+            self.sent.append(message)
+            await send(message)
+            if message["type"] == "http.response.body" and self.lock is None:
+                self.lock = psycopg.connect(self.dsn)
+                self.lock.execute("lock table lag_audit.usage_events in access exclusive mode")
+
+        await self.app(scope, receive, watched)
+
+    def release(self) -> None:
+        if self.lock is not None and not self.lock.closed:
+            self.lock.rollback()
+            self.lock.close()
+
+
+def test_a_database_failure_after_an_export_has_started_cuts_its_response_short(
+    make_admin_client, lag_audit_dsn, caplog
+) -> None:
+    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
+    wrappers: list[_LockAfterTheFirstPiece] = []
+
+    def wrap(app: Any) -> _LockAfterTheFirstPiece:
+        wrappers.append(_LockAfterTheFirstPiece(app, lag_audit_dsn))
+        return wrappers[-1]
+
+    client, _settings = make_admin_client(database_url=lag_audit_dsn, app_wrapper=wrap)
+    sign_in(client)
+    (wrapper,) = wrappers
+    try:
+        with caplog.at_level(logging.WARNING), pytest.raises(ExportEndedEarly):
+            client.get(AUDIT_EXPORT, params=_period())
+    finally:
+        wrapper.release()
+
+    start, *bodies = wrapper.sent
+    assert (start["type"], start["status"]) == ("http.response.start", 200)
+    # One piece -- the mark, the header and the first chunk -- and never the end of the body.
+    assert [message.get("more_body") for message in bodies] == [True]
+    first = bodies[0]["body"].decode("utf-8").removeprefix("\ufeff")
+    assert len(list(csv.reader(io.StringIO(first, newline="")))) == 1 + EXPORT_CHUNK_ROWS
+    (warning,) = [r for r in caplog.records if r.getMessage() == "lag_admin_export_ended_early"]
+    assert (warning.lag_route, warning.lag_error_class) == (AUDIT_EXPORT, "QueryCanceled")
+    # Its export slot came back with it.
+    assert len(_csv_rows(client.get(AUDIT_EXPORT, params=_period()))) == 2 + EXPORT_CHUNK_ROWS
+
+
+def test_an_export_holds_its_slot_until_its_last_chunk_not_just_its_first(
+    make_admin_client, lag_audit_dsn
+) -> None:
+    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
+    wrappers: list[_LockAfterTheFirstPiece] = []
+
+    def wrap(app: Any) -> _LockAfterTheFirstPiece:
+        wrappers.append(_LockAfterTheFirstPiece(app, lag_audit_dsn))
+        return wrappers[-1]
+
+    client, _settings = make_admin_client(database_url=lag_audit_dsn, app_wrapper=wrap)
+    sign_in(client)
+    (wrapper,) = wrappers
+    assert CSV_EXPORTS_MAX == 2, "the steps below fill exactly two slots"
+    deadline = time.monotonic() + PG_STATEMENT_TIMEOUT_SECONDS / 2
+
+    def waiting(count: int, what: str) -> None:
+        while _reads_waiting_on_a_lock(lag_audit_dsn) < count:
+            assert time.monotonic() < deadline, what
+            time.sleep(0.05)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        try:
+            # The first export sends its first piece; its second chunk then waits behind the
+            # lock that piece set off -- still inside its export.
+            first = pool.submit(client.get, AUDIT_EXPORT, params=_period())
+            waiting(1, "the first export's second chunk never reached PostgreSQL")
+            # The second export takes the other slot and waits on its first chunk.
+            second = pool.submit(client.get, SUMMARY_EXPORT, params=_period())
+            waiting(2, "the second export never reached PostgreSQL")
+            # So a third has no slot: the first export still holds one, mid-file.
+            third = client.get(AUDIT_EXPORT, params=_period())
+            assert (third.status_code, third.json()) == (503, {"error": "audit_reads_busy"})
+            assert _reads_waiting_on_a_lock(lag_audit_dsn) == 2
+        finally:
+            wrapper.release()
+        exported = first.result()
+        assert second.result().status_code == 200
+
+    # Released in time, the first export ends whole: every row, after its header.
+    assert len(_csv_rows(exported)) == 1 + EXPORT_CHUNK_ROWS + 1
+
+
+# --- a client that goes away mid-file, against a real uvicorn ---------------------------------
+
+# How long a dropped export may keep its slot. The server sees the connection close at once, so
+# this only absorbs scheduling; it is far below the statement timeout, so a slot that came back
+# only because PostgreSQL gave up on a read would not pass.
+SLOT_RETURN_SECONDS = 3.0
+# How long the real server may take to start, Redis master election included.
+SERVER_START_SECONDS = 30.0
+POLL_SECONDS = 0.05
+# Polls in a row that a body send has been under way: the server is blocked writing it.
+BLOCKED_SEND_POLLS = 5
+# The socket buffers of a client that stops reading and of the server writing to it: small, so
+# the first chunk outgrows them. Left alone, loopback's 64 KiB segments let the kernel grow the
+# server's send buffer past a whole export, and nothing would ever block.
+SMALL_SOCKET_BUFFER = 4096
+# A new export's whole request: it may wait behind the test's lock, then reads the period.
+EXPORT_REQUEST_SECONDS = 3 * PG_STATEMENT_TIMEOUT_SECONDS
+
+
+@contextmanager
+def _served(
+    settings: Any, app_wrapper: Any = None, send_buffer: int | None = None
+) -> Iterator[tuple[str, int]]:
+    """The admin app under a real uvicorn, configured as wmah-lag-admin runs it
+    (main.uvicorn_config), on a free loopback port in a thread of its own. `send_buffer` sets
+    the listening socket's SO_SNDBUF, which every accepted connection inherits."""
+    listener = socket.socket()
+    if send_buffer is not None:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, send_buffer)
+    listener.bind(("127.0.0.1", 0))
+    port = listener.getsockname()[1]
+    config = uvicorn_config(settings.model_copy(update={"port": port}))
+    if app_wrapper is not None:
+        config.app = app_wrapper(config.app)
+    server = uvicorn.Server(config)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [listener]}, daemon=True)
+    thread.start()
+    try:
+        _wait_until(lambda: server.started, SERVER_START_SECONDS, "uvicorn never started")
+        yield "127.0.0.1", port
+    finally:
+        server.should_exit = True
+        thread.join(SERVER_START_SECONDS)
+        listener.close()
+
+
+def _wait_until(condition: Any, seconds: float, what: str) -> None:
+    deadline = time.monotonic() + seconds
+    while not condition():
+        assert time.monotonic() < deadline, what
+        time.sleep(POLL_SECONDS)
+
+
+def _session_cookie(host: str, port: int) -> str:
+    """Sign in as alice over HTTP; the cookie pair, carried by hand (it is Secure, and this is
+    plain loopback HTTP)."""
+    response = httpx.post(
+        f"http://{host}:{port}/auth/login",
+        json={"username": "alice", "password": ALICE_PASSWORD},
+    )
+    assert response.status_code == 200, response.text
+    return response.headers["set-cookie"].split(";", 1)[0]
+
+
+def _export_request(host: str, port: int, cookie: str) -> bytes:
+    return (
+        f"GET {AUDIT_EXPORT}?{urlencode(_period())} HTTP/1.1\r\n"
+        f"Host: {host}:{port}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+    ).encode("ascii")
+
+
+def _export_over_httpx(host: str, port: int, cookie: str) -> httpx.Response:
+    return httpx.get(
+        f"http://{host}:{port}{AUDIT_EXPORT}",
+        params=_period(),
+        headers={"cookie": cookie},
+        timeout=EXPORT_REQUEST_SECONDS,
+    )
+
+
+@contextmanager
+def _released(wrappers: list[Any]) -> Iterator[None]:
+    """Whatever lock a wrapper still holds is let go on the way out, so the server can stop."""
+    try:
+        yield
+    finally:
+        for wrapper in wrappers:
+            if isinstance(wrapper, _LockAfterTheFirstPiece):
+                wrapper.release()
+
+
+class _WatchedSends:
+    """An ASGI wrapper counting an audit export's body sends: those the app began and those the
+    server finished. One begun and not finished, poll after poll, is the server blocked
+    writing to a client that stopped reading."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.begun = 0
+        self.finished = 0
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope["path"] != AUDIT_EXPORT:
+            await self.app(scope, receive, send)
+            return
+
+        async def watched(message: dict[str, Any]) -> None:
+            body = message["type"] == "http.response.body"
+            self.begun += body
+            await send(message)
+            self.finished += body
+
+        await self.app(scope, receive, watched)
+
+
+@pytest.mark.parametrize("phase", ["waiting_on_its_next_chunk", "blocked_writing"])
+def test_an_export_whose_client_goes_away_mid_file_gives_its_slot_back(
+    lag_audit_dsn, redis_url, redis_key_prefix, ui_dist, phase: str
+) -> None:
+    rows = 2 * EXPORT_CHUNK_ROWS + EXPORT_CHUNK_ROWS // 2
+    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(rows)])
+    settings = admin_settings(
+        redis_url=redis_url, redis_key_prefix=redis_key_prefix, ui_dist=ui_dist,
+        database_url=lag_audit_dsn,
+    )
+    wrappers: list[Any] = []
+
+    def wrap(app: Any) -> Any:
+        wrappers.append(
+            _LockAfterTheFirstPiece(app, lag_audit_dsn) if phase == "waiting_on_its_next_chunk"
+            else _WatchedSends(app)
+        )
+        return wrappers[-1]
+
+    # The slot must come back because the export is closed, not because a collection happened
+    # to finalize its generators: the cyclic garbage collector is off for the test.
+    collecting = gc.isenabled()
+    gc.disable()
+    try:
+        blocking = phase == "blocked_writing"
+        with _served(
+            settings, wrap, SMALL_SOCKET_BUFFER if blocking else None
+        ) as (host, port), ThreadPoolExecutor(
+            max_workers=CSV_EXPORTS_MAX
+        ) as pool, _released(wrappers):
+            (wrapper,) = wrappers
+            cookie = _session_cookie(host, port)
+            client = socket.socket()
+            if blocking:
+                client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, SMALL_SOCKET_BUFFER)
+            client.connect((host, port))
+            client.sendall(_export_request(host, port, cookie))
+            received = b""
+            while b"\r\n\r\n" not in received:
+                received += client.recv(1)
+            assert received.startswith(b"HTTP/1.1 200"), received
+            if phase == "waiting_on_its_next_chunk":
+                # The first piece went out; the second chunk waits behind the lock it set off.
+                _wait_until(
+                    lambda: _reads_waiting_on_a_lock(lag_audit_dsn) == 1,
+                    SLOT_RETURN_SECONDS, "the export's next chunk never waited on the lock",
+                )
+            else:
+                # Nothing more is read: a body send stays under way, poll after poll.
+                busy = [0]
+
+                def blocked() -> bool:
+                    busy[0] = busy[0] + 1 if wrapper.begun > wrapper.finished >= 1 else 0
+                    return busy[0] >= BLOCKED_SEND_POLLS
+
+                _wait_until(blocked, SLOT_RETURN_SECONDS, "the server never blocked writing")
+            client.close()
+            started = time.monotonic()
+            with ExitStack() as locked:
+                # The table locked while the new exports start, so each holds its slot inside
+                # PostgreSQL: none can end but by a refusal. A slot the dropped export still held
+                # would refuse one of them with a 503 after CSV_EXPORT_WAIT_SECONDS.
+                if blocking:
+                    locked.enter_context(_usage_events_locked(lag_audit_dsn))
+                else:
+                    locked.callback(wrapper.release)
+                exports = [
+                    pool.submit(_export_over_httpx, host, port, cookie)
+                    for _ in range(CSV_EXPORTS_MAX)
+                ]
+                while time.monotonic() - started < SLOT_RETURN_SECONDS:
+                    refused = [export.result() for export in exports if export.done()]
+                    assert refused == [], [response.text for response in refused]
+                    time.sleep(POLL_SECONDS)
+            served = [export.result() for export in exports]
+    finally:
+        if collecting:
+            gc.enable()
+
+    assert [response.status_code for response in served] == [200] * CSV_EXPORTS_MAX, [
+        response.text[:200] for response in served
+    ]
+    for response in served:
+        assert len(_csv_rows(response)) == 1 + rows
+
+
+def test_the_slot_bound_outlasts_an_exports_own_wait_and_ends_before_postgresql_gives_up() -> None:
+    # Within SLOT_RETURN_SECONDS a leaked slot shows as a refusal, and a slot that came back
+    # only because a read hit its statement timeout does not count as given back.
+    assert CSV_EXPORT_WAIT_SECONDS < SLOT_RETURN_SECONDS < PG_STATEMENT_TIMEOUT_SECONDS / 2

@@ -6,6 +6,7 @@ import {
   keyDisplayStatus,
   keyEnd,
   keyFigures,
+  keyLastUsed,
   keyLineage,
   supersededBy,
 } from "@/lib/keys"
@@ -161,5 +162,29 @@ describe("supersededBy", () => {
     })
     // The key it was is left as it was.
     expect(old.status).toBe("active")
+  })
+})
+
+describe("keyLastUsed", () => {
+  it("a used key: how long ago, with the time itself", () => {
+    const at = daysAgo(1)
+    expect(keyLastUsed({ last_used_at: at }, true, NOW)).toEqual({
+      at,
+      text: "1일 전",
+    })
+  })
+
+  it("a key with no record says so", () => {
+    expect(keyLastUsed({ last_used_at: null }, true, NOW)).toEqual({
+      at: null,
+      text: "기록 없음",
+    })
+  })
+
+  it("times that could not be read are not 'no record'", () => {
+    expect(keyLastUsed({ last_used_at: null }, false, NOW)).toEqual({
+      at: null,
+      text: "읽지 못함",
+    })
   })
 })
