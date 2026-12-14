@@ -241,12 +241,14 @@ def test_korean_text_wraps_by_word_and_identifiers_anywhere() -> None:
     assert ("overflow-wrap", "anywhere") in _rules_for("code")[0]
 
 
-def test_two_columns_from_900px_in_reading_order() -> None:
+def test_two_columns_from_1280px_in_reading_order() -> None:
     """SC 1.4.10 / 2.4.3 / 1.3.2: the columns can shrink, and only the DOM sets the order.
 
     A grid track sized 1fr has min-content as its floor and would grow to the key table's
     intrinsic width -- the same page scroll the fieldset rule exists to prevent -- so the
-    tracks are minmax(0, 1fr) and every grid item may shrink below its content.
+    tracks are minmax(0, 1fr) and every grid item may shrink below its content. The grid
+    starts at 1280px (#94): half of a narrower page is less than the key table needs, so
+    below that the columns stack (the console lane's layout.spec.ts measures it).
     """
     grids = [
         (context, selector, dict(declarations)["grid-template-columns"])
@@ -255,7 +257,7 @@ def test_two_columns_from_900px_in_reading_order() -> None:
     ]
     assert grids, "the signed-in view has no column grid"
     for context, selector, tracks in grids:
-        assert "@media (min-width: 900px)" in context, f"{selector} is a grid below 900px"
+        assert "@media (min-width: 1280px)" in context, f"{selector} is a grid below 1280px"
         assert re.fullmatch(r"minmax\(0, 1fr\)(?: minmax\(0, 1fr\))+", tracks), tracks
         assert ("min-width", "0") in _rules_for(f"{selector} > *")[0], (
             f"the items of {selector} keep min-width:auto and grow to the table's width"
