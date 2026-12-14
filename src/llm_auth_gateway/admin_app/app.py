@@ -149,6 +149,10 @@ CSV_EXPORTS_MAX = 2
 # How long an export past the cap waits for a slot before it is refused with 503
 # audit_reads_busy, as a chart read past its own cap is.
 CSV_EXPORT_WAIT_SECONDS = 1.0
+# How long the key list waits for its last-used times (AuditReader.last_used). The keys are
+# Redis's; the times come from the audit database, and a slow or unreachable one must not hold
+# the list. Past this the list is answered without them (last_used_available false).
+LAST_USED_WAIT_SECONDS = 2.0
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _LOGGER = logging.getLogger("llm_auth_gateway.audit")
@@ -523,6 +527,23 @@ def _ttl_seconds(ttl_days: int | None) -> int | None:
     return None if ttl_days is None else ttl_days * SECONDS_PER_DAY
 
 
+async def _last_used(request: Request, kids: list[str]) -> tuple[dict[str, datetime], bool]:
+    """The listed keys' last-used times, and whether they could be read at all.
+
+    Waited for at most LAST_USED_WAIT_SECONDS; then the read is cancelled (psycopg asks the
+    server to cancel the statement) and the list goes out with no time at all rather than an
+    error -- as it does when the database is unreachable. A time that could not be read is not
+    "never used", which is what the flag tells the UI."""
+    try:
+        async with asyncio.timeout(LAST_USED_WAIT_SECONDS):
+            return await request.app.state.audit.last_used(kids), True
+    except (TimeoutError, psycopg.OperationalError) as exc:
+        _LOGGER.warning(
+            "lag_admin_last_used_unavailable", extra={"lag_error_class": type(exc).__name__}
+        )
+        return {}, False
+
+
 def _add_key_routes(app: FastAPI) -> None:
     @app.get(f"{API_PREFIX}/keys")
     async def list_keys(
@@ -543,7 +564,11 @@ def _add_key_routes(app: FastAPI) -> None:
             and (status is None or record.effective_status(at=now).value == status)
         ]
         keys.sort(key=lambda key: key["created_at"], reverse=True)
-        return {"keys": keys}
+        last_used, available = await _last_used(request, [key["kid"] for key in keys])
+        for key in keys:
+            at = last_used.get(key["kid"])
+            key["last_used_at"] = None if at is None else at.isoformat()
+        return {"keys": keys, "last_used_available": available}
 
     @app.post(f"{API_PREFIX}/keys", status_code=201)
     async def issue_key(request: Request, payload: KeyIssueRequest) -> dict[str, Any]:

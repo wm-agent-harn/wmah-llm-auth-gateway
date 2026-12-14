@@ -134,10 +134,49 @@ function rowSql(row: Row): string {
 }
 
 /** One statement, so every row shares one now(). */
-export function seedSql(): string {
+function insertSql(rows: readonly Row[]): string {
   return (
     "insert into lag_audit.usage_events (stream_entry_id, event_kind, phase, occurred_at, " +
     "route, kid, owner, team, action, actor, result, provider_usage, status_after, raw) " +
-    `values ${ROWS.map(rowSql).join(", ")};`
+    `values ${rows.map(rowSql).join(", ")};`
+  )
+}
+
+export function seedSql(): string {
+  return insertSql(ROWS)
+}
+
+// Older than every period a spec reads (the last day or week): the counts in SEED and the
+// specs' own counts stay what they are whichever spec runs first.
+export const BEYOND_SPEC_PERIODS_MINUTES = 8 * 24 * 60
+
+export type ProxyOutcome = {
+  id: string
+  kid: string
+  owner: string
+  result: string
+  agoMinutes: number
+}
+
+/** proxy_usage outcomes for keys a spec issued itself — their kids are known only then — as
+ * the lane's own rows are written. Each must be at least BEYOND_SPEC_PERIODS_MINUTES old. */
+export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
+  for (const outcome of outcomes) {
+    if (outcome.agoMinutes < BEYOND_SPEC_PERIODS_MINUTES)
+      throw new RangeError(
+        `${outcome.id} would land inside a period a spec reads`
+      )
+  }
+  return insertSql(
+    outcomes.map((outcome) =>
+      proxy(
+        outcome.id,
+        outcome.agoMinutes,
+        outcome.kid,
+        outcome.owner,
+        outcome.result,
+        0
+      )
+    )
   )
 }

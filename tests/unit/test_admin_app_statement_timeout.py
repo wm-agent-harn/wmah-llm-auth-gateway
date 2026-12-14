@@ -110,7 +110,7 @@ def test_the_read_transaction_sets_its_timeout_with_set_config() -> None:
 # the pins above hold for the helper alone, so a read that connected by itself would skip
 # both its read-only transaction and its timeout with every other test still green.
 CONNECTION_HELPER = ("AuditReader", "read_only_connection")
-READS = ("_page", "summary_rows", "_bucket_rows")
+READS = ("_page", "summary_rows", "last_used", "_bucket_rows")
 
 
 def _connection_sites(source: str) -> tuple[list[tuple[str, ...]], dict[str, list[bool]]]:
@@ -192,6 +192,10 @@ class AuditReader:
 
     async def summary_rows(self, *, by, since, until, limit):
         async with await psycopg.AsyncConnection.connect(self._dsn) as connection:
+            pass
+
+    async def last_used(self, kids):
+        async with self.read_only_connection() as connection:
             pass
 
     async def _bucket_rows(self, **kwargs):

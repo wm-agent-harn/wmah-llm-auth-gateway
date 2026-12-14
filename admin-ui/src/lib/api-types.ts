@@ -29,7 +29,12 @@ export type Key = {
 // The one response that carries a raw key: an issue or a reissue. Shown once.
 export type IssuedKey = Key & { secret: string }
 
-export type KeyList = { keys: Key[] }
+// A key as the list gives it (#95): with when it last served a proxy call, from the audit
+// database (audit_pg.py last_used) — null when it has no such record, or when the times could
+// not be read at all, which `last_used_available` false says for the whole list.
+export type ListedKey = Key & { last_used_at: string | null }
+
+export type KeyList = { keys: ListedKey[]; last_used_available: boolean }
 
 export type Account = {
   username: string

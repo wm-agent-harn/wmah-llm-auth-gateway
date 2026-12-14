@@ -103,7 +103,8 @@ def test_a_signed_in_operator_reaches_the_api(admin_client) -> None:
 
     assert session.status_code == 200
     assert session.json() == {"username": "alice", "csrf_token": token}
-    assert admin_client.get("/api/keys").json() == {"keys": []}
+    # No key, so no last use to ask the audit database for: nothing is missing (#95).
+    assert admin_client.get("/api/keys").json() == {"keys": [], "last_used_available": True}
 
 
 # --- §4 #2 ----------------------------------------------------------------------------------

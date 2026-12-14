@@ -1,6 +1,6 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
-import { KeyRoundIcon } from "lucide-react"
+import { KeyRoundIcon, TriangleAlertIcon } from "lucide-react"
 
 import { ErrorAlert } from "@/components/error-alert"
 import { FilterChips, type FilterField } from "@/components/filter-chips"
@@ -19,14 +19,14 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { EMPTY_KEY_FILTERS, type KeyFilters } from "@/lib/api"
-import type { Key } from "@/lib/api-types"
+import type { Key, ListedKey } from "@/lib/api-types"
 import {
   EXPIRING_SOON_DAYS,
   KEY_STATUSES,
   RECENT_REVOKED_DAYS,
 } from "@/lib/constants"
-import { formatDate, isExpiringSoon } from "@/lib/format"
-import { keyEnd, keyFigures } from "@/lib/keys"
+import { formatDate, formatTimestamp, isExpiringSoon } from "@/lib/format"
+import { keyEnd, keyFigures, keyLastUsed } from "@/lib/keys"
 import { KEY_STATUS_LABELS, labelOf } from "@/lib/labels"
 import { keyListQuery } from "@/lib/query"
 import { cn } from "@/lib/utils"
@@ -107,7 +107,11 @@ export function KeysView() {
 
   const figuresId = React.useId()
   const filtered = Object.values(filters).some((value) => value !== "")
-  const figures = keyFigures(keys, new Date())
+  const now = new Date()
+  const figures = keyFigures(keys, now)
+  // False when the audit database could not be read: then no key's last use is known, which
+  // is not the same as "never used".
+  const lastUsedAvailable = list.data?.last_used_available ?? true
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="키">
@@ -149,34 +153,57 @@ export function KeysView() {
               />
             </dl>
           </section>
+          {keys.length > 0 && !lastUsedAvailable && (
+            <p
+              data-testid="last-used-unavailable"
+              className="flex items-center gap-1.5 text-sm text-status-warn"
+            >
+              <TriangleAlertIcon aria-hidden="true" className="size-4" />
+              감사 DB 에서 마지막 사용 시각을 제때 읽지 못했습니다. 키 목록은
+              Redis 에서 읽은 그대로입니다.
+            </p>
+          )}
           {keys.length === 0 ? (
             <p role="status" className="text-sm text-muted-foreground">
               {filtered ? "필터에 맞는 키가 없습니다." : "키가 없습니다."}
             </p>
           ) : (
-            <div className="rounded-lg border bg-card">
-              <Table scrollLabel="키 표">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>키</TableHead>
-                    <TableHead>소유자</TableHead>
-                    <TableHead>프로젝트</TableHead>
-                    <TableHead>상태</TableHead>
-                    <TableHead>만료</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {keys.map((item) => (
-                    <KeyRow
-                      key={item.kid}
-                      item={item}
-                      selected={drawerOpen && current?.kid === item.kid}
-                      onOpen={() => openKey(item)}
-                    />
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
+            <>
+              <div className="rounded-lg border bg-card">
+                <Table scrollLabel="키 표">
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>키</TableHead>
+                      <TableHead>소유자</TableHead>
+                      <TableHead>프로젝트</TableHead>
+                      <TableHead>상태</TableHead>
+                      <TableHead>만료</TableHead>
+                      <TableHead>마지막 사용</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {keys.map((item) => (
+                      <KeyRow
+                        key={item.kid}
+                        item={item}
+                        lastUsedAvailable={lastUsedAvailable}
+                        now={now}
+                        selected={drawerOpen && current?.kid === item.kid}
+                        onOpen={() => openKey(item)}
+                      />
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+              {/* The two limits of 마지막 사용, said once, under the column they are about. */}
+              <p
+                data-testid="last-used-limits"
+                className="text-xs text-muted-foreground"
+              >
+                마지막 사용은 적재 주기만큼(분 단위) 늦게 보일 수 있습니다. 감사
+                DB 가 생기기 전에만 쓴 키는 '기록 없음'으로 보입니다.
+              </p>
+            </>
           )}
         </>
       )}
@@ -197,14 +224,19 @@ export function KeysView() {
 
 function KeyRow({
   item,
+  lastUsedAvailable,
+  now,
   selected,
   onOpen,
 }: {
-  item: Key
+  item: ListedKey
+  lastUsedAvailable: boolean
+  now: Date
   selected: boolean
   onOpen: () => void
 }) {
   const end = keyEnd(item)
+  const lastUsed = keyLastUsed(item, lastUsedAvailable, now)
   return (
     <TableRow
       data-kid={item.kid}
@@ -248,6 +280,24 @@ function KeyRow({
         >
           {end.note}
         </span>
+      </TableCell>
+      <TableCell
+        data-testid="key-last-used"
+        className={cn(
+          "tabular-nums",
+          lastUsed.at === null && "text-muted-foreground"
+        )}
+      >
+        {lastUsed.at === null ? (
+          lastUsed.text
+        ) : (
+          <>
+            <time dateTime={lastUsed.at}>{lastUsed.text}</time>
+            <span className="block text-xs text-muted-foreground">
+              {formatTimestamp(lastUsed.at)}
+            </span>
+          </>
+        )}
       </TableCell>
     </TableRow>
   )

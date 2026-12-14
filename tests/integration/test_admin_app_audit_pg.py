@@ -1,5 +1,5 @@
 """Audit search and usage summary against a real PostgreSQL (#64, plan §4 #16, §3 B⑮), and
-the CSV exports read from it (#95).
+the CSV exports and the keys' last use read from it (#95).
 
 The schema is not restated here: a disposable postgres:17 gets wmah-data's own
 `V003__lag_audit_schema.sql`, read from the sibling checkout -- WMAH_DATA_MIGRATION_DIR, or
@@ -59,9 +59,10 @@ from llm_auth_gateway.admin_app.app import (
     CHART_READS_MAX,
     CSV_EXPORT_WAIT_SECONDS,
     CSV_EXPORTS_MAX,
+    LAST_USED_WAIT_SECONDS,
     ExportEndedEarly,
 )
-from tests.integration.admin_app_harness import ALICE_PASSWORD, admin_settings, sign_in
+from tests.integration.admin_app_harness import ALICE_PASSWORD, admin_settings, csrf, sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
 MIGRATION_DIR_ENV = "WMAH_DATA_MIGRATION_DIR"
@@ -1109,7 +1110,7 @@ def test_a_chart_read_past_the_cap_waits_briefly_then_is_a_503_and_the_cap_is_sh
         assert audit_admin.get(path, params=chart).status_code == 200, path
 
 
-# --- CSV exports (#95) ---------------------------------------------------------------------
+# --- CSV exports and the keys' last use (#95) -----------------------------------------------
 
 AUDIT_EXPORT = "/api/audit/export"
 SUMMARY_EXPORT = "/api/usage/summary/export"
@@ -1382,6 +1383,135 @@ def test_with_the_audit_database_unreachable_an_export_is_a_503_json_answer(
             503, {"error": "audit_database_unavailable"}
         ), path
         assert response.headers["content-type"] == "application/json", path
+
+
+DSN_PASSWORD_SENTINEL = "dsn-password-sentinel-not-to-be-logged"
+
+
+def test_with_the_audit_database_unreachable_the_key_list_answers_without_last_use(
+    make_admin_client, caplog
+) -> None:
+    client, _settings = make_admin_client(
+        database_url=f"postgresql://wm_user:{DSN_PASSWORD_SENTINEL}@127.0.0.1:1/wm_db"
+    )
+    token = sign_in(client)
+
+    with caplog.at_level(logging.DEBUG):
+        # No key: no kid to ask about, so nothing is read and nothing is missing.
+        empty = client.get("/api/keys")
+        issued = client.post("/api/keys", json={"owner": "dan", "team": "a"}, headers=csrf(token))
+        listed = client.get("/api/keys")
+
+    assert (empty.status_code, empty.json()) == (200, {"keys": [], "last_used_available": True})
+    assert issued.status_code == 201, issued.text
+    assert listed.status_code == 200, listed.text
+    body = listed.json()
+    assert body["last_used_available"] is False
+    assert [(key["kid"], key["last_used_at"]) for key in body["keys"]] == [
+        (issued.json()["kid"], None)
+    ]
+    (warning,) = [r for r in caplog.records if r.getMessage() == "lag_admin_last_used_unavailable"]
+    assert warning.levelno == logging.WARNING
+    assert warning.lag_error_class == "OperationalError"
+    # Log extras are never redacted (logging.py): the DSN, password and all, is in none.
+    app = [record for record in caplog.records if record.name.startswith("llm_auth_gateway")]
+    assert app
+    assert DSN_PASSWORD_SENTINEL not in " ".join(str(record.__dict__) for record in app)
+
+
+def _last_outcome_that_counts(dsn: str, kid: str) -> datetime | None:
+    """The definition, in SQL of its own: the latest proxy outcome of the kid that is not a
+    refused claim."""
+    with psycopg.connect(dsn) as connection:
+        row = connection.execute(
+            "select max(occurred_at) from lag_audit.usage_events where kid = %s "
+            "and event_kind = 'proxy_usage' and phase = 'outcome' "
+            "and result is distinct from 'auth_failure'",
+            (kid,),
+        ).fetchone()
+    assert row is not None
+    return row[0]
+
+
+def test_a_keys_last_use_is_its_latest_proxy_outcome_that_is_not_a_refused_claim(
+    make_admin_client, lag_audit_dsn
+) -> None:
+    client, _settings = make_admin_client(database_url=lag_audit_dsn)
+    token = sign_in(client)
+
+    def issue(owner: str) -> str:
+        response = client.post("/api/keys", json={"owner": owner, "team": "a"}, headers=csrf(token))
+        assert response.status_code == 201, response.text
+        return response.json()["kid"]
+
+    used, claimed, unused = issue("used-owner"), issue("claimed-owner"), issue("unused-owner")
+
+    def event(id_: str, kid: str, minutes: int, **fields: Any) -> dict[str, Any]:
+        return {"id": id_, "kid": kid, "occurred_at": _at(minutes), **fields}
+
+    proxy = {"event_kind": "proxy_usage"}
+    _seed(
+        lag_audit_dsn,
+        [
+            event("1-0", used, 50, **proxy, phase="outcome", result="success"),
+            event("2-0", used, 30, **proxy, phase="outcome", result="provider_error"),
+            # Newer, and none of them use: a refused claim, an attempt, a lifecycle event.
+            event("3-0", used, 10, **proxy, phase="outcome", result="auth_failure"),
+            event("4-0", used, 8, **proxy, phase="attempt"),
+            event("5-0", used, 5, event_kind="admin_lifecycle", action="revoke", actor=ALICE),
+            # A kid anyone could have claimed, never once served.
+            event("6-0", claimed, 20, **proxy, phase="outcome", result="auth_failure"),
+            event("7-0", claimed, 19, **proxy, phase="attempt"),
+            event("8-0", claimed, 60, event_kind="admin_lifecycle", action="issue", actor=ALICE),
+            # Used long before any period a screen would ask for: last use has no period.
+            event("9-0", "not-in-redis", 1, **proxy, phase="outcome", result="success"),
+        ],
+    )
+
+    listed = client.get("/api/keys")
+    filtered = client.get("/api/keys", params={"owner": "used-owner"})
+
+    assert listed.status_code == filtered.status_code == 200, (listed.text, filtered.text)
+    assert listed.json()["last_used_available"] is True
+    last = {key["kid"]: key["last_used_at"] for key in listed.json()["keys"]}
+    assert set(last) == {used, claimed, unused}
+    expected = _last_outcome_that_counts(lag_audit_dsn, used)
+    assert expected == _at(30)
+    assert last[used] is not None and datetime.fromisoformat(last[used]) == expected
+    assert _last_outcome_that_counts(lag_audit_dsn, claimed) is None
+    assert last[claimed] is None
+    assert last[unused] is None
+    assert [(key["kid"], key["last_used_at"]) for key in filtered.json()["keys"]] == [
+        (used, last[used])
+    ]
+
+
+def test_the_key_list_waits_for_last_use_at_most_its_bound_then_answers_without_it(
+    make_admin_client, lag_audit_dsn, caplog
+) -> None:
+    _seed(lag_audit_dsn, [])
+    client, _settings = make_admin_client(database_url=lag_audit_dsn)
+    token = sign_in(client)
+    issued = client.post("/api/keys", json={"owner": "dan", "team": "a"}, headers=csrf(token))
+    assert issued.status_code == 201, issued.text
+
+    with _usage_events_locked(lag_audit_dsn), caplog.at_level(logging.WARNING):
+        started = time.monotonic()
+        listed = client.get("/api/keys")
+        waited = time.monotonic() - started
+        # The read was cancelled on the server too, not left queued behind the lock.
+        left_waiting = _reads_waiting_on_a_lock(lag_audit_dsn)
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["last_used_available"] is False
+    assert [key["last_used_at"] for key in listed.json()["keys"]] == [None]
+    # Its own bound, not PostgreSQL's statement timeout, ended the wait.
+    assert LAST_USED_WAIT_SECONDS <= waited < PG_STATEMENT_TIMEOUT_SECONDS
+    assert left_waiting == 0
+    (warning,) = [r for r in caplog.records if r.getMessage() == "lag_admin_last_used_unavailable"]
+    assert warning.lag_error_class == "TimeoutError"
+    # The lock gone, the times are back.
+    assert client.get("/api/keys").json()["last_used_available"] is True
 
 
 def test_an_export_past_the_cap_waits_briefly_then_is_a_503_and_takes_no_chart_slot(

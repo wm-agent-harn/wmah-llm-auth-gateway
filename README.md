@@ -179,7 +179,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | 항목 | 내용 |
 |---|---|
 | 진입점 | `wmah-lag-admin`(extra `admin`: `uv run --extra admin wmah-lag-admin`). `admin-ui/` 빌드를 `LAG_ADMIN_UI_DIST`에서 읽어 같은 origin의 `/`로 서빙하고, API는 `/auth/*`·`/api/*`입니다 |
-| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록, 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」) |
+| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」) |
 | 위치 | `127.0.0.1`에만 바인드하며 설정으로 바꿀 수 없습니다(`admin_app/settings.py` `BIND_HOST`). 같은 호스트의 nginx가 유일한 입구이고, `Host`가 `127.0.0.1:<LAG_ADMIN_PORT>`가 아닌 요청은 거부합니다. 공개 포트·TLS는 `wmah-infra` 배포 런북 소관입니다 |
 | 인증 | 운영자 목록 `LAG_ADMIN_OPERATORS`(scrypt) · Redis 서버측 세션(`{prefix}:admin:session:*`, 기본 1시간, 쿠키 `__Host-lag_admin_session`) · 상태 변경 요청은 세션의 CSRF 토큰을 `x-csrf-token` 헤더로 보내야 합니다 · 로그인 실패는 **운영자별로만** 셉니다 |
 | 프록시 헤더 | `X-Forwarded-For`를 보지 않습니다. 진입점이 `proxy_headers=False`를 코드로 고정합니다(`admin_app/main.py`). 실제 클라이언트 주소가 이 호스트에 오지 않기 때문입니다 — [per-IP 락아웃 미성립](#개발자-콘솔의-의도적-트레이드오프) 참조 |
@@ -210,6 +210,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 - **조각 읽기**: 감사 내보내기는 `/api/audit`와 같은 SQL·필터·순서(`occurred_at desc, stream_entry_id desc`)와 같은 keyset 으로 1000행(`EXPORT_CHUNK_ROWS`)씩 읽고, 조각마다 새 읽기 전용 연결 하나에 문장 하나라 각 문장은 위 `statement_timeout` 안에 있고 느린 클라이언트가 받는 동안 열린 트랜잭션은 없습니다. 그래서 한 시점의 스냅샷은 아닙니다 — 페이지를 넘겨 받을 때처럼, 내보내는 동안 sink 가 이미 지나온 자리에 넣은 행은 빠집니다. 사용량 내보내기는 `summary`와 같은 집계를 행 제한 없이 한 문장으로 읽습니다(행이 키·소유자마다 하나라 작습니다).
 - **실패의 모습**: 첫 조각은 응답을 시작하기 전에 읽으므로, DB 에 닿지 못하면 `503 audit_database_unavailable`, 시간 초과면 `504 audit_query_timeout`, 잘못된 파라미터면 `/api/audit`와 같은 `400`·`422` — 모두 JSON 입니다. 응답이 시작된 뒤(200 이 이미 나간 뒤) 다음 조각에서 DB 가 실패하면 서버는 `lag_admin_export_ended_early`를 남기고 연결을 끊습니다. 파일이 온전한 듯 깔끔하게 끝내지 않으므로, **내려받기가 실패하거나 끝나지 않은 것이 그 실패의 신호**입니다. 기간의 한쪽 끝이 UTC 로 1년 이전·9999년 이후가 되면(파일 이름을 지을 수 없음) `400 period_out_of_range`입니다.
 - **내보내기 상한**: 두 내보내기는 합쳐서 동시에 2개(`CSV_EXPORTS_MAX`)이고, 한 내보내기는 파일을 다 보낼 때까지 자리 하나를 잡습니다. 넘는 요청은 1초(`CSV_EXPORT_WAIT_SECONDS`) 기다린 뒤 `503 audit_reads_busy`입니다. 차트 조회의 자리와는 따로라 서로 막지 않습니다. UI 의 「CSV 내보내기」는 화면에 적용된 기간·필터·집계 기준(편집 중인 입력이 아님)으로 만든 일반 링크라 큰 파일도 브라우저가 디스크로 바로 받습니다 — 그래서 위 오류도 화면의 안내가 아니라 브라우저의 내려받기 실패로 보입니다.
+- **키 마지막 사용**(`GET /api/keys`): 키마다 `last_used_at`(ISO 시각 또는 `null`)과 응답 전체의 `last_used_available`(참/거짓)을 줍니다. 값은 그 kid 의 `proxy_usage` **outcome** 중 가장 최근 `occurred_at`이며, `result = 'auth_failure'`는 세지 않습니다 — 거부된 요청의 kid 는 요청이 **주장한** 것이라(`routers/openai.py`), 세면 kid 를 아는 누구나 키를 쓴 것처럼 보이게 할 수 있습니다. lifecycle 이벤트도 사용이 아닙니다. 목록(필터 적용 후)에 있는 kid 만 한 문장으로 묻습니다(kid 마다 `(kid, occurred_at)` 색인을 최신부터 읽다 첫 일치에서 멈추는 LATERAL). 키 목록은 감사 DB 를 최대 2초(`LAST_USED_WAIT_SECONDS`) 기다립니다. 넘기면 조회를 취소하고(psycopg 가 서버에도 문장 취소를 보냄), 넘기거나 DB 에 닿지 못하면 `200`에 `last_used_available: false`, 모든 `last_used_at: null`로 답하며 `lag_admin_last_used_unavailable`를 남깁니다 — 화면은 이때 「기록 없음」이 아니라 「읽지 못함」으로 보입니다. Redis 오류는 지금처럼 `503 redis_unavailable`입니다. 한계 둘: 감사 DB 적재 주기(분 단위)만큼 늦을 수 있고, 감사 DB 가 생기기 전에만 쓴 키는 「기록 없음」으로 보입니다.
 
 ### 관리 앱 환경 변수
 

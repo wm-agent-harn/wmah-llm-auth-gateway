@@ -11,8 +11,24 @@ import {
   traces,
   uniqueName,
 } from "./fixtures.ts"
+import { psql } from "./infra.ts"
+import { PG_APP_ROLE } from "./lane.ts"
+import { proxyOutcomesSql } from "./seed.ts"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
+
+const MINUTES_PER_DAY = 24 * 60
+const MS_PER_HOUR = 3_600_000
+const MS_PER_DAY = 24 * MS_PER_HOUR
+// The used key's one served call, and the refused calls that named a kid (seed.ts: both older
+// than any period another spec reads). 20 days is "2주 전" whole; 9 days would read "1주 전".
+const USED_DAYS_AGO = 20
+const REFUSED_DAYS_AGO = 9
+// The line under the key table that states 마지막 사용's two limits, word for word.
+const LAST_USED_LIMITS =
+  "마지막 사용은 적재 주기만큼(분 단위) 늦게 보일 수 있습니다. 감사 DB 가 생기기 전에만 쓴 키는 '기록 없음'으로 보입니다."
+// The desktop width the header is checked at: the actions sit at the right of the title.
+const HEADER_VIEWPORT = { width: 1280, height: 800 }
 
 // Base UI's toast viewport: the one live region every action result is announced in.
 const ANNOUNCEMENTS = { name: "Notifications" } as const
@@ -253,4 +269,93 @@ test("an active key with seven days or fewer left is highlighted; a longer one i
   await expect(laterRow.getByTestId("key-end-note")).toHaveText("30일 남음")
   await expect(laterRow).not.toHaveAttribute("data-expiring", /.*/)
   await expect(laterRow.getByTestId("expiring-badge")).toHaveCount(0)
+})
+
+test("the key list shows when each key last served a call: how long ago, or 기록 없음", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const used = await apiPost<IssuedKey>(api, KEYS_PATH, {
+    owner: uniqueName("used"),
+    team: "e2e-team",
+  })
+  const unused = await apiPost<IssuedKey>(api, KEYS_PATH, {
+    owner: uniqueName("unused"),
+    team: "e2e-team",
+  })
+  psql(
+    lane.pgContainer,
+    proxyOutcomesSql([
+      {
+        id: `last-used-${used.kid}`,
+        kid: used.kid,
+        owner: used.owner,
+        result: "success",
+        agoMinutes: USED_DAYS_AGO * MINUTES_PER_DAY,
+      },
+      // A refused request names a kid without owning it: newer, and no use of either key.
+      ...[used, unused].map((key) => ({
+        id: `refused-${key.kid}`,
+        kid: key.kid,
+        owner: key.owner,
+        result: "auth_failure",
+        agoMinutes: REFUSED_DAYS_AGO * MINUTES_PER_DAY,
+      })),
+    ]),
+    PG_APP_ROLE
+  )
+
+  await signIn(page, lane, "alice", "#/keys")
+  await expect(
+    page.getByRole("columnheader", { name: "마지막 사용" })
+  ).toBeVisible()
+  const usedCell = page
+    .locator(`tr[data-kid="${used.kid}"]`)
+    .getByTestId("key-last-used")
+  await expect(usedCell.locator("time")).toHaveText("2주 전")
+  // The time itself, under it: the seeded call's, give or take the lane's clock.
+  const at = Date.parse(
+    (await usedCell.locator("time").getAttribute("datetime"))!
+  )
+  expect(Math.abs(Date.now() - at - USED_DAYS_AGO * MS_PER_DAY)).toBeLessThan(
+    MS_PER_HOUR
+  )
+  await expect(usedCell).toContainText(
+    /\d{4}\. \d{2}\. \d{2}\. \d{2}:\d{2}:\d{2}/
+  )
+  await expect(
+    page.locator(`tr[data-kid="${unused.kid}"]`).getByTestId("key-last-used")
+  ).toHaveText("기록 없음")
+  await expect(page.getByTestId("last-used-unavailable")).toHaveCount(0)
+  // The two limits, said once, in one muted line under the table.
+  const limits = page.getByTestId("last-used-limits")
+  await expect(limits).toHaveText(LAST_USED_LIMITS)
+  await expect(page.getByText(/적재 주기만큼\(분 단위\)/)).toHaveCount(1)
+  await expect(page.getByText(/감사 DB 가 생기기 전에만/)).toHaveCount(1)
+  const table = (await page
+    .getByRole("region", { name: "키 표" })
+    .boundingBox())!
+  expect((await limits.boundingBox())!.y).toBeGreaterThanOrEqual(
+    table.y + table.height
+  )
+})
+
+test("the key screen's header keeps 새로고침 and 키 발급 on the title's row at 1280px", async ({
+  page,
+  lane,
+}) => {
+  await page.setViewportSize(HEADER_VIEWPORT)
+  await signIn(page, lane, "alice", "#/keys")
+  const title = page.getByRole("heading", { name: "키", exact: true })
+  await expect(title).toBeVisible()
+  const titleBox = (await title.boundingBox())!
+  for (const name of ["새로고침", "키 발급"]) {
+    const action = page.getByRole("button", { name, exact: true })
+    await expect(action).toBeVisible()
+    // On the title's row: its top is above the title's bottom, not on a row of its own.
+    expect((await action.boundingBox())!.y, name).toBeLessThan(
+      titleBox.y + titleBox.height
+    )
+  }
 })

@@ -12,7 +12,12 @@ from pathlib import Path
 import pytest
 from fastapi.routing import APIRoute
 
-from llm_auth_gateway.admin_app.app import API_PREFIX, create_app
+from llm_auth_gateway.admin_app.app import (
+    API_PREFIX,
+    LAST_USED_WAIT_SECONDS,
+    create_app,
+)
+from llm_auth_gateway.admin_app.audit_pg import PG_STATEMENT_TIMEOUT_SECONDS
 from llm_auth_gateway.admin_app.csv_export import (
     attachment,
     csv_cell,
@@ -154,3 +159,9 @@ def test_the_summary_export_takes_exactly_the_summarys_parameters(tmp_path: Path
     assert _query(routes[f"{API_PREFIX}/usage/summary/export"]) == _query(
         routes[f"{API_PREFIX}/usage/summary"]
     )
+
+
+def test_the_key_list_gives_up_on_last_use_well_before_postgresql_would() -> None:
+    # Past the statement timeout PostgreSQL cancels the read itself; the list's own bound must
+    # end the wait first, or it bounds nothing.
+    assert 0 < LAST_USED_WAIT_SECONDS < PG_STATEMENT_TIMEOUT_SECONDS

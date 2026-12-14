@@ -5,7 +5,8 @@ table is the only copy (wmah-data V003). Columns are the ones that migration def
 the sink promotes; empty values arrive as NULL.
 
 Every query is bounded by a period (`since` <= occurred_at < `until`), which the
-occurred_at indexes serve. A search by actor, owner or kind alone would scan the table.
+occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. The
+one exception, last_used(), names its kids instead and reads the (kid, occurred_at) index.
 
 The chart reads (`timeseries`, `histogram`) put each row into a bucket aligned in the
 operator's time zone, and return every bucket of the period -- the empty ones as zeros, so
@@ -25,7 +26,7 @@ import base64
 import binascii
 import functools
 import json
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -485,6 +486,35 @@ limit %(limit)s
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, params)).fetchall()
         return [dict(row) for row in rows]
+
+    async def last_used(self, kids: Sequence[str]) -> dict[str, datetime]:
+        """When each of `kids` last served a proxy call: the occurred_at of its latest proxy
+        outcome, for the kids that have one.
+
+        An outcome whose result is auth_failure does not count. Its kid is only the one the
+        refused request CLAIMED (routers/openai.py records it under that kid), so anyone who
+        knew a kid could otherwise make the key look used. Lifecycle events are not use either.
+
+        One statement: for each kid a LATERAL read of the (kid, occurred_at) index (V003),
+        newest first, that stops at the first outcome that counts. No kids, no connection."""
+        if not kids:
+            return {}
+        query = """
+select asked.kid, latest.occurred_at
+from unnest(%(kids)s::text[]) as asked(kid)
+cross join lateral (
+    select occurred_at
+    from lag_audit.usage_events
+    where kid = asked.kid
+      and event_kind = 'proxy_usage' and phase = 'outcome'
+      and result is distinct from 'auth_failure'
+    order by occurred_at desc
+    limit 1
+) as latest
+"""
+        async with self.read_only_connection() as connection:
+            rows = await (await connection.execute(query, {"kids": list(kids)})).fetchall()
+        return {row["kid"]: row["occurred_at"] for row in rows}
 
     async def _bucket_rows(
         self,

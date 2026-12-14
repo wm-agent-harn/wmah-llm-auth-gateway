@@ -19,6 +19,28 @@ const DATE_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
 
 const NUMBER_FORMAT = new Intl.NumberFormat(UI_LOCALE)
 
+// "3분 전", "2일 전": always a number, never "어제" or "지난주", which name a calendar day or week
+// the count of whole days or weeks does not (25 hours ago can be two days back on the calendar).
+const AGO_FORMAT = new Intl.RelativeTimeFormat(UI_LOCALE, { numeric: "always" })
+// Under a second: "지금".
+const NOW_FORMAT = new Intl.RelativeTimeFormat(UI_LOCALE, { numeric: "auto" })
+const MS_PER_SECOND = 1000
+const SECONDS_PER_MINUTE = 60
+const SECONDS_PER_HOUR = 60 * SECONDS_PER_MINUTE
+const SECONDS_PER_DAY = 24 * SECONDS_PER_HOUR
+// The units a time ago is written in, largest first, with their length in seconds: the first
+// one that fits at least once whole is used. A month is 30 days and a year 365 — a figure to
+// read at a glance; the absolute time stands beside it.
+const AGO_UNITS: readonly [Intl.RelativeTimeFormatUnit, number][] = [
+  ["year", 365 * SECONDS_PER_DAY],
+  ["month", 30 * SECONDS_PER_DAY],
+  ["week", 7 * SECONDS_PER_DAY],
+  ["day", SECONDS_PER_DAY],
+  ["hour", SECONDS_PER_HOUR],
+  ["minute", SECONDS_PER_MINUTE],
+  ["second", 1],
+]
+
 const COMPACT_FORMAT = new Intl.NumberFormat(UI_LOCALE, {
   notation: "compact",
   maximumFractionDigits: 1,
@@ -46,6 +68,21 @@ function formatWith(format: Intl.DateTimeFormat, iso: string | null): string {
   if (iso === null) return "—"
   const instant = new Date(iso)
   return Number.isNaN(instant.getTime()) ? iso : format.format(instant)
+}
+
+/** How long before `now` the instant `iso` was, in Korean: "30초 전", "3시간 전", "2주 전".
+ * The count is whole units, rounded down. A time after `now` — the browser's clock behind the
+ * server's — reads as "지금", like anything under a second; text that is not a time comes
+ * back as it is. */
+export function formatTimeAgo(iso: string, now: Date): string {
+  const instant = new Date(iso)
+  if (Number.isNaN(instant.getTime())) return iso
+  const seconds = (now.getTime() - instant.getTime()) / MS_PER_SECOND
+  for (const [unit, size] of AGO_UNITS) {
+    if (seconds >= size)
+      return AGO_FORMAT.format(-Math.floor(seconds / size), unit)
+  }
+  return NOW_FORMAT.format(0, "second")
 }
 
 export function formatCount(value: number): string {
