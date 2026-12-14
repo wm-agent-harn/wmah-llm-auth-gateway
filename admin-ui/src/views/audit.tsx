@@ -13,7 +13,6 @@ import { NoChartNotice } from "@/components/no-chart-notice"
 import { FilterChips, type FilterField } from "@/components/filter-chips"
 import { PageHeader, RefreshButton } from "@/components/page-header"
 import {
-  EMPTY_PERIOD_CHOICE,
   isPeriodComplete,
   PeriodPicker,
   type PeriodChoice,
@@ -30,18 +29,14 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import {
-  EMPTY_AUDIT_FILTERS,
-  EMPTY_PERIOD,
-  type AuditFilters,
-  type Period,
-} from "@/lib/api"
+import { EMPTY_AUDIT_FILTERS, type AuditFilters, type Period } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
 import { eventOutcome } from "@/lib/audit"
 import { histogramBucket } from "@/lib/charts"
 import {
   ACTIONS,
   ACTOR_KINDS,
+  AUDIT_OPENING_PERIOD_HOURS,
   AUDIT_PAGE_SIZE,
   EVENT_KINDS,
 } from "@/lib/constants"
@@ -52,7 +47,7 @@ import {
   EVENT_KIND_LABELS,
   labelOf,
 } from "@/lib/labels"
-import { searchPeriod } from "@/lib/period"
+import { presetChoice, searchPeriod } from "@/lib/period"
 import { queryKeys } from "@/lib/query"
 import { browserTimeZone } from "@/lib/time-zone"
 import { useApi } from "@/session"
@@ -95,12 +90,18 @@ function rowTrigger(entryId: string): HTMLElement | null {
 
 export function AuditView() {
   const api = useApi()
-  const [choice, setChoice] = React.useState<PeriodChoice>(EMPTY_PERIOD_CHOICE)
+  const [choice, setChoice] = React.useState<PeriodChoice>(() =>
+    presetChoice(AUDIT_OPENING_PERIOD_HOURS, new Date())
+  )
   const [filters, setFilters] =
     React.useState<AuditFilters>(EMPTY_AUDIT_FILTERS)
-  // Nothing is searched until the operator submits a complete period. After that, a filter
-  // chip re-runs the search over the period on screen; a new period needs 검색.
-  const [applied, setApplied] = React.useState<Search | null>(null)
+  // The screen opens on the last day, already searched (#94): the search starts out applied,
+  // so it goes out once, with the first render, and no effect sends it again. A filter chip
+  // re-runs the search over the period on screen; a new period needs 검색.
+  const [applied, setApplied] = React.useState<Search>(() => ({
+    period: choice.period,
+    filters,
+  }))
   const [selected, setSelected] = React.useState<AuditEvent | null>(null)
   const [drawerOpen, setDrawerOpen] = React.useState(false)
   // The results line: where focus lands when the drawer closes on "이 값으로 거르기",
@@ -110,42 +111,34 @@ export function AuditView() {
   // The zone the histogram's buckets are aligned in: the browser's own, as the period is.
   const [timeZone] = React.useState(browserTimeZone)
   const search = useInfiniteQuery({
-    queryKey: queryKeys.audit(
-      applied?.period ?? EMPTY_PERIOD,
-      applied?.filters ?? EMPTY_AUDIT_FILTERS
-    ),
+    queryKey: queryKeys.audit(applied.period, applied.filters),
     queryFn: ({ pageParam }) =>
-      api.audit(applied!.period, applied!.filters, {
+      api.audit(applied.period, applied.filters, {
         limit: AUDIT_PAGE_SIZE,
         cursor: pageParam,
       }),
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.next_cursor,
-    enabled: applied !== null,
   })
   // Null when the period is too long for any bucket, or the browser's zone has no IANA
   // name: then there is no histogram to ask for.
-  const bucket =
-    applied === null || timeZone === null
-      ? null
-      : histogramBucket(applied.period)
+  const bucket = timeZone === null ? null : histogramBucket(applied.period)
   const histogram = useQuery({
     queryKey: queryKeys.auditHistogram(
-      applied?.period ?? EMPTY_PERIOD,
-      applied?.filters ?? EMPTY_AUDIT_FILTERS,
+      applied.period,
+      applied.filters,
       bucket ?? "day",
       timeZone ?? ""
     ),
     queryFn: () =>
-      api.auditHistogram(applied!.period, applied!.filters, bucket!, timeZone!),
-    enabled: applied !== null && bucket !== null,
+      api.auditHistogram(applied.period, applied.filters, bucket!, timeZone!),
+    enabled: bucket !== null,
     // A new search redraws over the last one, dimmed, instead of flashing a skeleton.
     placeholderData: keepPreviousData,
   })
 
   /** A histogram column: search again over just its bucket, under the same filters. */
   function narrowTo(period: Period) {
-    if (applied === null) return
     setChoice({ period, preset: null })
     setApplied({ period, filters: applied.filters })
   }
@@ -153,7 +146,7 @@ export function AuditView() {
   function setFilter(name: keyof AuditFilters, value: string) {
     const next = { ...filters, [name]: value }
     setFilters(next)
-    if (applied !== null) setApplied({ period: applied.period, filters: next })
+    setApplied({ period: applied.period, filters: next })
   }
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
@@ -170,17 +163,15 @@ export function AuditView() {
     <div className="flex flex-col gap-4">
       <PageHeader
         title="감사"
-        description="최신 기록부터 보여 줍니다. 기간을 정해야 조회됩니다. Redis 에는 7일 치만 남고, 그보다 오래된 기록은 여기에만 있습니다."
+        description="최신 기록부터 보여 줍니다. Redis 에는 7일 치만 남고, 그보다 오래된 기록은 여기에만 있습니다."
       >
-        {applied !== null && (
-          <RefreshButton
-            onRefresh={() => {
-              void search.refetch()
-              if (bucket !== null) void histogram.refetch()
-            }}
-            fetching={search.isFetching || histogram.isFetching}
-          />
-        )}
+        <RefreshButton
+          onRefresh={() => {
+            void search.refetch()
+            if (bucket !== null) void histogram.refetch()
+          }}
+          fetching={search.isFetching || histogram.isFetching}
+        />
       </PageHeader>
       <Card>
         <CardContent>
@@ -214,11 +205,9 @@ export function AuditView() {
           </form>
         </CardContent>
       </Card>
-      {applied !== null && bucket === null && (
-        <NoChartNotice timeZone={timeZone} />
-      )}
+      {bucket === null && <NoChartNotice timeZone={timeZone} />}
       {histogram.isError && <ErrorAlert error={histogram.error} />}
-      {histogram.isSuccess && bucket !== null && applied !== null && (
+      {histogram.isSuccess && bucket !== null && (
         <AuditHistogram
           data={histogram.data}
           period={applied.period}
@@ -227,27 +216,23 @@ export function AuditView() {
           onNarrow={narrowTo}
         />
       )}
-      {applied !== null && search.isPending && (
-        <Skeleton className="h-48 w-full" />
-      )}
+      {search.isPending && <Skeleton className="h-48 w-full" />}
       {search.isError && <ErrorAlert error={search.error} />}
-      {/* Mounted for as long as there is a search, so a new count is announced. */}
-      {applied !== null && (
-        <p
-          ref={resultsRef}
-          role="status"
-          tabIndex={-1}
-          className="text-sm text-muted-foreground outline-none"
-        >
-          {search.isPending && "검색 중…"}
-          {search.isSuccess && (
-            <>
-              <span data-testid="audit-row-count">{events.length}</span>건 표시
-              {search.hasNextPage ? " · 더 있음" : " · 끝"}
-            </>
-          )}
-        </p>
-      )}
+      {/* Always mounted — there is always a search — so a new count is announced. */}
+      <p
+        ref={resultsRef}
+        role="status"
+        tabIndex={-1}
+        className="text-sm text-muted-foreground outline-none"
+      >
+        {search.isPending && "검색 중…"}
+        {search.isSuccess && (
+          <>
+            <span data-testid="audit-row-count">{events.length}</span>건 표시
+            {search.hasNextPage ? " · 더 있음" : " · 끝"}
+          </>
+        )}
+      </p>
       {search.isSuccess && (
         <>
           {events.length > 0 && (

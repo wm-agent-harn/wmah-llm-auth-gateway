@@ -8,6 +8,15 @@ export function presetLabel(hours: number): string {
   return hours % 24 === 0 ? `최근 ${hours / 24}일` : `최근 ${hours}시간`
 }
 
+/** A preset counted back from `now`, as the period fields hold it: what a screen opens with,
+ * and searches at once. */
+export function presetChoice(
+  hours: number,
+  now: Date
+): { period: Period; preset: number } {
+  return { period: lastHours(hours, now), preset: hours }
+}
+
 /** The period a search runs over: a preset counted back from `now` — the moment the search
  * is submitted, not the moment the preset was picked — or the range typed by hand. */
 export function searchPeriod(

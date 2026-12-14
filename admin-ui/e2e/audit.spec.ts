@@ -1,14 +1,23 @@
 import {
   AUDIT_HISTOGRAM_PATH,
+  AUDIT_OPENING_PERIOD_HOURS,
   AUDIT_PATH,
   KEY_TREND_TOP,
+  USAGE_OPENING_PERIOD_HOURS,
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
 } from "../src/lib/constants.ts"
 import type { AuditHistogram } from "../src/lib/api-types.ts"
 import { ianaTimeZone } from "../src/lib/time-zone.ts"
 import { SEED } from "./seed.ts"
-import { expect, settle, signIn, test } from "./fixtures.ts"
+import {
+  expect,
+  settle,
+  signIn,
+  test,
+  type SentRequest,
+  type Traffic,
+} from "./fixtures.ts"
 
 // The seeded rows (seed.ts): 8 inside the last day, 9 inside the last week.
 const ROWS_LAST_DAY = 8
@@ -20,6 +29,28 @@ const SIX_HOURS = 6
 const TYPED_SINCE_HOUR = 3
 const TYPED_SINCE_MINUTE = 30
 
+// The two kids the seeded proxy outcomes of the last week were made with.
+const KIDS_LAST_WEEK = 2
+// The presets each screen opens on (lib/period.ts presetLabel of the *_OPENING_PERIOD_HOURS).
+const AUDIT_OPENING_PRESET = "최근 1일"
+const USAGE_OPENING_PRESET = "최근 7일"
+
+/** What the browser sent to one path, with its query. */
+function sentTo(traffic: Traffic, path: string, since = 0) {
+  return traffic
+    .apiRequests(since)
+    .filter((request: SentRequest) => new URL(request.url).pathname === path)
+    .map((request) => new URL(request.url).searchParams)
+}
+
+/** The length of a sent period, in hours. */
+function periodHours(params: URLSearchParams): number {
+  return (
+    (Date.parse(params.get("until")!) - Date.parse(params.get("since")!)) /
+    MS_PER_HOUR
+  )
+}
+
 /** A Date as an `<input type="datetime-local">` value, in local time — the browser and
  * this runner share the host's zone. */
 function localInput(instant: Date): string {
@@ -30,7 +61,38 @@ function localInput(instant: Date): string {
   )
 }
 
-test("the audit search sends nothing without a period, then searches the seeded rows by it", async ({
+test("the audit screen opens on the last day, already searched: one search and one histogram read", async ({
+  page,
+  lane,
+  traffic,
+}) => {
+  await signIn(page, lane, "alice", "#/audit")
+  await expect(page.getByRole("heading", { name: "감사" })).toBeVisible()
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(ROWS_LAST_DAY)
+  )
+  await expect(page.getByTestId("histogram-total")).toHaveText(
+    String(ROWS_LAST_DAY)
+  )
+  // The period fields show what was searched: the preset, chosen.
+  await expect(
+    page.getByRole("button", { name: AUDIT_OPENING_PRESET })
+  ).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByRole("button", { name: "검색" })).toBeEnabled()
+  // Each read once: nothing sends the opening search a second time.
+  await settle(page)
+  const searches = sentTo(traffic, AUDIT_PATH)
+  expect(searches).toHaveLength(1)
+  expect(searches[0].get("since")).toMatch(/Z$/)
+  expect(searches[0].get("until")).toMatch(/Z$/)
+  expect(periodHours(searches[0])).toBe(AUDIT_OPENING_PERIOD_HOURS)
+  const histograms = sentTo(traffic, AUDIT_HISTOGRAM_PATH)
+  expect(histograms).toHaveLength(1)
+  expect(histograms[0].get("since")).toBe(searches[0].get("since"))
+  expect(histograms[0].get("until")).toBe(searches[0].get("until"))
+})
+
+test("an incomplete period cannot be searched; a new period searches the seeded rows by it", async ({
   page,
   lane,
   traffic,
@@ -45,29 +107,17 @@ test("the audit search sends nothing without a period, then searches the seeded 
   await expect(
     menu.getByRole("link", { name: /^콘솔 계정/ })
   ).toHaveAccessibleName(/^콘솔 계정\s*,\s*\d+\s*개$/)
-  const search = page.getByRole("button", { name: "검색" })
-  await expect(search).toBeDisabled()
-  await page.getByLabel("since (이후, 포함)").fill("2026-01-01T00:00")
-  await expect(search).toBeDisabled()
-  await settle(page)
-  expect(
-    traffic
-      .apiRequests()
-      .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
-  ).toEqual([])
-
-  await page.getByRole("button", { name: "최근 1일" }).click()
-  await search.click()
   await expect(page.getByTestId("audit-row-count")).toHaveText(
     String(ROWS_LAST_DAY)
   )
-  const sent = traffic
-    .apiRequests()
-    .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
-  expect(sent).toHaveLength(1)
-  const params = new URL(sent[0].url).searchParams
-  expect(params.get("since")).toMatch(/Z$/)
-  expect(params.get("until")).toMatch(/Z$/)
+  // Typed by hand, a period with one end missing sends nothing.
+  const search = page.getByRole("button", { name: "검색" })
+  await page.getByRole("button", { name: "직접 지정" }).click()
+  await page.getByLabel("until (이전, 제외)").fill("")
+  await expect(search).toBeDisabled()
+  const opened = sentTo(traffic, AUDIT_PATH).length
+  await settle(page)
+  expect(sentTo(traffic, AUDIT_PATH)).toHaveLength(opened)
 
   await page.getByRole("button", { name: "최근 7일" }).click()
   await search.click()
@@ -118,7 +168,12 @@ test("the audit search filters by actor: alice's admin_ui events only", async ({
   traffic,
 }) => {
   await signIn(page, lane, "alice", "#/audit")
-  await page.getByRole("button", { name: "최근 1일" }).click()
+  await expect(page.getByTestId("audit-row-count")).toHaveText(
+    String(ROWS_LAST_DAY)
+  )
+  const [opened] = sentTo(traffic, AUDIT_PATH)
+  // On a search already on screen, each chip re-runs it over the same period (#94: the
+  // screen opens searched, so there is no "before the first search" any more).
   await page.getByRole("button", { name: "행위자 종류 필터 추가" }).click()
   await page
     .getByRole("dialog", { name: "행위자 종류 필터" })
@@ -126,23 +181,24 @@ test("the audit search filters by actor: alice's admin_ui events only", async ({
     .click()
   await page.getByRole("button", { name: "행위자 ID 필터 추가" }).click()
   await page.getByLabel("행위자 ID", { exact: true }).fill("alice")
+  const byActor = page.waitForResponse((response) => {
+    const url = new URL(response.url())
+    return (
+      url.pathname === AUDIT_PATH &&
+      url.searchParams.get("actor_id") === "alice"
+    )
+  })
   await page.getByRole("button", { name: "적용" }).click()
-  // Setting the chips before the first search sends nothing.
-  await settle(page)
-  expect(
-    traffic
-      .apiRequests()
-      .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
-  ).toEqual([])
-  await page.getByRole("button", { name: "검색" }).click()
+  expect((await byActor).status()).toBe(200)
   await expect(page.getByTestId("audit-row-count")).toHaveText(
     String(SEED.aliceAdminEvents24h)
   )
-  const sent = traffic
-    .apiRequests()
-    .filter((request) => new URL(request.url).pathname === AUDIT_PATH)
-  expect(sent).toHaveLength(1)
-  const params = new URL(sent[0].url).searchParams
+  const sent = sentTo(traffic, AUDIT_PATH)
+  for (const params of sent) {
+    expect(params.get("since")).toBe(opened.get("since"))
+    expect(params.get("until")).toBe(opened.get("until"))
+  }
+  const params = sent[sent.length - 1]
   expect(params.get("actor_kind")).toBe("admin_ui")
   expect(params.get("actor_id")).toBe("alice")
   // The results table — not the histogram's "표로 보기" table beside it.
@@ -178,12 +234,11 @@ test("the histogram adds up to the search, and a column narrows the search to it
   lane,
   traffic,
 }) => {
-  await signIn(page, lane, "alice", "#/audit")
-  await page.getByRole("button", { name: "최근 1일" }).click()
+  // The screen opens on the last day, histogram and all.
   const histogramRead = page.waitForResponse(
     (response) => new URL(response.url()).pathname === AUDIT_HISTOGRAM_PATH
   )
-  await page.getByRole("button", { name: "검색" }).click()
+  await signIn(page, lane, "alice", "#/audit")
   const drawn = (await (await histogramRead).json()) as AuditHistogram
   await expect(page.getByTestId("audit-row-count")).toHaveText(
     String(ROWS_LAST_DAY)
@@ -241,6 +296,39 @@ test("the histogram adds up to the search, and a column narrows the search to it
   await expect(columns.first()).toBeFocused()
 })
 
+test("the usage screen opens on the last week, already read: one summary and one read per chart", async ({
+  page,
+  lane,
+  traffic,
+}) => {
+  await signIn(page, lane, "alice", "#/usage")
+  await expect(page.getByTestId("usage-row-count")).toHaveText(
+    String(KIDS_LAST_WEEK)
+  )
+  await expect(page.getByTestId("key-trend-legend")).toBeVisible()
+  // The period fields show what was read: the preset, chosen.
+  await expect(
+    page.getByRole("button", { name: USAGE_OPENING_PRESET })
+  ).toHaveAttribute("aria-pressed", "true")
+  await expect(page.getByRole("button", { name: "집계" })).toBeEnabled()
+  // Each read once, and the two chart reads stay inside the backend's slots.
+  await settle(page)
+  const summaries = sentTo(traffic, USAGE_SUMMARY_PATH)
+  expect(summaries).toHaveLength(1)
+  expect(summaries[0].get("by")).toBe("kid")
+  expect(periodHours(summaries[0])).toBe(USAGE_OPENING_PERIOD_HOURS)
+  const trends = sentTo(traffic, USAGE_TIMESERIES_PATH)
+  expect(trends.filter((params) => !params.has("group_by"))).toHaveLength(1)
+  expect(
+    trends.filter((params) => params.get("group_by") === "kid")
+  ).toHaveLength(1)
+  expect(trends).toHaveLength(2)
+  for (const params of trends) {
+    expect(params.get("since")).toBe(summaries[0].get("since"))
+    expect(params.get("until")).toBe(summaries[0].get("until"))
+  }
+})
+
 test("usage per owner over the period, from the seeded proxy outcomes", async ({
   page,
   lane,
@@ -248,7 +336,14 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
 }) => {
   await signIn(page, lane, "alice", "#/usage")
   const run = page.getByRole("button", { name: "집계" })
-  await expect(run).toBeDisabled()
+  // The screen opens on the last week, read (#94); what follows is judged by the reads sent
+  // after that.
+  await expect(page.getByTestId("usage-row-count")).toHaveText(
+    String(KIDS_LAST_WEEK)
+  )
+  await expect(page.getByTestId("key-trend-legend")).toBeVisible()
+  await settle(page)
+  const opened = Date.now()
   await page.getByRole("radio", { name: "소유자별" }).check()
   await page.getByRole("button", { name: "최근 1일" }).click()
   await run.click()
@@ -266,7 +361,7 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
     )
   }
   const sent = traffic
-    .apiRequests()
+    .apiRequests(opened)
     .filter((request) => new URL(request.url).pathname === USAGE_SUMMARY_PATH)
   expect(new URL(sent[0].url).searchParams.get("by")).toBe("owner")
 
@@ -283,7 +378,7 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
     String(SEED.requests24h[SEED.owner] + SEED.requests24h[SEED.otherOwner])
   )
   const trends = traffic
-    .apiRequests()
+    .apiRequests(opened)
     .filter(
       (request) => new URL(request.url).pathname === USAGE_TIMESERIES_PATH
     )
