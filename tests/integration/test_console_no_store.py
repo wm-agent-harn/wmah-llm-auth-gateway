@@ -1,6 +1,6 @@
 """Cache-Control on what the console answers (#83).
 
-Every answer under /console but the page and its font is about one person's session and keys
+Every answer under /console but the page and its fonts is about one person's session and keys
 -- a one-time secret among them -- so each one carries no-store: refusals included, and the
 failover 503 that app.py's exception handlers render. The page does not, so the back/forward
 cache can keep it (admin-ui/console-e2e/bfcache.spec.ts holds the browser side of that).
@@ -24,7 +24,7 @@ import pytest
 from fastapi.routing import APIRoute
 from redis import Redis
 
-from llm_auth_gateway.page import CONSOLE_FONT_PATH
+from llm_auth_gateway.page import CONSOLE_FONT_PATHS
 from llm_auth_gateway.routers import console
 from tests.conftest import UNUSED_REDIS_URL
 from tests.integration.test_console_keys import issue, sign_in
@@ -35,8 +35,8 @@ from tests.integration.test_console_session import create_account, login
 # The wire contract, written out rather than read back from the router's constants.
 NO_STORE = "no-store"
 FONT_CACHE_CONTROL = "public, max-age=31536000, immutable"
-# The page and its font: the two answers under /console that are not no-store.
-EXEMPT_PATHS = {"/console", CONSOLE_FONT_PATH}
+# The page and its fonts: the only answers under /console that are not no-store.
+EXEMPT_PATHS = {"/console", *CONSOLE_FONT_PATHS.values()}
 # Fills a route's path parameters: a kid nobody holds, so the route refuses it.
 UNKNOWN_KID = "kid0000000000001"
 PATH_PARAMETER = re.compile(r"\{[^}]+\}")
@@ -89,7 +89,8 @@ def _demoted(redis_url: str, *, started: str) -> Iterator[None]:
 
 def test_every_console_route_answers_no_store_even_when_it_refuses(app_client) -> None:
     """Derived from the router, so a route added later is covered without an edit here. Each
-    route is called with no session, which every one of them refuses or answers."""
+    route is called with no session, which every one of them refuses or answers. The font route
+    is called with a name that is no font's: only the fonts' own paths are exempt."""
     client, _upstream, _settings = app_client
     seen: dict[str, int] = {}
     for route in console.router.routes:
@@ -101,7 +102,8 @@ def test_every_console_route_answers_no_store_even_when_it_refuses(app_client) -
             response = client.request(method, path, json={})
             _assert_no_store(response, f"{method} {route.path}")
             seen[f"{method} {route.path}"] = response.status_code
-    assert len(seen) >= len(console.router.routes) - len(EXEMPT_PATHS), seen
+    # The page is the one route skipped above.
+    assert len(seen) >= len(console.router.routes) - 1, seen
     assert any(status >= 400 for status in seen.values()), seen
 
 
@@ -188,15 +190,16 @@ def test_the_failover_answer_app_py_renders_is_no_store(
     _assert_no_store(response, "a logout during a failover")
 
 
-def test_the_page_and_its_font_are_not_no_store(app_client) -> None:
+def test_the_page_and_its_fonts_are_not_no_store(app_client) -> None:
     """The page stays out of no-store so the back/forward cache can keep it; pagehide is what
-    clears it on the way in (#81). The font keeps its year-long immutable caching."""
+    clears it on the way in (#81). The fonts keep their year-long immutable caching."""
     client, _upstream, _settings = app_client
     sign_in(client)
     with without_origin(client):
         page = client.get("/console")
-        font = client.get(CONSOLE_FONT_PATH)
+        fonts = [client.get(path) for path in CONSOLE_FONT_PATHS.values()]
     assert page.status_code == 200, page.text
     assert NO_STORE not in (_cache_control(page) or ""), _cache_control(page)
-    assert font.status_code == 200
-    assert _cache_control(font) == FONT_CACHE_CONTROL
+    for font in fonts:
+        assert font.status_code == 200
+        assert _cache_control(font) == FONT_CACHE_CONTROL

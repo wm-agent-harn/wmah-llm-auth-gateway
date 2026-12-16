@@ -12,7 +12,7 @@ import base64
 import hashlib
 import re
 
-from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HTML
+from llm_auth_gateway.page import CONSOLE_FONT_PATHS, CONSOLE_PAGE_HTML
 from llm_auth_gateway.routers.console import CONSOLE_PAGE_HEADERS
 
 # One set of helpers for the whole suite, as test_console_session_recovery does: a second
@@ -44,6 +44,23 @@ EXPECTED_CSP = {
 # response header can carry (#83: the header is the meta policy plus this).
 META_CSP = re.compile(r'<meta http-equiv="Content-Security-Policy"\s+content="([^"]*)"')
 FRAME_ANCESTORS = "frame-ancestors 'none'"
+# The bundled font's faces, as file -> (weight, unicode-range). Latin, digits and punctuation
+# come from the small files and Hangul from the large ones, which hold the Latin glyphs too:
+# only the ranges keep the two from overlapping.
+FONT_FAMILY = "IBM Plex Sans KR"
+LATIN_RANGE = (
+    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, "
+    "U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"
+)
+HANGUL_RANGE = "U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3"
+FONT_FACES = {
+    "ibm-plex-sans-kr-latin-400-normal.woff2": ("400", LATIN_RANGE),
+    "ibm-plex-sans-kr-latin-600-normal.woff2": ("600", LATIN_RANGE),
+    "ibm-plex-sans-kr-korean-400-normal.woff2": ("400", HANGUL_RANGE),
+    "ibm-plex-sans-kr-korean-600-normal.woff2": ("600", HANGUL_RANGE),
+}
+# What a browser's own stylesheet makes bold (700), a weight the bundled font does not have.
+BOLD_BY_DEFAULT = ("b", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "th")
 # Surfaces that are the same dark in both themes; their selectors name one of these.
 FIXED_SURFACES = (".topbar", ".brand", ".session-bar")
 # Anything that would let the visual order part from the DOM order (2.4.3, 1.3.2).
@@ -236,7 +253,7 @@ def test_the_destructive_red_marks_only_destructive_buttons() -> None:
 def test_korean_text_wraps_by_word_and_identifiers_anywhere() -> None:
     body = _rules_for("body")[0]
     font = dict(body).get("font", "")
-    assert font.endswith('"Pretendard Std Variable", system-ui, sans-serif'), font
+    assert font.endswith(f'"{FONT_FAMILY}", system-ui, sans-serif'), font
     assert ("word-break", "keep-all") in body
     assert ("overflow-wrap", "anywhere") in _rules_for("code")[0]
 
@@ -379,14 +396,42 @@ def test_inline_code_runs_by_its_hash_alone() -> None:
     assert not re.search(r"""setAttribute\(\s*["'](?:style|on[a-z]+)["']""", page_code())
 
 
-def test_the_only_thing_the_stylesheet_loads_is_the_bundled_font() -> None:
+def test_the_only_things_the_stylesheet_loads_are_the_bundled_fonts() -> None:
     """EXTERNAL_URL_PATTERN reads src/href/action attributes; a CSS url() is none of them."""
-    assert len(re.findall(r"url\(", CONSOLE_PAGE_HTML, re.IGNORECASE)) == 1
-    font_face = dict(_rules_for("@font-face")[0])
-    assert font_face["font-family"] == '"Pretendard Std Variable"'
-    assert font_face["src"] == f'url("{CONSOLE_FONT_PATH}") format("woff2")'
-    assert font_face["font-weight"] == "45 920"
-    assert font_face["font-display"] == "swap"
+    assert len(re.findall(r"url\(", CONSOLE_PAGE_HTML, re.IGNORECASE)) == len(FONT_FACES)
+    assert "@import" not in CSS
+    faces = [dict(declarations) for declarations in _rules_for("@font-face")]
+    expected = [
+        {
+            "font-family": f'"{FONT_FAMILY}"',
+            "src": f'url("{CONSOLE_FONT_PATHS[name]}") format("woff2")',
+            "font-weight": weight,
+            "font-display": "swap",
+            "unicode-range": unicode_range,
+        }
+        for name, (weight, unicode_range) in FONT_FACES.items()
+    ]
+    assert faces == expected
+
+
+def test_every_weight_the_page_asks_for_is_one_the_bundled_font_has() -> None:
+    """A weight with no file is drawn with another, and a bold one can be smeared out of the
+    regular (font-synthesis). So the stylesheet names only the bundled weights, and what the
+    browser would make bold on its own is given one of them."""
+    bundled = {weight for weight, _ in FONT_FACES.values()}
+    asked = [
+        (selector, value)
+        for _, selector, declarations in _css_rules()
+        for name, value in declarations
+        if name == "font-weight" and selector != "@font-face"
+    ]
+    assert asked, "the stylesheet sets no weight at all"
+    for selector, value in asked:
+        assert value in bundled, f"{selector} asks for weight {value}"
+    weighted = {part.strip() for selector, _ in asked for part in selector.split(",")}
+    for tag in BOLD_BY_DEFAULT:
+        if re.search(rf"<{tag}\b", STATIC_MARKUP):
+            assert tag in weighted, f"<{tag}> keeps the browser's own bold"
 
 
 def test_the_empty_key_list_says_how_to_get_a_first_key() -> None:

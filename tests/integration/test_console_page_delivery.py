@@ -1,4 +1,4 @@
-"""What the whole gateway sends with the console page and its font.
+"""What the whole gateway sends with the console page and its fonts.
 
 The unit tests in tests/unit/test_console_font_route.py build a bare app around the console
 router. These run the real one, Redis included, so the router-level Origin check, a real
@@ -8,8 +8,8 @@ sign-in cookie and every other router mounted beside it are in the path.
 from __future__ import annotations
 
 from llm_auth_gateway.console_sessions import SESSION_COOKIE_NAME
-from llm_auth_gateway.page import CONSOLE_FONT_PATH
-from llm_auth_gateway.routers.console import CONSOLE_FONT_BYTES
+from llm_auth_gateway.page import CONSOLE_FONT_PATHS
+from llm_auth_gateway.routers.console import CONSOLE_FONTS
 
 from tests.integration.test_console_keys import sign_in
 from tests.integration.test_console_origin import without_origin
@@ -44,18 +44,19 @@ def test_the_console_page_refuses_to_be_framed(app_client) -> None:
     )
 
 
-def test_the_font_is_served_to_a_browser_that_is_not_signed_in(app_client) -> None:
+def test_the_fonts_are_served_to_a_browser_that_is_not_signed_in(app_client) -> None:
     # AC-22 / AC-19. A font request carries no Origin either.
     client, _upstream, _settings = app_client
 
-    with without_origin(client):
-        response = client.get(CONSOLE_FONT_PATH)
+    for name, path in CONSOLE_FONT_PATHS.items():
+        with without_origin(client):
+            response = client.get(path)
 
-    assert response.status_code == 200, response.text
-    assert response.content == CONSOLE_FONT_BYTES
-    for name, value in EXPECTED_FONT_HEADERS.items():
-        assert response.headers.get(name) == value, name
-    assert "set-cookie" not in response.headers
+        assert response.status_code == 200, response.text
+        assert response.content == CONSOLE_FONTS[name], path
+        for header, value in EXPECTED_FONT_HEADERS.items():
+            assert response.headers.get(header) == value, f"{path}: {header}"
+        assert "set-cookie" not in response.headers, path
 
 
 def test_the_font_route_leaves_a_signed_in_session_alone(app_client) -> None:
@@ -64,13 +65,14 @@ def test_the_font_route_leaves_a_signed_in_session_alone(app_client) -> None:
     client, _upstream, _settings = app_client
     sign_in(client)
 
-    with without_origin(client):
-        response = client.get(CONSOLE_FONT_PATH)
+    for name, path in CONSOLE_FONT_PATHS.items():
+        with without_origin(client):
+            response = client.get(path)
 
-    assert SESSION_COOKIE_NAME in response.request.headers.get("cookie", ""), (
-        "the font request went out without the session cookie, so this test proves nothing"
-    )
-    assert response.status_code == 200, response.text
-    assert response.content == CONSOLE_FONT_BYTES
-    assert "set-cookie" not in response.headers
+        assert SESSION_COOKIE_NAME in response.request.headers.get("cookie", ""), (
+            "the font request went out without the session cookie, so this test proves nothing"
+        )
+        assert response.status_code == 200, response.text
+        assert response.content == CONSOLE_FONTS[name], path
+        assert "set-cookie" not in response.headers, path
     assert client.get("/console/session").status_code == 200

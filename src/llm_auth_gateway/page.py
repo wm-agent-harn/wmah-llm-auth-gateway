@@ -10,10 +10,20 @@ from llm_auth_gateway.schemas import (
 )
 
 
-# The bundled Pretendard Std file, served by routers/console.py. The version is part of the
-# path because the response is cached as immutable: a new file needs a new URL, a new row in
-# data/fonts/PretendardStd.NOTICE.md and a new hash, all in one change.
-CONSOLE_FONT_PATH: Final = "/console/fonts/pretendard-std-1.3.9.woff2"
+# The bundled IBM Plex Sans KR files, served by routers/console.py. The version is part of the
+# path because the responses are cached as immutable: new files need a new path, new rows in
+# data/fonts/IBMPlexSansKR.NOTICE.md and new hashes, all in one change.
+CONSOLE_FONT_BASE_PATH: Final = "/console/fonts/ibm-plex-sans-kr-5.3.0"
+# Each file, under the name it has in the package, and the path it is served at.
+CONSOLE_FONT_PATHS: Final = {
+    name: f"{CONSOLE_FONT_BASE_PATH}/{name}"
+    for name in (
+        "ibm-plex-sans-kr-korean-400-normal.woff2",
+        "ibm-plex-sans-kr-korean-600-normal.woff2",
+        "ibm-plex-sans-kr-latin-400-normal.woff2",
+        "ibm-plex-sans-kr-latin-600-normal.woff2",
+    )
+}
 
 # A key with this many days or fewer left is badged 만료 임박. The admin app uses the same
 # number (admin-ui/src/lib/constants.ts EXPIRING_SOON_DAYS), and a unit test holds the two
@@ -32,7 +42,7 @@ CONSOLE_EXPIRING_SOON_DAYS: Final = 7
 # style of its own; textContent-only rendering is what keeps a crafted label from becoming
 # markup in the first place.
 #
-# The password-policy numbers, the expiry threshold and the font path are placeholders
+# The password-policy numbers, the expiry threshold and the fonts' path are placeholders
 # substituted below rather than interpolated: this body is mostly JavaScript, and an f-string
 # would have to escape every brace in it. The CSP is a placeholder too, filled in last with
 # CONSOLE_PAGE_CSP, whose two hashes are taken from the page those substitutions produce.
@@ -45,7 +55,13 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       content="__CONSOLE_CSP__">
 <title>LAG 개발자 콘솔</title>
 <style>
-  @font-face { font-family: "Pretendard Std Variable"; src: url("__CONSOLE_FONT_PATH__") format("woff2"); font-weight: 45 920; font-display: swap; }
+  /* The ranges say which file draws what. The Latin one is the package's own (its
+     unicode.json); the Korean files hold the same Latin glyphs again, so theirs names only what
+     they hold beyond it. A character outside both falls back to the system font. */
+  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-latin-600-normal.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-korean-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3; }
+  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-korean-600-normal.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3; }
   /* Palette B. Every themed colour is declared twice: a plain light value first, then
      light-dark(). A browser without light-dark() drops the second declaration while parsing
      and keeps the first, so the page degrades to the light theme instead of to no colour.
@@ -68,14 +84,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   /* Font sizes are in rem, never px: a reader who sets a larger default text size (1.4.4,
      text only, no zoom) gets every line larger, not only the rem-sized ones. 15px by default. */
   body {
-    margin: 0; font: .9375rem/1.5 "Pretendard Std Variable", system-ui, sans-serif;
+    margin: 0; font: .9375rem/1.5 "IBM Plex Sans KR", system-ui, sans-serif;
     word-break: keep-all; overflow-wrap: break-word;
     background: #FFFFFF; background: light-dark(#FFFFFF, #0E141D);
     color: #0F1720; color: light-dark(#0F1720, #E6EBF2);
   }
+  /* The bundled font has two weights, so every weight on this page is 400 or 600. What the
+     browser makes bold on its own (700) is set to 600 here, and no weight is synthesised. */
+  h1, h2, strong, th { font-weight: 600; }
   /* Not sticky or fixed: a bar that stays on screen can cover the focused control (2.4.11). */
   .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; padding: .75rem 2rem; background: #16202E; color: #FFFFFF; }
-  .brand { margin: 0; font-size: 1.1rem; font-weight: 700; }
+  .brand { margin: 0; font-size: 1.1rem; }
   .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; color: #C9D3E0; }
   .session-bar strong { color: #FFFFFF; overflow-wrap: anywhere; }
   .topbar button { background: #16202E; color: #FFFFFF; border-color: #8A99AD; }
@@ -85,10 +104,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      the fieldset grows to the table's intrinsic width, the scroll container inside it
      never becomes narrower than its content, and overflow-x has nothing to do. */
   fieldset { border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 10px; margin: 0 0 1.5rem; padding: 1rem 1rem 1.25rem; min-width: 0; }
-  legend { padding: 0 .4rem; font-weight: 700; }
+  legend { padding: 0 .4rem; font-weight: 600; }
   #login-panel { max-width: 28rem; }
   .panel { border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 10px; margin: 0 0 1.5rem; }
-  .panel summary { cursor: pointer; padding: .75rem 1.25rem; font-weight: 700; }
+  .panel summary { cursor: pointer; padding: .75rem 1.25rem; font-weight: 600; }
   .panel-body { padding: 0 1.25rem 1.25rem; }
   label { display: block; margin: .75rem 0 .25rem; font-size: .85rem; font-weight: 600; }
   input { font: inherit; padding: .45rem .6rem; width: 100%; max-width: 24rem; box-sizing: border-box; border-radius: 6px; border: 1px solid; border-color: #5A6472; border-color: light-dark(#5A6472, #7C8899); background: #FFFFFF; background: light-dark(#FFFFFF, #0E141D); color: inherit; }
@@ -103,7 +122,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   :focus-visible { outline: 2px solid; outline-color: #2E5BFF; outline-color: light-dark(#2E5BFF, #6584FF); outline-offset: 2px; }
   table { border-collapse: collapse; width: 100%; margin-top: .25rem; }
   th, td { border-bottom: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); padding: .45rem .5rem; text-align: left; vertical-align: middle; font-size: .85rem; }
-  th { font-weight: 600; white-space: nowrap; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
+  th { white-space: nowrap; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
   /* A kid is one token, and broken across lines it reads as several. It stays on one line;
      the table already scrolls inside its own region (.table-scroll below), so a long kid
      widens the table, never the page. The compact cells and row button below are what let
@@ -113,7 +132,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   .expiry-date { white-space: nowrap; }
   .expiry-left { display: block; white-space: nowrap; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
   /* Status badges: a shape and a word. The word carries the meaning (1.4.1); the shape is
-     drawn here rather than loaded, so the page still fetches nothing but its font, and its
+     drawn here rather than loaded, so the page still fetches nothing but its fonts, and its
      span is aria-hidden so the word is read once. No status is red: red stays on the
      destructive buttons. */
   .badge { display: inline-flex; align-items: center; gap: .3rem; padding: .1rem .5rem .1rem .4rem; border: 1px solid; border-radius: 999px; font-size: .8rem; font-weight: 600; white-space: nowrap; }
@@ -150,7 +169,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   #copy-status { margin: 0; padding: .5rem 1rem 1rem; font-size: .85rem; color: #C9D3E0; }
   /* Show password: the box itself is 24 by 24 CSS px (2.5.8), and its label widens the target. */
   .toggle { display: flex; align-items: center; gap: .5rem; margin: .6rem 0 0; }
-  .toggle label { display: inline; margin: 0; font-weight: 500; }
+  .toggle label { display: inline; margin: 0; font-weight: 400; }
   input[type="checkbox"] { flex: none; width: 1.5rem; height: 1.5rem; margin: 0; padding: 0; accent-color: #2E5BFF; accent-color: light-dark(#2E5BFF, #6584FF); }
   /* Revoke confirmation. Outside #app in the markup, so hiding the signed-in view never hides
      an open dialog; showModal() makes the rest of the page inert while it is up. The width
@@ -1067,7 +1086,7 @@ def _inline_source(page: str, tag: str) -> str:
 _CONSOLE_PAGE_FILLED = _CONSOLE_PAGE_TEMPLATE.replace(
     "__PASSWORD_MIN_LENGTH__", str(CONSOLE_PASSWORD_MIN_LENGTH)
 ).replace("__PASSWORD_MAX_LENGTH__", str(CONSOLE_PASSWORD_MAX_LENGTH)).replace(
-    "__CONSOLE_FONT_PATH__", CONSOLE_FONT_PATH
+    "__CONSOLE_FONT_BASE_PATH__", CONSOLE_FONT_BASE_PATH
 ).replace("__CONSOLE_EXPIRING_SOON_DAYS__", str(CONSOLE_EXPIRING_SOON_DAYS))
 
 # The page's policy, in one place for both carriers (#83): the meta element below and the

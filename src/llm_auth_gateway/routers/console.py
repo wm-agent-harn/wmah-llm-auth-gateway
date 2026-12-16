@@ -35,7 +35,12 @@ from llm_auth_gateway.dependencies import (
     get_usage_store,
     get_vault,
 )
-from llm_auth_gateway.page import CONSOLE_FONT_PATH, CONSOLE_PAGE_HEADER_CSP, CONSOLE_PAGE_HTML
+from llm_auth_gateway.page import (
+    CONSOLE_FONT_BASE_PATH,
+    CONSOLE_FONT_PATHS,
+    CONSOLE_PAGE_HEADER_CSP,
+    CONSOLE_PAGE_HTML,
+)
 from llm_auth_gateway.passwords import is_common_password
 from llm_auth_gateway.schemas import (
     ConsoleKeyCreateRequest,
@@ -111,13 +116,13 @@ CONSOLE_PAGE_HEADERS: Final = {
     "X-Frame-Options": "DENY",
 }
 
-# Every answer under /console but the page and its font is about one person's session and
+# Every answer under /console but the page and its fonts is about one person's session and
 # keys -- a one-time secret among them -- so no browser or shared cache may keep it (#83). The
 # page is left out on purpose: it carries nothing of anyone's until its script asks, and
 # no-store would keep it out of the back/forward cache, whose restore pagehide already makes
-# safe (admin-ui/console-e2e/bfcache.spec.ts). The font is immutable by URL.
+# safe (admin-ui/console-e2e/bfcache.spec.ts). The fonts are immutable by URL.
 CONSOLE_NO_STORE: Final = "no-store"
-CONSOLE_NO_STORE_EXEMPT_PATHS: Final = frozenset({router.prefix, CONSOLE_FONT_PATH})
+CONSOLE_NO_STORE_EXEMPT_PATHS: Final = frozenset({router.prefix, *CONSOLE_FONT_PATHS.values()})
 
 
 def _no_store(path: str) -> bool:
@@ -125,7 +130,7 @@ def _no_store(path: str) -> bool:
 
 
 class ConsoleNoStore(SecurityHeaders):
-    """`Cache-Control: no-store` on every answer under /console except the page and its font.
+    """`Cache-Control: no-store` on every answer under /console except the page and its fonts.
 
     Declared once, by path, for the reason the Origin check is declared on the router: a route
     added later inherits it instead of having to remember it. It is middleware rather than a
@@ -143,7 +148,7 @@ class ConsoleNoStore(SecurityHeaders):
     Two answers it does not reach. The 500 for an unhandled exception is rendered by
     Starlette's ServerErrorMiddleware, outside every middleware app.py adds, so it carries no
     no-store -- a plain "Internal Server Error", with nothing of a session or a key in it. And
-    the exemption is by path, not method: the page's and the font's paths are left alone
+    the exemption is by path, not method: the page's and the fonts' paths are left alone
     whatever the method, a 405 included. It also takes app.py to install it -- an app around
     the router alone (tests/unit/test_console_font_route.py) has no no-store.
 
@@ -158,7 +163,7 @@ class ConsoleNoStore(SecurityHeaders):
     rules = (HeaderRule("cache-control", CONSOLE_NO_STORE, _no_store),)
 
 
-CONSOLE_FONT_RESOURCE: Final = "data/fonts/PretendardStdVariable.woff2"
+CONSOLE_FONT_RESOURCE_DIR: Final = "data/fonts"
 CONSOLE_FONT_MEDIA_TYPE: Final = "font/woff2"
 # The path carries the file's version, so the bytes behind one URL never change: a year, and
 # immutable so a reload does not revalidate.
@@ -167,11 +172,13 @@ CONSOLE_FONT_HEADERS: Final = {
     "Cache-Control": f"public, max-age={CONSOLE_FONT_MAX_AGE_SECONDS}, immutable",
     "X-Content-Type-Options": "nosniff",
 }
-# Read once, here. A packaging mistake that drops the file stops the gateway at import --
-# the same fail-fast as the common-password list -- instead of a console that 500s on a font.
-CONSOLE_FONT_BYTES: Final = (
-    files("llm_auth_gateway").joinpath(CONSOLE_FONT_RESOURCE).read_bytes()
-)
+# Each font's name and its bytes, read once, here. A packaging mistake that drops a file stops
+# the gateway at import -- the same fail-fast as the common-password list -- instead of a
+# console that 500s on a font.
+CONSOLE_FONTS: Final = {
+    name: files("llm_auth_gateway").joinpath(CONSOLE_FONT_RESOURCE_DIR, name).read_bytes()
+    for name in CONSOLE_FONT_PATHS
+}
 
 ModelT = TypeVar("ModelT", bound=BaseModel)
 
@@ -344,14 +351,19 @@ async def console_page() -> HTMLResponse:
     return HTMLResponse(CONSOLE_PAGE_HTML, headers=CONSOLE_PAGE_HEADERS)
 
 
-# No parameters, on purpose: the session cookie's path is /console, so the browser sends it
-# with this request too, and a handler with no request in reach cannot read it. Nothing here
-# touches a session, a cookie, the audit ledger or the usage store.
-@router.get(CONSOLE_FONT_PATH.removeprefix(router.prefix), include_in_schema=False)
-async def console_font() -> Response:
-    return Response(
-        CONSOLE_FONT_BYTES, media_type=CONSOLE_FONT_MEDIA_TYPE, headers=CONSOLE_FONT_HEADERS
-    )
+# The file name and nothing else, on purpose: the session cookie's path is /console, so the
+# browser sends it with this request too, and a handler with no request in reach cannot read
+# it. The name is only looked up among the fonts read above, never in the file system, so any
+# other name is a 404. Nothing here touches a session, a cookie, the audit ledger or the usage
+# store.
+@router.get(
+    f"{CONSOLE_FONT_BASE_PATH.removeprefix(router.prefix)}/{{name}}", include_in_schema=False
+)
+async def console_font(name: str) -> Response:
+    body = CONSOLE_FONTS.get(name)
+    if body is None:
+        raise _error_response(status.HTTP_404_NOT_FOUND, {"error": "font_not_found"})
+    return Response(body, media_type=CONSOLE_FONT_MEDIA_TYPE, headers=CONSOLE_FONT_HEADERS)
 
 
 @router.get("/session", response_model=ConsoleSessionResponse)
