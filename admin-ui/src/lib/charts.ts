@@ -2,9 +2,15 @@
 // the period, the points and the zone in.
 
 import type { Period } from "@/lib/api"
-import type { HistogramBucket, UsageBucket, UsageSeries } from "@/lib/api-types"
+import type {
+  HistogramBucket,
+  UsageBucket,
+  UsagePoint,
+  UsageSeries,
+} from "@/lib/api-types"
 import {
   HOURLY_BUCKET_MAX_HOURS,
+  LOW_SUCCESS_RATE_PERCENT,
   MAX_CHART_BUCKETS,
   SIX_HOUR_BUCKET_MAX_DAYS,
   UI_LOCALE,
@@ -118,6 +124,46 @@ export function successRatePercent(row: {
 }): number | null {
   if (row.requests <= 0) return null
   return (row.successes / row.requests) * 100
+}
+
+/** Whether an error rate is as bad as a ranking row marked 낮음: the success rate it leaves
+ * is below LOW_SUCCESS_RATE_PERCENT. */
+export function isHighErrorRate(rate: number): boolean {
+  return 100 - rate < LOW_SUCCESS_RATE_PERCENT
+}
+
+/** Every bucket added up. The period's error rate is errorRatePercent of this — failures over
+ * requests — and not the mean of the buckets' rates, which would weigh a bucket of one
+ * request like one of a thousand. */
+export function usageTotals(
+  points: readonly UsagePoint[]
+): Omit<UsagePoint, "start"> {
+  const totals = { requests: 0, successes: 0, total_tokens: 0 }
+  for (const point of points) {
+    totals.requests += point.requests
+    totals.successes += point.successes
+    totals.total_tokens += point.total_tokens
+  }
+  return totals
+}
+
+/** A period's total as an average per bucket length: per hour or per day of the period
+ * itself, not per bucket drawn — the first and last buckets can stick out of it. */
+export function averagePerBucket(
+  total: number,
+  period: Period,
+  bucket: UsageBucket
+): number {
+  return total / (periodHours(period) / BUCKET_HOURS[bucket])
+}
+
+/** The index of the largest value, the first on a tie; -1 when every value is a gap. */
+export function peakIndex(values: readonly (number | null)[]): number {
+  let peak = -1
+  values.forEach((value, index) => {
+    if (value !== null && (peak < 0 || value > values[peak]!)) peak = index
+  })
+  return peak
 }
 
 // The categorical colours of the per-key trend, in the order free ones are handed out.

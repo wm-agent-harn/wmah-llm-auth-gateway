@@ -8,12 +8,13 @@ import { ExportLink, PageHeader, RefreshButton } from "@/components/page-header"
 import {
   isPeriodComplete,
   PeriodPicker,
+  SEGMENT,
+  SEGMENT_TRACK,
   type PeriodChoice,
 } from "@/components/period-fields"
 import { KeyTrends } from "@/components/key-trends"
 import { UsageTrends } from "@/components/usage-trends"
 import { Button } from "@/components/ui/button"
-import { Card, CardContent } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
   Table,
@@ -23,7 +24,11 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
-import { usageSummaryExportUrl, type Period } from "@/lib/api"
+import {
+  EMPTY_KEY_FILTERS,
+  usageSummaryExportUrl,
+  type Period,
+} from "@/lib/api"
 import type { SummaryBy, UsageSummary } from "@/lib/api-types"
 import { successRatePercent, usageBucket } from "@/lib/charts"
 import {
@@ -33,7 +38,7 @@ import {
 } from "@/lib/constants"
 import { formatCount } from "@/lib/format"
 import { presetChoice, searchPeriod } from "@/lib/period"
-import { queryKeys } from "@/lib/query"
+import { keyListQuery, queryKeys } from "@/lib/query"
 import { barPercent } from "@/lib/usage"
 import { cn } from "@/lib/utils"
 import { browserTimeZone } from "@/lib/time-zone"
@@ -47,10 +52,8 @@ const BY_CHOICES: { value: SummaryBy; label: string; column: string }[] = [
 type Search = { period: Period; by: SummaryBy }
 
 /**
- * A count drawn as a bar in its own track: the bar is the share of the column's largest
- * value, and the number sits just past its tip, outside it — the track keeps room on the
- * right for that number, so no bar is shortened to fit its label. 12px thick, rounded at
- * the data end only. The bar repeats the number, so it is hidden from screen readers.
+ * A count with a bar before it: the share of the column's largest value, in a track as long
+ * as that value. The bar repeats the number, so it is hidden from screen readers.
  */
 function BarCell({
   value,
@@ -63,18 +66,18 @@ function BarCell({
 }) {
   const percent = barPercent(value, max)
   return (
-    <TableCell className="min-w-44">
-      <div className="relative mr-20 h-6">
+    <TableCell>
+      <div className="flex items-center gap-2.5">
         <div
           aria-hidden="true"
-          className="absolute top-1.5 left-0 h-3 rounded-r-[4px] bg-chart-series"
-          style={{ width: `${percent}%`, minWidth: value > 0 ? 2 : 0 }}
-        />
-        <span
-          data-column={column}
-          className="absolute top-0.5 ml-1.5 text-xs whitespace-nowrap tabular-nums"
-          style={{ left: `${percent}%` }}
+          className="h-2 w-36 shrink-0 overflow-hidden rounded-full bg-secondary"
         >
+          <div
+            className="h-full rounded-full bg-chart-series"
+            style={{ width: `${percent}%`, minWidth: value > 0 ? 2 : 0 }}
+          />
+        </div>
+        <span data-column={column} className="tabular-nums">
           {formatCount(value)}
         </span>
       </div>
@@ -82,37 +85,27 @@ function BarCell({
   )
 }
 
-/** Successes over requests, with a thin meter; below LOW_SUCCESS_RATE_PERCENT it says so
- * in words and an icon as well as colour. */
+/** Successes over requests; below LOW_SUCCESS_RATE_PERCENT it says so in words and an icon as
+ * well as colour. */
 function SuccessCell({ row }: { row: UsageSummary["rows"][number] }) {
   const rate = successRatePercent(row)
   const low = rate !== null && rate < LOW_SUCCESS_RATE_PERCENT
   return (
-    <TableCell className="min-w-32">
+    <TableCell>
       <div
         data-low-success={low || undefined}
-        className={cn("flex flex-col gap-1", low && "text-status-warn")}
+        className={cn("flex flex-col", low && "text-status-warn")}
       >
-        <span className="flex items-center gap-1 font-medium tabular-nums">
-          {low && <TriangleAlertIcon aria-hidden="true" className="size-3.5" />}
+        <span
+          className={cn(
+            "flex items-center gap-1.5 tabular-nums",
+            low && "font-medium"
+          )}
+        >
+          {low && <TriangleAlertIcon aria-hidden="true" className="size-4" />}
           {rate === null ? "—" : `${rate.toFixed(1)}%`}
           {low && <span>낮음</span>}
         </span>
-        <div
-          aria-hidden="true"
-          className={cn(
-            "h-1.5 w-full max-w-28 overflow-hidden rounded-full",
-            low ? "bg-status-warn/20" : "bg-chart-series/15"
-          )}
-        >
-          <div
-            className={cn(
-              "h-full rounded-full",
-              low ? "bg-status-warn" : "bg-chart-series"
-            )}
-            style={{ width: `${rate ?? 0}%` }}
-          />
-        </div>
         <span className="text-xs text-muted-foreground tabular-nums">
           성공 <span data-column="successes">{formatCount(row.successes)}</span>
           건
@@ -150,7 +143,10 @@ export function UsageView() {
       bucket ?? "day",
       timeZone ?? ""
     ),
-    queryFn: () => api.usageTimeseries(applied.period, bucket!, timeZone!),
+    queryFn: async () => ({
+      ...(await api.usageTimeseries(applied.period, bucket!, timeZone!)),
+      period: applied.period,
+    }),
     enabled: bucket !== null,
     // A new period redraws over the last one, dimmed, instead of flashing a skeleton.
     placeholderData: keepPreviousData,
@@ -168,6 +164,13 @@ export function UsageView() {
     placeholderData: keepPreviousData,
   })
 
+  // Whose key a kid is, from the list the sidebar already reads for its count: this only looks
+  // at that cache entry and never sends the read itself.
+  const keyList = useQuery({
+    ...keyListQuery(api, EMPTY_KEY_FILTERS),
+    enabled: false,
+  })
+
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!isPeriodComplete(choice.period)) return
@@ -180,6 +183,12 @@ export function UsageView() {
   const rows = summary.data?.rows ?? []
   const maxRequests = Math.max(0, ...rows.map((row) => row.requests))
   const maxTokens = Math.max(0, ...rows.map((row) => row.total_tokens))
+  const byKid = summary.data?.by === "kid"
+  const holders = new Map(
+    byKid
+      ? keyList.data?.keys.map((key) => [key.kid, `${key.owner} · ${key.team}`])
+      : []
+  )
   const shownBy = BY_CHOICES.find((item) => item.value === summary.data?.by)
   return (
     <div className="flex flex-col gap-5">
@@ -201,57 +210,49 @@ export function UsageView() {
         {/* The summary on screen, every row of it, not the fields being edited. */}
         <ExportLink href={usageSummaryExportUrl(applied.period, applied.by)} />
       </PageHeader>
-      <Card>
-        <CardContent>
-          <form
-            onSubmit={submit}
-            aria-label="사용량 집계"
-            className="flex flex-col gap-4"
-          >
-            <PeriodPicker
-              idPrefix="usage"
-              value={choice}
-              onChange={setChoice}
-            />
-            {/* How the rows are grouped, not which rows: kept apart from the period. */}
-            <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-end sm:justify-between">
-              <fieldset className="flex flex-col gap-2">
-                <legend className="mb-2 text-sm font-medium">집계 기준</legend>
-                <div className="inline-flex w-fit gap-0.5 rounded-md border border-input bg-card p-0.5">
-                  {BY_CHOICES.map((item) => (
-                    <label
-                      key={item.value}
-                      className="relative inline-flex h-8 items-center rounded-md px-3 text-sm text-muted-foreground has-checked:bg-accent has-checked:font-medium has-checked:text-accent-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring pointer-coarse:h-10"
-                    >
-                      <input
-                        type="radio"
-                        name="usage-by"
-                        value={item.value}
-                        checked={by === item.value}
-                        onChange={() => setBy(item.value)}
-                        className="absolute inset-0 cursor-pointer appearance-none rounded-md opacity-0"
-                      />
-                      {item.label}
-                    </label>
-                  ))}
-                </div>
-              </fieldset>
-              <Button
-                type="submit"
-                disabled={!isPeriodComplete(choice.period)}
-                className="self-start sm:self-auto pointer-coarse:h-11"
+      <form
+        onSubmit={submit}
+        aria-label="사용량 집계"
+        className="flex flex-wrap items-center gap-3"
+      >
+        <PeriodPicker idPrefix="usage" value={choice} onChange={setChoice}>
+          {/* How the rows are grouped, not which rows: a group of its own. */}
+          <fieldset className={SEGMENT_TRACK}>
+            <legend className="sr-only">집계 기준</legend>
+            {BY_CHOICES.map((item) => (
+              <label
+                key={item.value}
+                className={cn(
+                  SEGMENT,
+                  "relative inline-flex items-center has-checked:bg-accent has-checked:font-medium has-checked:text-accent-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring"
+                )}
               >
-                <SearchIcon data-icon="inline-start" />
-                집계
-              </Button>
-            </div>
-          </form>
-        </CardContent>
-      </Card>
+                <input
+                  type="radio"
+                  name="usage-by"
+                  value={item.value}
+                  checked={by === item.value}
+                  onChange={() => setBy(item.value)}
+                  className="absolute inset-0 cursor-pointer appearance-none rounded-sm opacity-0"
+                />
+                {item.label}
+              </label>
+            ))}
+          </fieldset>
+        </PeriodPicker>
+        <Button
+          type="submit"
+          disabled={!isPeriodComplete(choice.period)}
+          className="ml-auto self-end pointer-coarse:h-11"
+        >
+          <SearchIcon data-icon="inline-start" />
+          집계
+        </Button>
+      </form>
       {bucket === null && <NoChartNotice timeZone={timeZone} />}
       {trend.isError && <ErrorAlert error={trend.error} />}
       {bucket !== null && trend.isPending && (
-        <Skeleton className="h-80 w-full" />
+        <Skeleton className="h-64 w-full" />
       )}
       {trend.isSuccess && bucket !== null && (
         <UsageTrends
@@ -289,8 +290,21 @@ export function UsageView() {
                 <TableBody>
                   {rows.map((row) => (
                     <TableRow key={row.key} data-usage-key={row.key}>
-                      <TableCell className="font-mono text-xs">
-                        {row.key}
+                      <TableCell>
+                        <span
+                          className={cn(byKid && "font-mono text-[0.8rem]")}
+                        >
+                          {row.key}
+                        </span>
+                        {/* A kid the list does not hold is shown by itself. */}
+                        {holders.has(row.key) && (
+                          <span
+                            data-column="holder"
+                            className="block text-xs text-muted-foreground"
+                          >
+                            {holders.get(row.key)}
+                          </span>
+                        )}
                       </TableCell>
                       <BarCell
                         value={row.requests}

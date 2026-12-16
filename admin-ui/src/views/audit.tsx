@@ -188,11 +188,13 @@ export function AuditView() {
             aria-label="감사 검색"
             className="flex flex-col gap-4"
           >
-            <PeriodPicker
-              idPrefix="audit"
-              value={choice}
-              onChange={setChoice}
-            />
+            <div className="flex flex-wrap items-center gap-3">
+              <PeriodPicker
+                idPrefix="audit"
+                value={choice}
+                onChange={setChoice}
+              />
+            </div>
             <div className="flex flex-col gap-3 border-t pt-4 md:flex-row md:items-start md:justify-between">
               <FilterChips
                 label="감사 필터"

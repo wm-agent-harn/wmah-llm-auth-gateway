@@ -55,6 +55,20 @@ const SMALL_PERCENT_FORMAT = new Intl.NumberFormat(UI_LOCALE, {
   maximumSignificantDigits: 2,
 })
 
+// "191", "5.7", "0.71": whole from ten up, two significant digits below — for a figure that
+// is an average, where more digits would claim more than it says.
+const AVERAGE_FORMAT = new Intl.NumberFormat(UI_LOCALE, {
+  maximumFractionDigits: 0,
+  maximumSignificantDigits: 2,
+  roundingPriority: "morePrecision",
+})
+// "295만", "41만", "1.2천": compact with no more digits than that, for a large figure and for
+// the value above a bar.
+const SHORT_FORMAT = new Intl.NumberFormat(UI_LOCALE, {
+  notation: "compact",
+  useGrouping: true,
+})
+
 export function formatTimestamp(iso: string | null): string {
   return formatWith(TIMESTAMP_FORMAT, iso)
 }
@@ -92,6 +106,15 @@ export function formatCount(value: number): string {
 /** A large number shortened the Korean way (1.2만), for axis ticks and bar tips. */
 export function formatCompact(value: number): string {
   return COMPACT_FORMAT.format(value)
+}
+
+export function formatAverage(value: number): string {
+  return AVERAGE_FORMAT.format(value)
+}
+
+/** A large number in as few digits as it can be told by: 2,950,000 is "295만". */
+export function formatShort(value: number): string {
+  return SHORT_FORMAT.format(value)
 }
 
 /** A percentage, e.g. "12.5%", "0.25%", "100%". */

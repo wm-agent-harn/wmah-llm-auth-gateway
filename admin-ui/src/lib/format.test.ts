@@ -3,8 +3,10 @@ import { describe, expect, it } from "vitest"
 import { EXPIRING_SOON_DAYS } from "@/lib/constants"
 import {
   formatActor,
+  formatAverage,
   formatPercent,
   formatRemaining,
+  formatShort,
   formatTimeAgo,
   isExpiringSoon,
   lastHours,
@@ -78,6 +80,24 @@ describe("formatPercent", () => {
     expect(formatPercent(33.333)).toBe("33.3%")
     expect(formatPercent(100)).toBe("100%")
     expect(formatPercent(0)).toBe("0%")
+  })
+})
+
+describe("formatAverage and formatShort", () => {
+  it("an average is whole from ten up and keeps two digits below", () => {
+    expect([190.57, 2211.4, 5.714, 0.714, 0].map(formatAverage)).toEqual([
+      "191",
+      "2,211",
+      "5.7",
+      "0.71",
+      "0",
+    ])
+  })
+
+  it("a large figure is told in as few digits as it can be", () => {
+    expect(
+      [350, 1300, 412_000, 2_950_000, 11_550_000].map(formatShort)
+    ).toEqual(["350", "1.3천", "41만", "295만", "1,155만"])
   })
 })
 

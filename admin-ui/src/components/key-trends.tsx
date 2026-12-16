@@ -31,7 +31,7 @@ import { cn } from "@/lib/utils"
 
 // Drawing geometry of this chart only, in CSS pixels.
 const RIGHT = 12 // room for the end dots; no names at the line ends
-const CHART_HEIGHT = 168
+const CHART_HEIGHT = 200
 const TOOLTIP_WIDTH = 200
 // An x label centred this close to the right edge would be cut: it ends there instead.
 const EDGE_LABEL_PX = 24
@@ -147,7 +147,7 @@ export function KeyTrends({
       className="flex flex-col gap-3 card-surface p-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 id={titleId} className="text-sm font-semibold">
+        <h2 id={titleId} className="text-[0.95rem] font-semibold">
           키별 요청 추이
         </h2>
         <p className="text-xs text-muted-foreground">
