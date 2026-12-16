@@ -28,8 +28,7 @@ from tests.security.test_console_page_invariants import (
 BRAND = "LAG 개발자 콘솔"
 EMPTY_STATE = "아직 key가 없습니다. 새 API key 발급에서 첫 key를 만드세요."
 BUSY = "console이 바쁩니다. 잠시 후 다시 시도하세요."
-TOP_BAR_COLOUR = "#16202E"
-DESTRUCTIVE_RED = "#C4320A"
+DESTRUCTIVE_RED = "#C81E1E"
 # The policy before the font route, plus exactly the one directive the font needs. script-src
 # and style-src are not written here: each is the hash of the page's one inline element, and
 # _inline_hash_source computes it from the delivered page.
@@ -61,8 +60,10 @@ FONT_FACES = {
 }
 # What a browser's own stylesheet makes bold (700), a weight the bundled font does not have.
 BOLD_BY_DEFAULT = ("b", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "th")
-# Surfaces that are the same dark in both themes; their selectors name one of these.
-FIXED_SURFACES = (".topbar", ".brand", ".session-bar")
+# The rule every card shares, and the parts of the top bar, which is the same surface.
+CARD = "fieldset, .panel, dialog"
+TOP_BAR_PARTS = (".topbar", ".brand", ".session-bar")
+COLOUR_PROPERTIES = {"color", "background", "border-color", "outline-color"}
 # Anything that would let the visual order part from the DOM order (2.4.3, 1.3.2).
 REORDERING_PROPERTIES = {
     "order",
@@ -196,25 +197,33 @@ def test_every_themed_colour_has_a_light_fallback() -> None:
     assert themed, "the page has no themed colour at all"
 
 
-def test_the_top_bar_is_one_fixed_dark_surface_that_does_not_follow_the_scroll() -> None:
-    """The same #16202E in both themes, so its colours are plain and never light-dark().
+def test_the_top_bar_is_a_card_surface_that_follows_the_theme() -> None:
+    """The cards' own surface in both themes, closed by a bottom border (#99).
 
-    Not sticky or fixed, anywhere: a bar that stays on screen is what can cover a focused
-    control (2.4.11), and leaving it in the flow keeps that criterion met by construction.
+    No colour in it is left plain: one that did not follow the theme would be read against a
+    surface that does.
     """
-    assert ("background", TOP_BAR_COLOUR) in [
-        (name, value.upper()) for name, value in _rules_for(".topbar")[0]
-    ]
-    fixed = [
+    bar = _rules_for(".topbar")[0]
+    surface = [value for name, value in _rules_for(CARD)[0] if name == "background"]
+    assert len(surface) == 2, "the card has no themed background"
+    assert [value for name, value in bar if name == "background"] == surface
+    assert ("border-bottom", "1px solid") in bar
+    parts = [
         (selector, declarations)
         for _, selector, declarations in _css_rules()
-        if any(surface in selector for surface in FIXED_SURFACES)
+        if any(part in selector for part in TOP_BAR_PARTS)
     ]
-    assert fixed
-    for selector, declarations in fixed:
-        assert not any("light-dark(" in value for _, value in declarations), (
-            f"{selector} is part of the fixed dark top bar but follows the theme"
-        )
+    assert len(parts) >= len(TOP_BAR_PARTS)
+    for selector, declarations in parts:
+        # Later declarations win, so the last one of each property is what is drawn.
+        for name, value in dict(declarations).items():
+            if name in COLOUR_PROPERTIES:
+                assert value.startswith("light-dark("), f"{selector} {name} is {value} in both themes"
+
+
+def test_nothing_on_the_page_follows_the_scroll() -> None:
+    """Not sticky or fixed, anywhere: a bar that stays on screen is what can cover a focused
+    control (2.4.11), and leaving it in the flow keeps that criterion met by construction."""
     for _, selector, declarations in _css_rules():
         for name, value in declarations:
             assert not (name == "position" and value in ("sticky", "fixed")), (

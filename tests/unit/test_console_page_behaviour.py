@@ -28,7 +28,6 @@ from tests.security.test_console_page_invariants import (
     page_code,
 )
 from tests.security.test_console_page_presentation import (
-    TOP_BAR_COLOUR,
     _css_rules,
     _function_body,
     _rules_for,
@@ -52,6 +51,9 @@ COPIED_LABEL = "복사됨"
 COPIED = "secret을 클립보드에 복사했습니다."
 COPY_FAILED = "클립보드에 복사하지 못했습니다. secret을 직접 선택해 복사하세요."
 SHOW_PASSWORD = "비밀번호 표시"
+# The one fixed surface on the page, and the focus ring drawn on it.
+SECRET_PANEL_COLOUR = "#1D262C"
+SECRET_PANEL_RING = "#3C86EF"
 
 
 class _TypedInputs(HTMLParser):
@@ -814,7 +816,7 @@ def test_only_two_scripted_writes_touch_the_secret_region() -> None:
 
 
 def test_the_secret_panel_is_one_fixed_dark_surface() -> None:
-    """The same dark in both themes, so -- like the top bar -- no colour on it follows the theme."""
+    """The same dark in both themes, so no colour on it follows the theme."""
     selectors = (".secret-panel", ".secret", "#secret-value", "#copy-status", "#secret-box")
     fixed = [
         (selector, declarations)
@@ -827,8 +829,9 @@ def test_the_secret_panel_is_one_fixed_dark_surface() -> None:
             f"{selector} is part of the fixed dark panel but follows the theme"
         )
     panel = dict(_rules_for(".secret-panel")[0])
-    assert panel.get("background", "").upper() == TOP_BAR_COLOUR
-    assert ("outline-color", "#FFFFFF") in _rules_for(".secret-panel :focus-visible")[0]
+    assert panel.get("background", "").upper() == SECRET_PANEL_COLOUR
+    # The dark theme's ring: the light one the rest of the page shows is for a light surface.
+    assert ("outline-color", SECRET_PANEL_RING) in _rules_for(".secret-panel :focus-visible")[0]
 
 
 # --- AC-43: copy ------------------------------------------------------------------------------

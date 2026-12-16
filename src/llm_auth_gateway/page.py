@@ -62,12 +62,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-latin-600-normal.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
   @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-korean-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3; }
   @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-korean-600-normal.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3; }
-  /* Palette B. Every themed colour is declared twice: a plain light value first, then
-     light-dark(). A browser without light-dark() drops the second declaration while parsing
-     and keeps the first, so the page degrades to the light theme instead of to no colour.
-     A custom property would not do this: it accepts any value, and the failure would only
-     surface where it is used, as an unset colour. The top bar is the one fixed surface -- the
-     same dark in both themes -- so its rules use plain colours only. */
+  /* RentalBooking Blue (#99), the admin app's theme: the values are its tokens' (the table in
+     #98), and the green and amber badges' tints are their status colours mixed into the card.
+     Every themed colour is declared twice: a plain light value first, then light-dark(). A
+     browser without light-dark() drops the second declaration while parsing and keeps the
+     first, so the page degrades to the light theme instead of to no colour. A custom property
+     would not do this: it accepts any value, and the failure would only surface where it is
+     used, as an unset colour. The one-time secret panel is the one fixed surface -- the same
+     dark in both themes -- so its rules use plain colours only. */
   :root { color-scheme: light dark; }
   /* Motion tokens (#90): Carbon productive motion, the same values as the admin app
      (admin-ui/src/index.css), and tests/unit/test_motion_tokens.py holds the two equal. Every
@@ -86,43 +88,47 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   body {
     margin: 0; font: .9375rem/1.5 "IBM Plex Sans KR", system-ui, sans-serif;
     word-break: keep-all; overflow-wrap: break-word;
-    background: #FFFFFF; background: light-dark(#FFFFFF, #0E141D);
-    color: #0F1720; color: light-dark(#0F1720, #E6EBF2);
+    background: #EDF1F5; background: light-dark(#EDF1F5, #0F1418);
+    color: #131314; color: light-dark(#131314, #E8EDF1);
   }
   /* The bundled font has two weights, so every weight on this page is 400 or 600. What the
      browser makes bold on its own (700) is set to 600 here, and no weight is synthesised. */
   h1, h2, strong, th { font-weight: 600; }
   /* Not sticky or fixed: a bar that stays on screen can cover the focused control (2.4.11). */
-  .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; padding: .75rem 2rem; background: #16202E; color: #FFFFFF; }
+  .topbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .5rem 1.5rem; padding: .75rem 2rem; border-bottom: 1px solid; border-color: #D6D9DB; border-color: light-dark(#D6D9DB, #2A3238); background: #FFFFFF; background: light-dark(#FFFFFF, #161D22); }
   .brand { margin: 0; font-size: 1.1rem; }
-  .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; color: #C9D3E0; }
-  .session-bar strong { color: #FFFFFF; overflow-wrap: anywhere; }
-  .topbar button { background: #16202E; color: #FFFFFF; border-color: #8A99AD; }
-  .topbar :focus-visible { outline-color: #FFFFFF; }
+  .session-bar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; color: #415158; color: light-dark(#415158, #9AA9B0); }
+  .session-bar strong { color: #131314; color: light-dark(#131314, #E8EDF1); overflow-wrap: anywhere; }
   main { max-width: 80rem; margin: 0 auto; padding: 1.5rem 2rem 3rem; }
+  /* A card: white on the canvas with a soft shadow in the light theme, a bordered surface in
+     the dark one. The light border is there, transparent, so forced colours still draw it. */
+  fieldset, .panel, dialog { border: 1px solid; border-color: transparent; border-color: light-dark(transparent, #2A3238); border-radius: 8px; background: #FFFFFF; background: light-dark(#FFFFFF, #161D22); box-shadow: 0 1px 2px rgba(19, 19, 20, .06), 0 1px 6px rgba(19, 19, 20, .05); }
   /* min-width:0 defeats the fieldset default of min-inline-size:min-content. Without it
      the fieldset grows to the table's intrinsic width, the scroll container inside it
      never becomes narrower than its content, and overflow-x has nothing to do. */
-  fieldset { border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 10px; margin: 0 0 1.5rem; padding: 1rem 1rem 1.25rem; min-width: 0; }
-  legend { padding: 0 .4rem; font-weight: 600; }
+  fieldset { margin: 0 0 1.5rem; padding: 1rem 1rem 1.25rem; min-width: 0; }
+  /* Floated, a legend is no longer drawn across the fieldset's top edge, half on the card and
+     half on the canvas: it is the card's title. It still names the group. */
+  legend { float: left; width: 100%; padding: 0; margin: 0 0 .5rem; font-weight: 600; }
+  legend + * { clear: both; }
   #login-panel { max-width: 28rem; }
-  .panel { border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 10px; margin: 0 0 1.5rem; }
-  .panel summary { cursor: pointer; padding: .75rem 1.25rem; font-weight: 600; }
-  .panel-body { padding: 0 1.25rem 1.25rem; }
+  .panel { margin: 0 0 1.5rem; }
+  .panel summary { cursor: pointer; padding: .75rem 1rem; font-weight: 600; }
+  .panel-body { padding: 0 1rem 1.25rem; }
   label { display: block; margin: .75rem 0 .25rem; font-size: .85rem; font-weight: 600; }
-  input { font: inherit; padding: .45rem .6rem; width: 100%; max-width: 24rem; box-sizing: border-box; border-radius: 6px; border: 1px solid; border-color: #5A6472; border-color: light-dark(#5A6472, #7C8899); background: #FFFFFF; background: light-dark(#FFFFFF, #0E141D); color: inherit; }
+  input { font: inherit; padding: .45rem .6rem; width: 100%; max-width: 24rem; box-sizing: border-box; border-radius: 6px; border: 1px solid; border-color: #7A858C; border-color: light-dark(#7A858C, #63717A); background: #FFFFFF; background: light-dark(#FFFFFF, #0F1418); color: inherit; }
   /* The browser default placeholder grey is one colour for both themes, and on the dark
      background it falls below 4.5:1. The note colour is used instead; opacity 1 because some
      browsers fade the placeholder on top of its colour. */
-  input::placeholder { color: #5A6472; color: light-dark(#5A6472, #9AA6B5); opacity: 1; }
-  button { font: inherit; padding: .4rem .9rem; min-height: 2.25rem; cursor: pointer; border-radius: 6px; border: 1px solid; border-color: #5A6472; border-color: light-dark(#5A6472, #7C8899); background: #FFFFFF; background: light-dark(#FFFFFF, #151D29); color: #0F1720; color: light-dark(#0F1720, #E6EBF2); }
-  button.primary { font-weight: 600; border-color: #2E5BFF; border-color: light-dark(#2E5BFF, #6584FF); background: #2E5BFF; background: light-dark(#2E5BFF, #6584FF); color: #FFFFFF; color: light-dark(#FFFFFF, #0E141D); }
+  input::placeholder { color: #415158; color: light-dark(#415158, #9AA9B0); opacity: 1; }
+  button { font: inherit; padding: .4rem .9rem; min-height: 2.25rem; cursor: pointer; border-radius: 6px; border: 1px solid; border-color: #7A858C; border-color: light-dark(#7A858C, #63717A); background: #FFFFFF; background: light-dark(#FFFFFF, #161D22); color: #131314; color: light-dark(#131314, #E8EDF1); }
+  button.primary { font-weight: 600; border-color: #136DEB; border-color: light-dark(#136DEB, #1F6FE0); background: #136DEB; background: light-dark(#136DEB, #1F6FE0); color: #FFFFFF; }
   /* The destructive red is for destructive buttons and nothing else, so it keeps meaning. */
-  button.danger { border-color: #C4320A; border-color: light-dark(#C4320A, #F2704A); color: #C4320A; color: light-dark(#C4320A, #F2704A); }
-  :focus-visible { outline: 2px solid; outline-color: #2E5BFF; outline-color: light-dark(#2E5BFF, #6584FF); outline-offset: 2px; }
+  button.danger { border-color: #C81E1E; border-color: light-dark(#C81E1E, #F87171); color: #C81E1E; color: light-dark(#C81E1E, #F87171); }
+  :focus-visible { outline: 2px solid; outline-color: #136DEB; outline-color: light-dark(#136DEB, #3C86EF); outline-offset: 2px; }
   table { border-collapse: collapse; width: 100%; margin-top: .25rem; }
-  th, td { border-bottom: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); padding: .45rem .5rem; text-align: left; vertical-align: middle; font-size: .85rem; }
-  th { white-space: nowrap; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
+  th, td { border-bottom: 1px solid; border-color: #D6D9DB; border-color: light-dark(#D6D9DB, #2A3238); padding: .45rem .5rem; text-align: left; vertical-align: middle; font-size: .85rem; }
+  th { white-space: nowrap; color: #415158; color: light-dark(#415158, #9AA9B0); }
   /* A kid is one token, and broken across lines it reads as several. It stays on one line;
      the table already scrolls inside its own region (.table-scroll below), so a long kid
      widens the table, never the page. The compact cells and row button below are what let
@@ -130,7 +136,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   #key-rows td:first-child { font-family: ui-monospace, monospace; font-size: .8rem; white-space: nowrap; }
   #key-rows button { padding: .3rem .65rem; }
   .expiry-date { white-space: nowrap; }
-  .expiry-left { display: block; white-space: nowrap; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
+  .expiry-left { display: block; white-space: nowrap; color: #415158; color: light-dark(#415158, #9AA9B0); }
   /* Status badges: a shape and a word. The word carries the meaning (1.4.1); the shape is
      drawn here rather than loaded, so the page still fetches nothing but its fonts, and its
      span is aria-hidden so the word is read once. No status is red: red stays on the
@@ -138,48 +144,49 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   .badge { display: inline-flex; align-items: center; gap: .3rem; padding: .1rem .5rem .1rem .4rem; border: 1px solid; border-radius: 999px; font-size: .8rem; font-weight: 600; white-space: nowrap; }
   .glyph { display: inline-block; flex: none; width: .7rem; height: .7rem; }
   .glyph::before { content: ""; display: block; box-sizing: border-box; width: 100%; height: 100%; background: currentColor; }
-  .badge-active { color: #0F7B55; color: light-dark(#0F7B55, #4CCB92); border-color: #ABD1C4; border-color: light-dark(#ABD1C4, #275D4C); background: #ECF4F1; background: light-dark(#ECF4F1, #172E2D); }
-  .badge-expiring { color: #B54708; color: light-dark(#B54708, #DC8038); border-color: #E5BFA9; border-color: light-dark(#E5BFA9, #603F28); background: #F9F0EB; background: light-dark(#F9F0EB, #2B2321); }
-  .badge-superseded, .badge-revoked, .badge-expired { color: #5A6472; color: light-dark(#5A6472, #9AA6B5); border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); background: #F6F7F9; background: light-dark(#F6F7F9, #151D29); }
+  .badge-active { color: #177346; color: light-dark(#177346, #4FC28F); border-color: #AECEBE; border-color: light-dark(#AECEBE, #2D5F4E); background: #ECF4F0; background: light-dark(#ECF4F0, #1F3632); }
+  .badge-expiring { color: #8A5000; color: light-dark(#8A5000, #D9892A); border-color: #D6C2A6; border-color: light-dark(#D6C2A6, #644825); background: #F6F1EB; background: light-dark(#F6F1EB, #332D23); }
+  .badge-superseded, .badge-revoked, .badge-expired { color: #415158; color: light-dark(#415158, #9AA9B0); border-color: #D6D9DB; border-color: light-dark(#D6D9DB, #2A3238); background: #E4E9EE; background: light-dark(#E4E9EE, #1D262C); }
   .badge-active .glyph::before { border-radius: 50%; }
   .badge-expiring .glyph::before { clip-path: polygon(50% 0, 100% 100%, 0 100%); }
   .badge-superseded .glyph::before { clip-path: polygon(0 50%, 35% 8%, 35% 35%, 65% 35%, 65% 8%, 100% 50%, 65% 92%, 65% 65%, 35% 65%, 35% 92%); }
   .badge-revoked .glyph::before { border: 2px solid; border-radius: 50%; background: linear-gradient(45deg, transparent 40%, currentColor 40%, currentColor 60%, transparent 60%); }
   .badge-expired .glyph::before { border: 2px solid; border-radius: 50%; background: transparent; }
   code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
-  .note { font-size: .85rem; color: #5A6472; color: light-dark(#5A6472, #9AA6B5); }
+  .note { font-size: .85rem; color: #415158; color: light-dark(#415158, #9AA9B0); }
   .error { margin: .5rem 0 0; font-size: .85rem; font-weight: 600; }
   .status-line { margin: 0 0 1rem; font-weight: 600; }
-  /* The one-time secret panel is one fixed dark surface in both themes, like the top bar, so
-     every colour on it is plain. Its parts are siblings under .secret-panel: #secret-box (the
+  /* The one-time secret panel is one fixed dark surface in both themes, so every colour on it
+     is plain: the dark theme's, on its raised surface, so the panel stands out of a dark card
+     as well as a white one. Its parts are siblings under .secret-panel: #secret-box (the
      live region -- the warning and the secret, nothing else), then the buttons and
      #copy-status. The one rule keyed on #secret-box.hidden hides them all, so a single class
      governs the whole panel; the wrapper has no padding, so with every part hidden it takes no
      room. */
-  .secret-panel { margin-top: 1rem; border-radius: 10px; background: #16202E; color: #FFFFFF; }
+  .secret-panel { margin-top: 1rem; border-radius: 8px; background: #1D262C; color: #E8EDF1; }
   #secret-box.hidden ~ * { display: none; }
   .secret { padding: 1rem 1rem 0; }
-  .secret strong { display: block; color: #FFC68A; }
+  .secret strong { display: block; color: #D9892A; }
   .secret strong::before { content: ""; display: inline-block; width: .8rem; height: .7rem; margin-right: .4rem; background: currentColor; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
-  #secret-value { display: block; margin-top: .6rem; padding: .6rem .75rem; border-radius: 8px; background: #29323F; color: #E9F0FF; }
+  #secret-value { display: block; margin-top: .6rem; padding: .6rem .75rem; border-radius: 6px; background: #0F1418; color: #E8EDF1; }
   .secret-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin: 0; padding: .75rem 1rem 0; }
-  .secret-panel button { background: #16202E; color: #FFFFFF; border-color: #8A99AD; }
-  .secret-panel button.primary { background: #6584FF; border-color: #6584FF; color: #0E141D; }
-  .secret-panel :focus-visible { outline-color: #FFFFFF; }
-  #copy-status { margin: 0; padding: .5rem 1rem 1rem; font-size: .85rem; color: #C9D3E0; }
+  .secret-panel button { background: #1D262C; color: #E8EDF1; border-color: #63717A; }
+  .secret-panel button.primary { background: #1F6FE0; border-color: #1F6FE0; color: #FFFFFF; }
+  .secret-panel :focus-visible { outline-color: #3C86EF; }
+  #copy-status { margin: 0; padding: .5rem 1rem 1rem; font-size: .85rem; color: #9AA9B0; }
   /* Show password: the box itself is 24 by 24 CSS px (2.5.8), and its label widens the target. */
   .toggle { display: flex; align-items: center; gap: .5rem; margin: .6rem 0 0; }
   .toggle label { display: inline; margin: 0; font-weight: 400; }
-  input[type="checkbox"] { flex: none; width: 1.5rem; height: 1.5rem; margin: 0; padding: 0; accent-color: #2E5BFF; accent-color: light-dark(#2E5BFF, #6584FF); }
+  input[type="checkbox"] { flex: none; width: 1.5rem; height: 1.5rem; margin: 0; padding: 0; accent-color: #136DEB; accent-color: light-dark(#136DEB, #1F6FE0); }
   /* Revoke confirmation. Outside #app in the markup, so hiding the signed-in view never hides
      an open dialog; showModal() makes the rest of the page inert while it is up. The width
      cap keeps the margin the browser default gives a modal dialog on a narrow screen. */
-  dialog { max-width: min(30rem, calc(100% - 2rem)); box-sizing: border-box; border: 1px solid; border-color: #DDE2E8; border-color: light-dark(#DDE2E8, #2B3647); border-radius: 12px; padding: 1.25rem 1.5rem; background: #FFFFFF; background: light-dark(#FFFFFF, #151D29); color: #0F1720; color: light-dark(#0F1720, #E6EBF2); }
-  dialog::backdrop { background: rgba(15, 23, 32, .55); }
+  dialog { max-width: min(30rem, calc(100% - 2rem)); box-sizing: border-box; padding: 1.25rem 1.5rem; color: #131314; color: light-dark(#131314, #E8EDF1); }
+  dialog::backdrop { background: rgba(15, 20, 24, .55); }
   dialog h2 { margin: 0 0 .5rem; font-size: 1.1rem; }
   dialog p { margin: 0 0 1.25rem; }
   .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .5rem; margin: 0; }
-  button.danger.solid { background: #C4320A; background: light-dark(#C4320A, #F2704A); color: #FFFFFF; color: light-dark(#FFFFFF, #0E141D); }
+  button.danger.solid { background: #C81E1E; background: light-dark(#C81E1E, #F87171); color: #FFFFFF; color: light-dark(#FFFFFF, #1A0D08); }
   /* 1.4.10: a six-column table cannot reflow to 320px, and WCAG exempts content that
      needs two-dimensional layout -- but only the table. Containing the scroll here keeps
      the page itself free of horizontal scrolling. position:relative makes it the containing
@@ -187,8 +194,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      text is positioned against the page, escapes this clip and widens the page instead. */
   .table-scroll { overflow-x: auto; max-width: 100%; position: relative; }
   /* Two columns from 1280px. Half of a narrower page is less than the key table needs: at
-     1100px a column gave it 472px while a row with a project and a label needed 502px, so the
-     expiry date and the revoke button sat behind the table's own scroll. Below 1280px the
+     1100px a column gives it 472px while a row with a project and a label needs 498px, so the
+     expiry date and the revoke button would sit behind the table's own scroll. Below 1280px the
      columns stack and the table takes the full width (#94). DOM order is the reading order --
      the key list and the password form on the left, then issuing on the right -- and nothing
      here reorders it. A grid item defaults to min-width:auto and would grow to the key table's
