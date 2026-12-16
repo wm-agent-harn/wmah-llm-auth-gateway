@@ -1,15 +1,19 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
-@import "@fontsource-variable/geist-mono";
+@import "@fontsource/ibm-plex-sans-kr/400.css";
+@import "@fontsource/ibm-plex-sans-kr/500.css";
+@import "@fontsource/ibm-plex-sans-kr/600.css";
+@import "@fontsource/ibm-plex-mono/400.css";
+@import "@fontsource/ibm-plex-mono/500.css";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: "Pretendard Variable", Pretendard, system-ui, sans-serif;
-    --font-mono: "Geist Mono Variable", ui-monospace, monospace;
+    --font-sans: "IBM Plex Sans KR", system-ui, sans-serif;
+    /* Plex Mono holds no Hangul: a Korean label in a monospace field falls to the sans. */
+    --font-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, monospace;
     --color-status-ok: var(--status-ok);
     --color-status-warn: var(--status-warn);
     --color-status-off: var(--status-off);
