@@ -56,21 +56,22 @@ function Figure({
   label,
   warn = false,
 }: {
-  value: number
+  // Null until the list is read: the figure keeps its place, so nothing below it jumps.
+  value: number | null
   label: string
   warn?: boolean
 }) {
   return (
     // The label first for a screen reader; the figure on top for the eye.
-    <div className="flex flex-col-reverse justify-end gap-0.5 rounded-lg border bg-card px-3 py-2.5">
-      <dt className="text-xs text-muted-foreground">{label}</dt>
+    <div className="flex flex-col-reverse justify-end gap-0.5 card-surface px-4.5 py-3.5">
+      <dt className="text-[0.8rem] text-muted-foreground">{label}</dt>
       <dd
         className={cn(
-          "text-2xl leading-tight font-semibold tabular-nums",
-          warn && value > 0 && "text-status-warn"
+          "text-[1.625rem] leading-8 font-semibold tabular-nums",
+          warn && value !== null && value > 0 && "text-status-warn"
         )}
       >
-        {value}
+        {value ?? "—"}
       </dd>
     </div>
   )
@@ -108,51 +109,57 @@ export function KeysView() {
   const figuresId = React.useId()
   const filtered = Object.values(filters).some((value) => value !== "")
   const now = new Date()
-  const figures = keyFigures(keys, now)
+  const figures = list.isSuccess ? keyFigures(keys, now) : null
   // False when the audit database could not be read: then no key's last use is known, which
   // is not the same as "never used".
   const lastUsedAvailable = list.data?.last_used_available ?? true
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       <PageHeader title="키">
         <RefreshButton
           onRefresh={() => list.refetch()}
           fetching={list.isFetching}
         />
-        <Button size="lg" onClick={() => setIssuing(true)}>
+        <Button
+          className="pointer-coarse:h-11"
+          onClick={() => setIssuing(true)}
+        >
           <KeyRoundIcon data-icon="inline-start" />키 발급
         </Button>
       </PageHeader>
-      <FilterChips
-        label="키 필터"
-        fields={FILTER_FIELDS}
-        values={filters}
-        onChange={(name, value) =>
-          setFilters((previous) => ({ ...previous, [name]: value }))
-        }
-      />
+      <dl aria-describedby={figuresId} className="grid grid-cols-3 gap-4">
+        <Figure value={figures?.active ?? null} label="활성" />
+        <Figure
+          value={figures?.expiringSoon ?? null}
+          label={`${EXPIRING_SOON_DAYS}일 안에 만료`}
+          warn
+        />
+        <Figure
+          value={figures?.recentlyRevoked ?? null}
+          label={`최근 ${RECENT_REVOKED_DAYS}일 폐기`}
+        />
+      </dl>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <FilterChips
+          label="키 필터"
+          fields={FILTER_FIELDS}
+          values={filters}
+          onChange={(name, value) =>
+            setFilters((previous) => ({ ...previous, [name]: value }))
+          }
+        />
+        {/* What the figures above and the table below both count. */}
+        {list.isSuccess && (
+          <p id={figuresId} className="text-[0.8rem] text-muted-foreground">
+            {filtered ? "필터를 적용한 목록" : "전체 목록"}{" "}
+            <span data-testid="key-count">{keys.length}</span>개 기준
+          </p>
+        )}
+      </div>
       {list.isPending && <Skeleton className="h-48 w-full" />}
       {list.isError && <ErrorAlert error={list.error} />}
       {list.isSuccess && (
         <>
-          <section aria-labelledby={figuresId} className="flex flex-col gap-2">
-            <p id={figuresId} className="text-xs text-muted-foreground">
-              {filtered ? "필터를 적용한 목록" : "전체 목록"}{" "}
-              <span data-testid="key-count">{keys.length}</span>개 기준
-            </p>
-            <dl className="grid grid-cols-3 gap-2 sm:max-w-xl">
-              <Figure value={figures.active} label="활성" />
-              <Figure
-                value={figures.expiringSoon}
-                label={`${EXPIRING_SOON_DAYS}일 안에 만료`}
-                warn
-              />
-              <Figure
-                value={figures.recentlyRevoked}
-                label={`최근 ${RECENT_REVOKED_DAYS}일 폐기`}
-              />
-            </dl>
-          </section>
           {keys.length > 0 && !lastUsedAvailable && (
             <p
               data-testid="last-used-unavailable"
@@ -169,7 +176,7 @@ export function KeysView() {
             </p>
           ) : (
             <>
-              <div className="rounded-lg border bg-card">
+              <div className="card-surface">
                 <Table scrollLabel="키 표">
                   <TableHeader>
                     <TableRow>
@@ -256,7 +263,7 @@ function KeyRow({
             event.stopPropagation()
             onOpen()
           }}
-          className="min-h-6 rounded-sm text-left font-mono text-[0.8rem] underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="min-h-6 rounded-sm text-left font-mono text-[0.8rem] underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
         >
           {item.kid}
         </button>

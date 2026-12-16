@@ -28,7 +28,7 @@ function Segment({
       type="button"
       aria-pressed={pressed}
       onClick={onClick}
-      className="h-8 rounded-md px-3 text-sm whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:bg-muted aria-pressed:font-semibold aria-pressed:text-foreground pointer-coarse:h-10"
+      className="h-8 rounded-md px-3 text-sm whitespace-nowrap text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring aria-pressed:bg-accent aria-pressed:font-medium aria-pressed:text-accent-foreground pointer-coarse:h-10"
     >
       {children}
     </button>
@@ -55,7 +55,7 @@ export function PeriodPicker({
         <div
           role="group"
           aria-label="기간"
-          className="inline-flex max-w-full flex-wrap gap-0.5 rounded-lg border bg-background p-0.5"
+          className="inline-flex max-w-full flex-wrap gap-0.5 rounded-md border border-input bg-card p-0.5"
         >
           {PERIOD_PRESETS_HOURS.map((hours) => (
             <Segment

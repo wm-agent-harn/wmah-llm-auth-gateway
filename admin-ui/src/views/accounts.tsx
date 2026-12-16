@@ -140,7 +140,7 @@ export function AccountsView() {
 
   const accounts = list.data?.accounts ?? []
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       <PageHeader
         title="콘솔 계정"
         description="개발자 콘솔(/console) 사용자 계정입니다. 퇴사나 이동 때는 삭제 대신 오프보딩을 쓰세요. 오프보딩은 그 사람의 활성 키까지 폐기합니다."
@@ -149,7 +149,10 @@ export function AccountsView() {
           onRefresh={() => list.refetch()}
           fetching={list.isFetching}
         />
-        <Button size="lg" onClick={() => setCreating(true)}>
+        <Button
+          className="pointer-coarse:h-11"
+          onClick={() => setCreating(true)}
+        >
           <UserPlusIcon data-icon="inline-start" />
           계정 생성
         </Button>
@@ -195,7 +198,7 @@ export function AccountsView() {
             <span data-testid="account-count">{accounts.length}</span>개
           </p>
           {accounts.length > 0 && (
-            <div className="rounded-lg border bg-card">
+            <div className="card-surface">
               <Table scrollLabel="콘솔 계정 표">
                 <TableHeader>
                   <TableRow>

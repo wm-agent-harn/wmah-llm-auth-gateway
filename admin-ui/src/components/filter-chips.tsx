@@ -92,14 +92,14 @@ function FilterChip<Name extends string>({
       className={cn(
         "inline-flex min-h-8 max-w-full items-center rounded-full border text-sm",
         applied
-          ? "border-border bg-muted text-foreground"
+          ? "border-input bg-card text-foreground"
           : "border-dashed border-input text-muted-foreground"
       )}
     >
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           ref={triggerRef}
-          className="inline-flex min-h-8 max-w-full min-w-0 items-center gap-1 rounded-full px-3 outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="inline-flex min-h-8 max-w-full min-w-0 items-center gap-1 rounded-full px-3 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
         >
           {applied ? (
             <>
@@ -125,12 +125,12 @@ function FilterChip<Name extends string>({
                   type="button"
                   aria-pressed={choice === value}
                   onClick={() => apply(choice)}
-                  className="flex min-h-9 items-center gap-2 rounded-md px-2 text-left outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:font-medium"
+                  className="flex min-h-9 items-center gap-2 rounded-md px-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:font-medium"
                 >
                   <CheckIcon
                     aria-hidden="true"
                     className={cn(
-                      "size-4 shrink-0 text-primary",
+                      "size-4 shrink-0 text-link",
                       choice !== value && "invisible"
                     )}
                   />
@@ -151,7 +151,7 @@ function FilterChip<Name extends string>({
           type="button"
           aria-label={`${field.label} 필터 제거`}
           onClick={remove}
-          className="mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full outline-none hover:bg-background focus-visible:ring-3 focus-visible:ring-ring/50"
+          className="mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
         >
           <XIcon aria-hidden="true" className="size-3.5" />
         </button>

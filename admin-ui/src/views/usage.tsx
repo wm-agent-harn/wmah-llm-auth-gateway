@@ -182,7 +182,7 @@ export function UsageView() {
   const maxTokens = Math.max(0, ...rows.map((row) => row.total_tokens))
   const shownBy = BY_CHOICES.find((item) => item.value === summary.data?.by)
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       <PageHeader
         title="사용량"
         description="요청 결과를 키별 또는 소유자별로 셉니다."
@@ -217,11 +217,11 @@ export function UsageView() {
             <div className="flex flex-col gap-3 border-t pt-4 sm:flex-row sm:items-end sm:justify-between">
               <fieldset className="flex flex-col gap-2">
                 <legend className="mb-2 text-sm font-medium">집계 기준</legend>
-                <div className="inline-flex w-fit gap-0.5 rounded-lg border bg-background p-0.5">
+                <div className="inline-flex w-fit gap-0.5 rounded-md border border-input bg-card p-0.5">
                   {BY_CHOICES.map((item) => (
                     <label
                       key={item.value}
-                      className="relative inline-flex h-8 items-center rounded-md px-3 text-sm text-muted-foreground has-checked:bg-muted has-checked:font-semibold has-checked:text-foreground has-focus-visible:ring-3 has-focus-visible:ring-ring/50 pointer-coarse:h-10"
+                      className="relative inline-flex h-8 items-center rounded-md px-3 text-sm text-muted-foreground has-checked:bg-accent has-checked:font-medium has-checked:text-accent-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring pointer-coarse:h-10"
                     >
                       <input
                         type="radio"
@@ -238,9 +238,8 @@ export function UsageView() {
               </fieldset>
               <Button
                 type="submit"
-                size="lg"
                 disabled={!isPeriodComplete(choice.period)}
-                className="self-start sm:self-auto"
+                className="self-start sm:self-auto pointer-coarse:h-11"
               >
                 <SearchIcon data-icon="inline-start" />
                 집계
@@ -277,7 +276,7 @@ export function UsageView() {
             많은 순 · 성공률 {LOW_SUCCESS_RATE_PERCENT}% 미만은 낮음
           </p>
           {rows.length > 0 && (
-            <div className="rounded-lg border bg-card">
+            <div className="card-surface">
               <Table scrollLabel="사용량 순위 표">
                 <TableHeader>
                   <TableRow>

@@ -144,7 +144,7 @@ export function KeyTrends({
     <section
       aria-labelledby={titleId}
       data-testid="key-trends"
-      className="flex flex-col gap-3 rounded-lg border bg-card p-4"
+      className="flex flex-col gap-3 card-surface p-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h2 id={titleId} className="text-sm font-semibold">
@@ -185,7 +185,7 @@ export function KeyTrends({
             aria-label="키별 요청 추이. 왼쪽·오른쪽 화살표로 구간을 옮기며 값을 읽습니다."
             {...handlers}
             className={cn(
-              "relative touch-pan-y rounded-md outline-none focus-visible:ring-3 focus-visible:ring-ring/50",
+              "relative touch-pan-y rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
               "transition-opacity motion-reduce:transition-none",
               fetching && "opacity-50"
             )}
@@ -332,7 +332,7 @@ const KeyTrendTable = React.memo(function KeyTrendTable({
   const columns = series.map((item) => requestsByStart(item, starts))
   return (
     <details className="text-sm">
-      <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+      <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
         표로 보기
       </summary>
       <div
