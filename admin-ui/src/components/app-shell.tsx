@@ -83,9 +83,9 @@ function NavLink({
 }
 
 /**
- * A sidebar on the card surface from md up, with a border towards the page; below it the same block is a compact top bar whose menu wraps
- * onto its own line, so nothing widens a narrow screen. One element serves both, so the
- * operator name and sign-out exist once.
+ * A sidebar on the card surface from md up, with a border towards the page; below it the
+ * same block is a compact top bar whose menu wraps onto its own line, so nothing widens a
+ * narrow screen. One element serves both, so the operator name and sign-out exist once.
  */
 export function AppShell({
   route,

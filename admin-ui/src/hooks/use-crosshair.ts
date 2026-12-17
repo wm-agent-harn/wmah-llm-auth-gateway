@@ -3,9 +3,9 @@ import * as React from "react"
 /**
  * The crosshair of a chart or a group of charts: the bucket it is on, or null. The pointer
  * moves it to the nearest bucket; with the group focused, the arrow keys step it, Home and
- * End jump to the ends and Escape hides it. Spread `handlers` on the focusable group element whose
- * left edge is the plot's left edge — or, for plots side by side under one crosshair, the
- * pointer's on each plot and the rest on the group around them. `left` is where the first
+ * End jump to the ends and Escape hides it. Spread `handlers` on the focusable group element
+ * whose left edge is the plot's left edge — or, for plots side by side under one crosshair,
+ * the pointer's on each plot and the rest on the group around them. `left` is where the first
  * bucket is drawn, from that edge, and `width` how far from it the last one is.
  *
  * `fromKeyboard` says the crosshair was last moved by the keyboard (a key, or focus that
