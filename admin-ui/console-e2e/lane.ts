@@ -69,7 +69,7 @@ export const CONSOLE_PASSWORD_PATH = `${CONSOLE_PATH}/password`
 export const ADMIN_CONSOLE_USERS_PATH = "/admin/console/users"
 export const JSON_MEDIA_TYPE = "application/json"
 export const ADMIN_SECRETS_PATH = "/admin/secrets"
-// What every console answer but the page and its font carries (routers/console.py, #83).
+// What every console answer but the page and its fonts carries (routers/console.py, #83).
 export const NO_STORE = "no-store"
 // What the page's CSP header adds to the policy its meta element carries: the one directive a
 // meta CSP cannot hold (page.py CONSOLE_PAGE_HEADER_CSP, #83).

@@ -296,7 +296,7 @@ ASVS §6.2.5(역시 L1)가 문자 종류 강제를 금지하므로 위 검사 �
 | `GET /console` 응답 헤더 | `Content-Security-Policy: <페이지 CSP 전체>; frame-ancestors 'none'`, `X-Frame-Options: DENY`. 헤더 CSP는 아래 meta CSP와 **같은 정책 전체**에 `frame-ancestors 'none'` 하나를 더한 것입니다(#83). 두 정책은 `page.py`의 `CONSOLE_PAGE_CSP` 한 곳에서 만들어지므로 서로 어긋날 수 없고, `tests/security/test_console_page_presentation.py`가 헤더 정책이 같은 페이지의 meta 정책 + `frame-ancestors 'none'`과 정확히 같은지 확인합니다. `frame-ancestors`는 `<meta>` CSP가 담을 수 없어 헤더에만 있습니다 — 1회성 secret과 key 폐기 확인 dialog가 있는 페이지라, 다른 사이트가 iframe에 넣고 그 위를 덮어 누르게 하는 것(clickjacking)을 막습니다. 헤더가 정책 전체를 싣는 것은 문서의 첫 바이트부터 정책이 걸리게 하려는 것이고, meta를 남기는 것은 헤더 없이 저장된 페이지 사본에도 같은 정책이 걸리게 하려는 것입니다 — 브라우저는 둘 다 적용하며 둘은 같은 말을 합니다. `X-Frame-Options`는 `frame-ancestors`를 모르는 브라우저용입니다 |
 | 페이지 CSP(meta) | `default-src 'none'; script-src 'sha256-…'; style-src 'sha256-…'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'`. `'unsafe-inline'`은 없습니다. 페이지의 inline `<script>`와 `<style>`은 하나씩이고, 각각 그 내용의 sha256 hash로만 허용되므로 페이지에 끼어든 다른 script·style은 실행되지 않습니다. hash는 `page.py`가 import 시점에 자리표시자를 모두 채운 페이지에서 계산해 `CONSOLE_PAGE_CSP` 한 곳에 넣고, meta와 응답 헤더가 둘 다 그것을 씁니다. 그래서 inline 코드를 고칠 때 손으로 맞출 hash는 없고, `tests/security/test_console_page_presentation.py`가 페이지에서 두 요소를 따로 꺼내 hash를 다시 계산해 meta와 대조합니다. hash는 속성을 허용하지 못하므로 `style="…"` 속성과 inline 이벤트 핸들러(`onclick="…"` 등)는 쓰지 않으며, 같은 테스트가 이를 확인합니다. 폰트 때문에 늘어난 것은 `font-src 'self'` 하나이고, 외부 origin과 `data:`는 없습니다 |
 | `/console/*` 응답의 `Cache-Control` | 페이지(`GET /console`)와 글꼴을 뺀 `/console/*`의 **모든 응답**이 `Cache-Control: no-store`입니다(#83). 성공 응답만이 아니라 401·403·404·409·415·422와 `503 console_busy`, 그리고 `app.py`의 예외 처리기가 그리는 Redis failover `503`까지 같습니다 — 한 사람의 session과 key(1회성 secret 포함)에 관한 응답이라 브라우저나 중간 캐시가 남기면 안 되기 때문입니다. 라우트마다 붙이지 않고 `routers/console.py`의 `ConsoleNoStore` middleware가 경로 기준으로 한 번 선언하므로, 나중에 더한 `/console/*` 라우트도 그대로 물려받습니다(라우터 수준의 Origin 검사와 같은 이유). 이 middleware는 관리 앱의 보안 header middleware와 같은 구현(`security_headers.py`의 `SecurityHeaders`)에 콘솔의 규칙 하나만 준 것입니다(#87). 관리 앱은 모든 응답에 framing 거부(`frame-ancestors 'none'`, `X-Frame-Options: DENY`)를 붙이지만 콘솔은 그렇지 않습니다 — 콘솔에서 그 두 header는 페이지 라우트가 `CONSOLE_PAGE_HEADERS`로 붙이는 페이지 응답에만 있습니다. **페이지는 일부러 no-store가 아닙니다**: 스크립트가 묻기 전에는 누구의 정보도 담지 않고, no-store면 back/forward cache에서 빠지는데 그 복원은 `pagehide`가 이미 안전하게 만듭니다(`admin-ui/console-e2e/bfcache.spec.ts`가 HTML은 no-store가 아니고 JSON 응답은 no-store임을 함께 확인). 콘솔에는 `429` 응답이 없습니다(로그인 잠금은 `401 invalid_credentials`로 답합니다). **빠지는 것 둘**: 처리되지 않은 예외의 `500`은 Starlette의 `ServerErrorMiddleware`가 이 middleware 바깥에서 그리므로 no-store가 붙지 않습니다(평문 `Internal Server Error`, session이나 key 정보 없음). 또 예외는 method가 아니라 **경로** 기준이라 `/console`과 글꼴 경로에는 어떤 method로 와도(예: `405`) no-store가 붙지 않습니다. **경로 접두사 아래 서빙은 지원하지 않습니다**: 페이지가 콘솔을 `/console` 절대 경로로 부르기 때문입니다. 대신 `ConsoleNoStore`는 라우팅처럼(`starlette._utils.get_route_path`) `scope["path"]`에서 `scope["root_path"]`를 뗀 경로로 판정하므로, 실수로 준 `--root-path`가 no-store를 조용히 빼지 못합니다. 이 떼기는 공용 `SecurityHeaders`가 어떤 규칙보다 먼저 하므로(`security_headers.py`의 `route_path`, #87) 관리 앱의 header 규칙도 같은 경로로 판정합니다. `tests/unit/test_console_no_store_app.py`, `tests/integration/test_console_no_store.py`, `tests/unit/test_security_headers.py` |
-| `GET /console/fonts/pretendard-std-1.3.9.woff2` | 화면 글꼴(Pretendard Std variable, woff2 한 파일 291,680 B)을 **같은 origin**에서 서빙합니다. `content-type: font/woff2`, `cache-control: public, max-age=31536000, immutable`, `x-content-type-options: nosniff`. **경로에 버전이 있는 이유**: 1년 immutable 캐시라 한 URL 뒤의 바이트는 바뀌면 안 됩니다. 파일을 바꿀 때는 새 버전 경로와 NOTICE의 버전·sha256을 한 변경에서 함께 바꾸며, 테스트가 경로의 버전을 NOTICE의 Package 행과 대조합니다(`tests/unit/test_console_font_route.py`). 세션 없이 응답합니다. 라우터 수준의 Origin 검사는 이 경로에도 걸리지만 GET은 상태를 바꾸지 않으므로 그대로 통과합니다. 핸들러가 인자를 받지 않아 함께 실려 오는 콘솔 쿠키(`path=/console`)를 읽지 않으며 `set-cookie`도 내지 않습니다. 파일이 패키지에 없으면 게이트웨이는 import 시점에 기동을 거부합니다(흔한 비밀번호 목록과 같은 fail-fast). 출처·재현 절차·sha256은 [`src/llm_auth_gateway/data/fonts/PretendardStd.NOTICE.md`](src/llm_auth_gateway/data/fonts/PretendardStd.NOTICE.md), 라이선스는 SIL Open Font License 1.1(OFL-1.1, 같은 폴더의 `PretendardStd.LICENSE.txt`)입니다 |
+| `GET /console/fonts/ibm-plex-sans-kr-5.3.0/<파일 이름>` | 화면 글꼴(IBM Plex Sans KR)을 **같은 origin**에서 서빙합니다. woff2 네 파일, 합계 1,107,328 B입니다 — 한글 `ibm-plex-sans-kr-korean-{400,600}-normal.woff2`(517,652 B, 557,972 B)와 라틴 `ibm-plex-sans-kr-latin-{400,600}-normal.woff2`(15,112 B, 16,592 B). 스타일시트의 `unicode-range`가 글자마다 파일을 정합니다: 영문·숫자·문장부호는 라틴 파일, 한글은 한글 파일이 그리고, 두 파일에 모두 없는 글자(`→`, `「`, 한자 등)는 그 글자만 시스템 글꼴로 그립니다. 굵기는 400과 600뿐이라 스타일시트도 그 둘만 씁니다. 응답 헤더는 `content-type: font/woff2`, `cache-control: public, max-age=31536000, immutable`, `x-content-type-options: nosniff`입니다. **경로에 버전이 있는 이유**: 1년 immutable 캐시라 한 URL 뒤의 바이트는 바뀌면 안 됩니다. 파일을 바꿀 때는 새 버전 경로와 NOTICE의 버전·sha256을 한 변경에서 함께 바꾸며, 테스트가 경로의 버전을 NOTICE의 Package 행과 대조합니다(`tests/unit/test_console_font_route.py`). 요청한 파일 이름은 기동할 때 읽어 둔 네 파일 가운데서만 찾으므로 다른 이름은 `404 font_not_found`이고, 요청에서 온 경로가 파일 시스템에 닿지 않습니다. 세션 없이 응답합니다. 라우터 수준의 Origin 검사는 이 경로에도 걸리지만 GET은 상태를 바꾸지 않으므로 그대로 통과합니다. 핸들러의 인자는 파일 이름 하나뿐이라 함께 실려 오는 콘솔 쿠키(`path=/console`)를 읽지 않으며 `set-cookie`도 내지 않습니다. 파일이 하나라도 패키지에 없으면 게이트웨이는 import 시점에 기동을 거부합니다(흔한 비밀번호 목록과 같은 fail-fast). 파일은 npm `@fontsource/ibm-plex-sans-kr` 5.3.0의 **원본 그대로**입니다 — "Plex"는 OFL의 Reserved Font Name이라 subset·병합·변환한 파일에는 쓸 수 없습니다. 출처·재현 절차·sha256은 [`src/llm_auth_gateway/data/fonts/IBMPlexSansKR.NOTICE.md`](src/llm_auth_gateway/data/fonts/IBMPlexSansKR.NOTICE.md), 라이선스는 SIL Open Font License 1.1(OFL-1.1, 같은 폴더의 `IBMPlexSansKR.LICENSE.txt`)입니다 |
 | key 응답의 `remaining_days` | `GET /console/keys`, `POST /console/keys`, `POST /console/keys/{kid}/revoke`가 돌려주는 각 key에 `remaining_days`(정수 또는 `null`)가 있습니다. 활성 key만 값이 있고(남은 시간을 일 단위로 올림 — 활성이면 1 이상), 그 밖의 상태는 `null`입니다. 응답 시점의 서버 시계로 계산하며, 관리 앱의 남은 일수도 같은 함수(`vault.remaining_days`)에서 나옵니다(`tests/unit/test_key_remaining_days.py`). 화면은 이 값이 7 이하인 활성 key에 「만료 임박」 badge를 붙입니다 — 관리 앱 `EXPIRING_SOON_DAYS`와 같은 수이며 테스트로 고정되어 있습니다 |
 | 「비밀번호 표시」와 디스크 | 스위치로 드러낸 비밀번호 칸은 브라우저에게 평범한 텍스트 칸이라, Chromium은 그 값을 비정상 종료·재시작 뒤 복원용 session 상태 파일에 **평문으로** 씁니다 — 실측(#83, Chromium 153, 영구 프로필을 SIGKILL로 종료): 드러낸 채 입력한 비밀번호가 몇 초 안에 프로필의 `Sessions/` 파일에 UTF-16으로 남았습니다. 종료된 브라우저는 `pagehide`를 실행하지 않으므로 재마스킹으로는 막을 수 없습니다. 그래서 페이지는 비밀번호로 전달된 칸마다 **드러나 있는 동안만** `autocomplete="off"`를 달고, 다시 가리면 원래 토큰(`current-password`/`new-password` — password manager가 읽는 값)을 돌려줍니다. WHATWG 표준은 autofill field name이 `off`인 칸에 대해 user agent가 "should not remember the control's data"라고 하며([4.10.19.7 Autofill](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill)), Chromium은 그런 칸을 그 상태에서 뺍니다(같은 실측에서 수정 뒤 미검출, 같은 파일에 쓴 대조용 텍스트 칸 값은 검출). 브라우저 레인의 `session-restore.spec.ts`가 실제 Chromium으로 이를 다시 잽니다. **두 스위치(checkbox)의 `autocomplete="off"`는 표준이 아니라 측정된 Chromium 동작에 기댑니다**: WHATWG는 checkbox에서 `autocomplete`를 "must not be specified and do not apply" 목록에 둡니다([4.10.5.1.15 Checkbox state](https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox))). Chromium 153은 이 속성이 있는 checkbox를 history 이동 뒤 복원하지 않았고(#81 실측, `form-state.spec.ts`), 다른 브라우저는 스위치를 켠 채 복원할 수 있습니다. 그래도 복원되는 것은 가려진 칸 옆의 스위치뿐이고 비밀번호는 아닙니다 — 드러난 칸은 저장되지 않고, 로드할 때와 `pagehide`에서 두 스위치를 끕니다. 표준에 기대는 대안(스위치를 `aria-pressed` 토글 버튼으로 바꿔 복원 대상이 아니게 하기)은 컨트롤의 역할·label 연결·접근성 평가를 바꾸는 일이라 이번에 하지 않았습니다 |
 | 화면 motion | 페이지의 motion은 그 `<style>` 하나 안의 CSS뿐입니다(#90). JS를 바꾸지 않고 `style=""` 속성도 쓰지 않아 CSP hash 규칙은 그대로이고, 새 의존성도 없습니다. 지속 시간과 curve는 `:root`의 토큰 넷(`--motion-ease-standard`, `--motion-ease-entrance`, `--motion-fast` 110 ms, `--motion-moderate` 200 ms)에서만 읽고, 관리 앱(`admin-ui/src/index.css`)이 같은 값을 선언합니다. 폐기 확인 dialog는 열릴 때 fade와 약한 scale(0.96→1, `::backdrop`은 fade만), 1회성 secret 패널은 나타날 때 fade와 작은 상승, 버튼은 색 전환과 1px 눌림, `role="alert"`·상태 줄은 글이 생길 때 fade입니다. 모두 `[open]`, `#secret-box`의 `.hidden`, 글 유무처럼 스크립트가 이미 바꾸는 상태에서 시작하므로 `pagehide`나 back/forward cache 복원이 애니메이션 도중의 상태를 남기지 못합니다. `prefers-reduced-motion: reduce`에서는 fade만 남고 scale·상승·눌림이 빠집니다. `transform`·`opacity`·`filter`만 움직이고(버튼 색 전환 제외) 레이아웃 속성은 움직이지 않습니다. `tests/security/test_console_page_motion.py`가 CSS를, `admin-ui/console-e2e/motion.spec.ts`가 실제 브라우저에서 두 모드의 중간 frame을 확인합니다 |
@@ -365,7 +365,7 @@ in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니
 
 ## 개발자 콘솔 접근성
 
-`/console` 페이지는 **WCAG 2.2 Level AA에 적합**합니다(2026-12-05 평가 — 한국어 화면·B 팔레트·폐기 확인 dialog·1회성 secret 패널로 바뀐 뒤 다시 잰 결과. 최초 평가 2026-08-20).
+`/console` 페이지는 **WCAG 2.2 Level AA에 적합**합니다(2026-12-16 평가 — 색을 RentalBooking Blue 테마로, 글꼴을 IBM Plex Sans KR로 바꾼 뒤 다시 잰 결과. 직전 평가 2026-12-05, 최초 평가 2026-08-20).
 
 WCAG 2.2 §5.2.1은 적합성 레벨을 *"met in full"*로 규정하고 §5.2.2는 *"cannot be achieved if part of a web page is excluded"*라고 못박습니다. 따라서 이 선언은 일부 항목만 고친 결과가 아니라 Level A·AA 전 항목을 훑은 결과입니다. 공식 부분 적합성 진술(§5.4 third-party content / §5.5 language)은 둘 다 *"does not conform"*으로 시작하는 비준수 선언이라 여기에 해당하지 않습니다.
 
@@ -380,7 +380,7 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 
 | 필수 항목 | 값 |
 |---|---|
-| 선언 일자 | 2026-12-05 |
+| 선언 일자 | 2026-12-16 |
 | 지침 제목·버전·URI | Web Content Accessibility Guidelines (WCAG) 2.2, W3C Recommendation — https://www.w3.org/TR/WCAG22/ |
 | 충족 등급 | Level AA |
 | 대상 웹 페이지 | `GET /console` — 개발자 셀프서비스 콘솔 단일 페이지 |
@@ -402,43 +402,46 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 | SC | 등급 | 실패·결함 내용 | 수정 |
 |---|---|---|---|
 | 1.4.10 Reflow | AA | 실패. 로그인 후 320px에서 페이지가 다시 가로 스크롤됐습니다(`scrollWidth` 513). 만료 칸의 날짜와 남은 일수 사이에 둔 화면 밖 텍스트(`.visually-hidden`, `position: absolute`)는 기준이 될 위치 지정 조상이 없어 페이지 기준으로 놓였고, 그래서 표 스크롤 컨테이너의 clip을 벗어나 페이지 폭을 늘렸습니다 | `.table-scroll`에 `position: relative` — 그 텍스트의 containing block이 되어 clip 안으로 들어옵니다. 수정 후 네 상태 모두 `scrollWidth` 320 |
-| 1.4.3 Contrast (Minimum) | AA | 실패. 입력란 placeholder가 브라우저 기본 회색 한 색(`#757575`)이라 어두운 테마 배경 `#0E141D`에서 4.01:1이었습니다 | `input::placeholder`에 `.note`와 같은 색(밝음 `#5A6472`, 어두움 `#9AA6B5`)과 `opacity: 1`. 수정 후 6:1 / 7.48:1 |
+| 1.4.3 Contrast (Minimum) | AA | 실패. 입력란 placeholder가 브라우저 기본 회색 한 색(`#757575`)이라 어두운 테마의 당시 배경 `#0E141D`에서 4.01:1이었습니다 | `input::placeholder`에 두 테마 모두 `.note`와 같은 색과 `opacity: 1`. 지금 값은 아래 표에 있습니다 |
 | 1.4.4 Resize Text | AA | 결함(브라우저 확대로는 충족). 글자 크기만 키우는 확대(루트 `font-size: 200%`)에서 본문·버튼·입력란이 15px 그대로였고 표 칸만 커졌습니다 — 본문 글꼴 크기가 `15px`로 고정돼 있었습니다 | 본문을 `.9375rem`(기본 크기에서는 그대로 15px)으로 바꾸고, 모든 글꼴 크기를 rem/em으로 고정(`test_every_font_size_follows_the_readers_text_size`). 수정 후 같은 확대에서 본문·버튼·입력란 15→30px |
+
+2026-12-16에 색과 글꼴을 바꾸면서(#99) 아래 항목을 모두 같은 방법으로 다시 쟀습니다. 실패한 항목은 없습니다.
 
 통과한 항목의 실측값입니다. 이 페이지는 `color-scheme: light dark`를 선언하므로 **두 렌더링 모두**가 선언 범위에 들어갑니다 — 둘 다 쟀습니다. 대비는 각 항목에서 잰 값 중 가장 낮은 값입니다.
 
 | 항목 | 밝은 테마 | 어두운 테마 | 요구 |
 |---|---|---|---|
-| 1.4.3 본문(label·legend·표 칸·「비밀번호 변경」·오류 문구) | 18.05:1 | 15.42:1 | 4.5:1 |
-| 1.4.3 `.note`·표 머리글·「N일 남음」 (13.6px) | 6:1 | 7.48:1 | 4.5:1 |
-| 1.4.3 placeholder | 6:1 | 7.48:1 | 4.5:1 |
-| 1.4.3 badge 「활성」 글자/바탕 | 4.71:1 | 7.01:1 | 4.5:1 |
-| 1.4.3 badge 「만료 임박」 | 4.83:1 | 5.27:1 | 4.5:1 |
-| 1.4.3 badge 「교체됨」·「폐기됨」·「만료됨」 | 5.6:1 | 6.85:1 | 4.5:1 |
-| 1.4.3 주 버튼(로그인·발급·비밀번호 바꾸기) | 5.18:1 | 5.54:1 | 4.5:1 |
-| 1.4.3 행 「폐기」(파괴적, 테두리형) | 5.52:1 | 5.8:1 | 4.5:1 |
-| 1.4.3 dialog 「key 폐기」(파괴적, 채움) | 5.52:1 | 6.33:1 | 4.5:1 |
-| 1.4.3 dialog 제목·본문·「유지」 | 18.05:1 | 14.14:1 | 4.5:1 |
-| 1.4.3 상단 바(`#16202E`, 두 테마 같은 색): 「로그인 계정」 / 제목·계정 이름·「로그아웃」 | 10.84:1 / 16.4:1 | 10.84:1 / 16.4:1 | 4.5:1 |
-| 1.4.3 secret 패널(두 테마 같은 어두운 면): 경고 / secret 값 / 「복사」 / 「다 저장했어요, 닫기」 | 10.7 / 11.33 / 5.54 / 16.4 :1 | 10.7 / 11.33 / 5.54 / 16.4 :1 | 4.5:1 |
-| 1.4.11 input 테두리(바깥·안쪽 배경 모두) | 6:1 | 5.14:1 | 3:1 |
-| 1.4.11 「비밀번호 표시」 체크박스 경계 — 픽셀 측정(해제 / 선택) | 4.54:1 / 5.18:1 | 5.01:1 / 5.54:1 | 3:1 |
-| 1.4.11 포커스 표시 대 인접 배경 — 계산값 최소 | 5.18:1 | 5.08:1 | 3:1 |
-| 1.4.11 포커스 표시 — 픽셀 측정(포커스 전후 테두리 밖 1–5px 띠, 바뀐 픽셀 대비의 중앙값) 최소 | 5.18:1 | 5.08:1 | 3:1 |
-| 페이지 배경 | `#FFFFFF` | `#0E141D` | — |
+| 1.4.3 본문(label·legend·표 칸·「비밀번호 변경」·오류 문구) | 18.57:1 | 14.45:1 | 4.5:1 |
+| 1.4.3 상태 줄(카드가 아니라 페이지 배경 위의 글자) | 16.36:1 | 15.72:1 | 4.5:1 |
+| 1.4.3 `.note`·표 머리글·「N일 남음」 (13.6px) | 8.26:1 | 7.04:1 | 4.5:1 |
+| 1.4.3 placeholder | 8.26:1 | 7.65:1 | 4.5:1 |
+| 1.4.3 badge 「활성」 글자/바탕 | 5.25:1 | 5.79:1 | 4.5:1 |
+| 1.4.3 badge 「만료 임박」 | 5.79:1 | 4.91:1 | 4.5:1 |
+| 1.4.3 badge 「교체됨」·「폐기됨」·「만료됨」 | 6.76:1 | 6.35:1 | 4.5:1 |
+| 1.4.3 주 버튼(로그인·발급·비밀번호 바꾸기) | 4.76:1 | 4.76:1 | 4.5:1 |
+| 1.4.3 행 「폐기」(파괴적, 테두리형) | 5.74:1 | 6.16:1 | 4.5:1 |
+| 1.4.3 dialog 「key 폐기」(파괴적, 채움) | 5.74:1 | 6.87:1 | 4.5:1 |
+| 1.4.3 dialog 제목·본문·「유지」 | 18.57:1 | 14.45:1 | 4.5:1 |
+| 1.4.3 상단 바(카드와 같은 면): 「로그인 계정」 / 제목·계정 이름·「로그아웃」 | 8.26:1 / 18.57:1 | 7.04:1 / 14.45:1 | 4.5:1 |
+| 1.4.3 secret 패널(`#1D262C`, 두 테마 같은 어두운 면): 경고 / secret 값 / 「복사」 / 「다 저장했어요, 닫기」 / 복사 결과 | 5.54 / 15.72 / 4.76 / 13.04 / 6.35 :1 | 5.54 / 15.72 / 4.76 / 13.04 / 6.35 :1 | 4.5:1 |
+| 1.4.11 input 테두리(바깥 / 안쪽 배경) | 3.78:1 / 3.78:1 | 3.39:1 / 3.68:1 | 3:1 |
+| 1.4.11 「비밀번호 표시」 체크박스 경계 — 픽셀 측정(해제 / 선택) | 4.54:1 / 4.76:1 | 4.62:1 / 3.58:1 | 3:1 |
+| 1.4.11 포커스 표시 대 인접 배경 — 계산값 최소(밝은 테마는 페이지 배경 위의 「비밀번호 변경」과 상태 줄, 어두운 테마는 secret 패널 위) | 4.19:1 | 4.28:1 | 3:1 |
+| 1.4.11 포커스 표시 — 픽셀 측정(포커스 전후 테두리 밖 1–5px 띠, 바뀐 픽셀 대비의 중앙값) 최소 | 4.12:1 | 4.28:1 | 3:1 |
+| 페이지 배경 / 카드 | `#EDF1F5` / `#FFFFFF` | `#0F1418` / `#161D22` | — |
 
-배치·조작 항목은 두 테마에서 같은 결과였습니다(어두운 테마 측정 때는 key가 하나 더 있어 정지점이 하나씩 많습니다).
+배치·조작 항목은 두 테마에서 같은 결과였습니다.
 
 | 항목 | 결과 | 요구 |
 |---|---|---|
-| 2.5.8 타깃 크기 | 최소 24×24(「비밀번호 표시」 체크박스). 이번에 생긴 컨트롤: 「비밀번호 변경」 `<summary>` 594×46.5, 「복사」 58.8×37.3, 「다 저장했어요, 닫기」 154.8×37.3, 「유지」 58.8×37.3, 「key 폐기」 87.8×37.3, 행 「폐기」 48.8×36, 「로그아웃」 86.8×37.3 | 24×24 |
-| 2.4.7 포커스 표시 | 네 상태의 Tab 정지점 전부 — 밝음 34/34, 어두움 36/36(계산값과 픽셀 측정 모두) | 전부 |
+| 2.5.8 타깃 크기 | 최소 24×24(「비밀번호 표시」 체크박스). 그 밖의 컨트롤: 「비밀번호 변경」 `<summary>` 594×46.5, 「복사」 56.8×37.3, 「다 저장했어요, 닫기」 146.8×37.3, 「유지」 56.8×37.3, 「key 폐기」 83.8×37.3, 행 「폐기」 46.8×36, 「로그아웃」 82.8×37.3 | 24×24 |
+| 2.4.7 포커스 표시 | 네 상태의 Tab 정지점 전부 — 두 테마 각각 32/32(계산값과 픽셀 측정 모두) | 전부 |
 | 2.4.3 포커스 순서 | Tab 순서 = DOM 순서 = 읽는 순서, 네 상태 모두 일치. 1280px 이상 두 열에서도 왼쪽 열(「내 API key」 → 「비밀번호 변경」) 다음 오른쪽 열(「새 API key 발급」 → secret 패널)이며 CSS로 순서를 바꾸지 않습니다. 로그인 후: 「로그아웃」 → key 표(스크롤 영역) → 행 「폐기」들 → 「비밀번호 변경」(펼치면 세 입력란 → 「비밀번호 표시」 → 「비밀번호 바꾸기」) → project → label → 「발급」 → 「복사」 → 「다 저장했어요, 닫기」. dialog가 열리면 Tab은 「유지」와 「key 폐기」만 돕니다(한 바퀴에 한 번 `<body>`를 지남 — 포커스가 브라우저 UI로 나가는 자리이며 JS focus trap은 두지 않았습니다) | 예상 순서 |
-| 2.4.11 Focus Not Obscured | 포커스된 요소의 중심을 hit-test하면 그 요소 자신 — 34/34, 36/36. 상단 바는 sticky/fixed가 아닙니다 | 전부 |
+| 2.4.11 Focus Not Obscured | 포커스된 요소의 중심을 hit-test하면 그 요소 자신 — 두 테마 각각 32/32. 상단 바는 sticky/fixed가 아닙니다 | 전부 |
 | 1.4.10 Reflow | 320px: 네 상태 모두 `scrollWidth` 320. 900px·1280px: 가로 스크롤 없음 | 320 |
 | 1.4.4 (i) 640px 뷰포트·기본 글자 크기(1280px 화면의 200% 확대와 같음) | 잘린 글자 0, 겹친 글자 0, 잃은 컨트롤 0, `scrollWidth` 640(네 상태) | 0 |
 | 1.4.4 (ii) 1280px·루트 `font-size: 200%`(글자만 확대) | 잘림 0, 겹침 0, 잃은 컨트롤 0. 본문·버튼·입력란 15→30px, 표 칸 12.8→25.6px | 0 |
-| 1.4.12 Text Spacing(줄 간격 1.5, 문단 뒤 2em, 자간 .12em, 어간 .16em; 320px·1280px) | `overflow: hidden`/`clip`인 요소(`.visually-hidden` 제외) 중 내용이 넘친 것 0, 잘림·겹침·잃은 컨트롤 0 | 0 |
+| 1.4.12 Text Spacing(줄 간격 1.5, 문단 뒤 2em, 자간 .12em, 어간 .16em; 320px·1280px) | `overflow: hidden`/`clip`인 요소(`.visually-hidden` 제외) 중 내용이 넘친 것 0, 잘림·겹침·잃은 컨트롤 0. 입력란보다 긴 값은 예외입니다 — 320px에서 32자 사용자 이름은 칸을 넘으며, 입력란이 원래 그러듯 칸 안에서 스크롤됩니다 | 0 |
 | 숨은 영역 도달 | 로그인 전 0, 로그아웃되어 로그인 폼으로 돌아온 뒤 0 | 0 |
 
 **언어(3.1.1·3.1.2)**: 페이지는 `<html lang="ko">`입니다. 화면에 섞인 영어 낱말(key, kid, project, label, session, secret, API key)은 3.1.2가 예외로 두는 *technical terms*라 `lang`을 따로 달지 않습니다.
