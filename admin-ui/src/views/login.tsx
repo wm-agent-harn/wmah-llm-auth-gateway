@@ -46,9 +46,9 @@ export function LoginView({ reason }: { reason: SignedOutReason }) {
 
   const notice = REASON_NOTICE[reason]
   return (
-    <main className="flex min-h-svh flex-col items-center justify-center gap-6 bg-muted p-4">
+    <main className="flex min-h-svh flex-col items-center justify-center gap-6 p-4">
       <div className="flex items-center gap-2 font-semibold">
-        <span className="inline-flex size-8 items-center justify-center rounded-lg bg-sidebar text-white">
+        <span className="inline-flex size-8 items-center justify-center rounded-md bg-primary text-primary-foreground">
           <KeyRoundIcon aria-hidden="true" className="size-4" />
         </span>
         LAG 관리

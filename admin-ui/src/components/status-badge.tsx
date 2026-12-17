@@ -16,9 +16,9 @@ import { cn } from "@/lib/utils"
 type Tone = "ok" | "warn" | "off"
 
 const TONE_CLASS: Record<Tone, string> = {
-  ok: "border-status-ok/35 bg-status-ok/8 text-status-ok",
-  warn: "border-status-warn/40 bg-status-warn/10 text-status-warn",
-  off: "border-border bg-muted text-status-off",
+  ok: "text-status-ok",
+  warn: "text-status-warn",
+  off: "text-status-off",
 }
 
 // Icon, words and colour together — colour alone never carries the status. No status is
@@ -42,7 +42,7 @@ const DISPLAY: Record<
   expired: { label: KEY_STATUS_LABELS.expired, icon: ClockIcon, tone: "off" },
 }
 
-export function StatusPill({
+export function StatusLabel({
   tone,
   icon: Icon,
   children,
@@ -52,13 +52,13 @@ export function StatusPill({
   return (
     <span
       className={cn(
-        "inline-flex h-6 shrink-0 items-center gap-1 rounded-full border pr-2 pl-1.5 text-xs font-medium whitespace-nowrap",
+        "inline-flex shrink-0 items-center gap-1.5 align-middle text-[0.8rem] font-medium whitespace-nowrap",
         TONE_CLASS[tone],
         className
       )}
       {...props}
     >
-      <Icon aria-hidden="true" className="size-3.5" />
+      <Icon aria-hidden="true" className="size-4" />
       {children}
     </span>
   )
@@ -72,13 +72,13 @@ export function StatusBadge({
   const status = keyDisplayStatus(item)
   const { label, icon, tone } = DISPLAY[status]
   return (
-    <StatusPill
+    <StatusLabel
       tone={tone}
       icon={icon}
       data-status-badge={status}
       data-testid={status === "expiring" ? "expiring-badge" : undefined}
     >
       {label}
-    </StatusPill>
+    </StatusLabel>
   )
 }

@@ -316,7 +316,7 @@ function LineageStep({
         "after:absolute after:top-1/2 after:left-0 after:size-3 after:-translate-y-1/2 after:rounded-full after:border-2",
         current
           ? "after:border-primary after:bg-primary"
-          : "after:border-status-off after:bg-background"
+          : "after:border-status-off after:bg-popover"
       )}
     >
       {children}
@@ -326,7 +326,7 @@ function LineageStep({
             type="button"
             aria-label={`${link.kid} 상세`}
             onClick={() => onSelect(link.kid)}
-            className="min-h-6 rounded-sm font-mono text-xs wrap-anywhere text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+            className="min-h-6 rounded-sm font-mono text-xs wrap-anywhere text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           >
             {link.kid}
           </button>

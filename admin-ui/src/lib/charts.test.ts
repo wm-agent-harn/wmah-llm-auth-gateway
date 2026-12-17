@@ -4,28 +4,33 @@ import { auditHistogramParams, EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import type { UsageSeries } from "@/lib/api-types"
 import {
   assignTones,
+  averagePerBucket,
   axisTicks,
   bucketEnd,
   bucketLabel,
   bucketRangeLabel,
   errorRatePercent,
   histogramBucket,
+  isHighErrorRate,
   KEY_SERIES_TONES,
   labelledIndexes,
   lastValueIndex,
   linePath,
   narrowPeriod,
   niceCeiling,
+  peakIndex,
   periodHours,
   requestsByStart,
   seriesLabel,
   seriesTone,
   successRatePercent,
   usageBucket,
+  usageTotals,
 } from "@/lib/charts"
 import {
   HOURLY_BUCKET_MAX_HOURS,
   KEY_TREND_TOP,
+  LOW_SUCCESS_RATE_PERCENT,
   MAX_CHART_BUCKETS,
   SIX_HOUR_BUCKET_MAX_DAYS,
 } from "@/lib/constants"
@@ -146,6 +151,52 @@ describe("rates", () => {
     expect(errorRatePercent({ requests: 4, successes: 3 })).toBe(25)
     expect(successRatePercent({ requests: 4, successes: 3 })).toBe(75)
     expect(successRatePercent({ requests: 0, successes: 0 })).toBeNull()
+  })
+})
+
+describe("a period's totals", () => {
+  const point = (
+    requests: number,
+    successes: number,
+    total_tokens: number
+  ) => ({
+    start: "2026-12-03T00:00:00+09:00",
+    requests,
+    successes,
+    total_tokens,
+  })
+
+  it("weighs the error rate by requests, not by bucket", () => {
+    // One bucket failed outright with one request; the mean of the two rates is 50%.
+    const totals = usageTotals([point(99, 99, 900), point(1, 0, 0)])
+    expect(totals).toEqual({ requests: 100, successes: 99, total_tokens: 900 })
+    expect(errorRatePercent(totals)).toBeCloseTo(1)
+  })
+
+  it("has no error rate without a request", () => {
+    expect(errorRatePercent(usageTotals([point(0, 0, 0)]))).toBeNull()
+  })
+
+  it("averages over the period's own length, not over the buckets drawn", () => {
+    // Seven days that start mid-day are drawn as eight day buckets.
+    expect(averagePerBucket(1400, hoursBack(7 * 24), "day")).toBeCloseTo(200)
+    expect(averagePerBucket(48, hoursBack(24), "hour")).toBeCloseTo(2)
+  })
+})
+
+describe("peakIndex", () => {
+  it("is the first of the largest values, gaps passed over", () => {
+    expect(peakIndex([null, 2, 7.9, null, 7.9])).toBe(2)
+    expect(peakIndex([0, 0])).toBe(0)
+    expect(peakIndex([null, null])).toBe(-1)
+  })
+})
+
+describe("isHighErrorRate", () => {
+  it("begins where a ranking row's success rate reads 낮음", () => {
+    const limit = 100 - LOW_SUCCESS_RATE_PERCENT
+    expect(isHighErrorRate(limit)).toBe(false)
+    expect(isHighErrorRate(limit + 0.1)).toBe(true)
   })
 })
 

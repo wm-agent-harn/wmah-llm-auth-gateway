@@ -7,6 +7,7 @@ import {
 } from "@/lib/constants"
 import { lastHours } from "@/lib/format"
 import {
+  periodLabel,
   presetChoice,
   presetLabel,
   searchPeriod,
@@ -36,6 +37,17 @@ describe("timeZoneLabel", () => {
   it("defaults to the zone the runtime resolves", () => {
     const zone = Intl.DateTimeFormat().resolvedOptions().timeZone
     expect(timeZoneLabel(now)).toContain(zone)
+  })
+})
+
+describe("periodLabel", () => {
+  it("is one line to the minute; the end repeats the year only when it differs", () => {
+    expect(
+      periodLabel({ since: "2026-12-09T18:40", until: "2026-12-16T00:05" })
+    ).toMatch(/^2026\. 12\. 09\. 18:40부터 12\. 16\. 00:05 전까지 · \S+$/)
+    expect(
+      periodLabel({ since: "2025-12-30T00:00", until: "2026-01-02T00:00" })
+    ).toContain("2025. 12. 30. 00:00부터 2026. 01. 02. 00:00 전까지")
   })
 })
 

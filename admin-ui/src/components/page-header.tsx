@@ -17,7 +17,9 @@ export function PageHeader({
   return (
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="text-xl font-semibold">{title}</h1>
+        <h1 className="text-[1.375rem] leading-[1.875rem] font-semibold">
+          {title}
+        </h1>
         {description && (
           <p className="text-sm text-muted-foreground">{description}</p>
         )}
@@ -38,7 +40,7 @@ export function RefreshButton({
   fetching: boolean
 }) {
   return (
-    <Button variant="outline" size="sm" onClick={onRefresh} disabled={fetching}>
+    <Button variant="outline" onClick={onRefresh} disabled={fetching}>
       {fetching ? (
         <Spinner data-icon="inline-start" />
       ) : (
@@ -62,7 +64,7 @@ export function ExportLink({ href }: { href: string }) {
       download
       // Merged as Button merges its own: the outline's border colour over the base's
       // transparent one.
-      className={cn(buttonVariants({ variant: "outline", size: "sm" }))}
+      className={cn(buttonVariants({ variant: "outline" }))}
     >
       <DownloadIcon data-icon="inline-start" />
       CSV 내보내기

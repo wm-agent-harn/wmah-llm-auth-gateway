@@ -75,7 +75,7 @@ export function AuditEventDrawer({
                         <button
                           type="button"
                           onClick={() => onFilter(filter, value)}
-                          className="inline-flex min-h-6 items-center gap-1 rounded-sm text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                          className="inline-flex min-h-6 items-center gap-1 rounded-sm text-link underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                         >
                           <FilterIcon aria-hidden="true" className="size-3" />
                           <span className="sr-only">{name} </span>이 값으로

@@ -3,6 +3,7 @@
 import type { Period } from "@/lib/api"
 import { UI_LOCALE } from "@/lib/constants"
 import { lastHours } from "@/lib/format"
+import { ianaTimeZone } from "@/lib/time-zone"
 
 export function presetLabel(hours: number): string {
   return hours % 24 === 0 ? `최근 ${hours / 24}일` : `최근 ${hours}시간`
@@ -24,6 +25,37 @@ export function searchPeriod(
   now: Date
 ): Period {
   return choice.preset === null ? choice.period : lastHours(choice.preset, now)
+}
+
+const RANGE_START_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+})
+// The end of a range inside one year: the start has said which.
+const RANGE_END_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  hourCycle: "h23",
+})
+
+/** A period in one line, to the minute the fields hold, and the zone it is read in: "2026. 12.
+ * 09. 18:40부터 12. 16. 18:40 전까지 · Asia/Seoul". */
+export function periodLabel(period: Period): string {
+  const since = new Date(period.since)
+  const until = new Date(period.until)
+  const end =
+    since.getFullYear() === until.getFullYear()
+      ? RANGE_END_FORMAT
+      : RANGE_START_FORMAT
+  const zone = end.resolvedOptions().timeZone
+  // The zone by the name the charts give it.
+  return `${RANGE_START_FORMAT.format(since)}부터 ${end.format(until)} 전까지 · ${ianaTimeZone(zone) ?? zone}`
 }
 
 /** The zone the period fields are read in — the browser's own, never assumed: its name in

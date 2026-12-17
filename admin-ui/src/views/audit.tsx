@@ -12,7 +12,7 @@ import { ErrorAlert } from "@/components/error-alert"
 import { NoChartNotice } from "@/components/no-chart-notice"
 import { FilterChips, type FilterField } from "@/components/filter-chips"
 import { ExportLink, PageHeader, RefreshButton } from "@/components/page-header"
-import { StatusPill } from "@/components/status-badge"
+import { StatusLabel } from "@/components/status-badge"
 import {
   isPeriodComplete,
   PeriodPicker,
@@ -166,7 +166,7 @@ export function AuditView() {
 
   const events = search.data?.pages.flatMap((page) => page.events) ?? []
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex flex-col gap-5">
       <PageHeader
         title="감사"
         description="최신 기록부터 보여 줍니다. Redis 에는 7일 치만 남고, 그보다 오래된 기록은 여기에만 있습니다."
@@ -188,11 +188,13 @@ export function AuditView() {
             aria-label="감사 검색"
             className="flex flex-col gap-4"
           >
-            <PeriodPicker
-              idPrefix="audit"
-              value={choice}
-              onChange={setChoice}
-            />
+            <div className="flex flex-wrap items-center gap-3">
+              <PeriodPicker
+                idPrefix="audit"
+                value={choice}
+                onChange={setChoice}
+              />
+            </div>
             <div className="flex flex-col gap-3 border-t pt-4 md:flex-row md:items-start md:justify-between">
               <FilterChips
                 label="감사 필터"
@@ -202,9 +204,8 @@ export function AuditView() {
               />
               <Button
                 type="submit"
-                size="lg"
                 disabled={!isPeriodComplete(choice.period)}
-                className="self-start"
+                className="self-start pointer-coarse:h-11"
               >
                 <SearchIcon data-icon="inline-start" />
                 검색
@@ -244,7 +245,7 @@ export function AuditView() {
       {search.isSuccess && (
         <>
           {events.length > 0 && (
-            <div className="rounded-lg border bg-card">
+            <div className="card-surface">
               <Table scrollLabel="감사 이벤트 표">
                 <TableHeader>
                   <TableRow>
@@ -283,7 +284,7 @@ export function AuditView() {
                               click.stopPropagation()
                               open()
                             }}
-                            className="min-h-6 rounded-sm text-left underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
+                            className="min-h-6 rounded-sm text-left underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                           >
                             {formatTimestamp(event.occurred_at)}
                           </button>
@@ -308,13 +309,13 @@ export function AuditView() {
                               words: colour never says it alone, and red stays on the
                               destructive buttons. */}
                           {isFailedProxyOutcome(event) ? (
-                            <StatusPill
+                            <StatusLabel
                               tone="warn"
                               icon={TriangleAlertIcon}
                               data-testid="failed-outcome"
                             >
                               {eventOutcome(event)}
-                            </StatusPill>
+                            </StatusLabel>
                           ) : (
                             eventOutcome(event)
                           )}

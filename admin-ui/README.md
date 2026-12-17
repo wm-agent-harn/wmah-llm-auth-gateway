@@ -9,7 +9,7 @@ its own origin.
 | `npm ci` | Install from the committed lockfile |
 | `npm run build` | Typecheck, then build into `dist/` (not committed) |
 | `npm run typecheck` · `npm run lint` | `tsc -b` · ESLint |
-| `npm test` | Unit tests (Vitest) on the pure functions in `src/lib/` |
+| `npm test` | Unit tests (Vitest) on the pure functions in `src/lib/`, and on the rules the sources keep: motion, and the theme's contrast (`src/index.css`) |
 | `npm run e2e` | The browser lane (Playwright): real backend, docker Redis and docker PostgreSQL |
 | `npm run e2e:console` | The developer console's browser lane (`console-e2e/`): the real gateway over docker Redis, driven at `/console` |
 | `npm run dev` | Vite dev server; set `LAG_ADMIN_DEV_BACKEND=http://127.0.0.1:<LAG_ADMIN_PORT>` to forward `/api` and `/auth` to a running backend |

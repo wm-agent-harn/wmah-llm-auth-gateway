@@ -108,7 +108,7 @@ export function AuditHistogram({
     <section
       aria-labelledby={titleId}
       data-testid="audit-histogram"
-      className="flex flex-col gap-3 rounded-lg border bg-card p-4"
+      className="flex flex-col gap-3 card-surface p-5"
     >
       <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <h2 id={titleId} className="text-sm font-semibold">
@@ -254,7 +254,7 @@ const HistogramTable = React.memo(function HistogramTable({
 }) {
   return (
     <details className="text-sm">
-      <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50">
+      <summary className="w-fit cursor-pointer rounded-sm text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
         표로 보기
       </summary>
       <div

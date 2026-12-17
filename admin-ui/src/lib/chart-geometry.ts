@@ -1,5 +1,5 @@
-// The drawing geometry the charts share, in CSS pixels, so the usage trend, the per-key
-// trend and the audit histogram line up the same way. What only one chart uses stays in it.
+// The drawing geometry and the label fitting the charts share, in CSS pixels. What only one
+// chart uses stays in it.
 
 import { CHART_NARROW_WIDTH_PX } from "@/lib/constants"
 
@@ -13,6 +13,48 @@ export const X_AXIS_HEIGHT_PX = 22
 export const END_DOT_RADIUS_PX = 4
 // The dot where the crosshair meets a line.
 export const MARKER_RADIUS_PX = 3.5
+
+// The room kept between two neighbouring labels.
+const LABEL_GAP_PX = 4
+// Chart text is drawn at this size (text-[11px]).
+const LABEL_FONT_PX = 11
+// How far IBM Plex Sans KR (400) moves on per character, in em: what a digit, the marks of a
+// number or a date, and a Hangul syllable take.
+const DIGIT_EM = 0.6
+const HANGUL_EM = 0.9
+const MARK_EM: Record<string, number> = {
+  ".": 0.28,
+  ",": 0.28,
+  "/": 0.39,
+  "%": 0.93,
+  " ": 0.24,
+}
+
+/** The width of a chart label, from the font's own advances: known before the font has
+ * loaded, so a layout decided by it does not change when the font arrives. */
+export function labelWidth(text: string): number {
+  let em = 0
+  for (const char of text)
+    em += /\d/.test(char) ? DIGIT_EM : (MARK_EM[char] ?? HANGUL_EM)
+  return em * LABEL_FONT_PX
+}
+
+/** Which labels, each `widest` wide at most and centred on its x, can be written between 0
+ * and `width` without touching or being cut: from the left, every one that still has room. */
+export function fittingLabels(
+  xs: readonly number[],
+  widest: number,
+  width: number
+): number[] {
+  const indexes: number[] = []
+  let free = 0
+  xs.forEach((x, index) => {
+    if (x - widest / 2 < free || x + widest / 2 > width) return
+    indexes.push(index)
+    free = x + widest / 2 + LABEL_GAP_PX
+  })
+  return indexes
+}
 
 const MAX_X_LABELS_WIDE = 8
 const MAX_X_LABELS_NARROW = 4

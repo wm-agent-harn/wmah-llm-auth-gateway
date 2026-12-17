@@ -156,10 +156,12 @@ export type ProxyOutcome = {
   owner: string
   result: string
   agoMinutes: number
+  tokens?: number
 }
 
-/** proxy_usage outcomes for keys a spec issued itself — their kids are known only then — as
- * the lane's own rows are written. Each must be at least BEYOND_SPEC_PERIODS_MINUTES old. */
+/** proxy_usage outcomes a spec brings itself — for keys it issued, whose kids are known only
+ * then, or over a period of its own — as the lane's own rows are written. Each must be at
+ * least BEYOND_SPEC_PERIODS_MINUTES old. */
 export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
   for (const outcome of outcomes) {
     if (outcome.agoMinutes < BEYOND_SPEC_PERIODS_MINUTES)
@@ -175,7 +177,7 @@ export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
         outcome.kid,
         outcome.owner,
         outcome.result,
-        0
+        outcome.tokens ?? 0
       )
     )
   )
