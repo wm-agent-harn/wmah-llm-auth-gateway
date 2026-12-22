@@ -109,7 +109,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             if redis_client is not None:
                 await redis_client.aclose()
 
-    app = FastAPI(title="LLM Auth Gateway", version="0.1.0", lifespan=lifespan)
+    # No /docs, /redoc or /openapi.json: FastAPI would serve them to anyone, and the description
+    # names every route, /admin/* among them. The admin app turns them off the same way.
+    app = FastAPI(
+        title="LLM Auth Gateway",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     app.include_router(admin.router)
     app.include_router(admin_console.router)
     app.include_router(console.router)
