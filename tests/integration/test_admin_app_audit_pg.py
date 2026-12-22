@@ -37,6 +37,7 @@ import httpx
 import psycopg
 import pytest
 import uvicorn
+from psycopg.conninfo import make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -1662,6 +1663,216 @@ def test_an_export_holds_its_slot_until_its_last_chunk_not_just_its_first(
 
     # Released in time, the first export ends whole: every row, after its header.
     assert len(_csv_rows(exported)) == 1 + EXPORT_CHUNK_ROWS + 1
+
+
+# --- an audit database the app reaches but cannot use (#95) ---------------------------------
+#
+# Unreachable is one way the audit database fails the app. Two more answer at once: the app's
+# role may not read lag_audit (42501), or the table is not there (42P01). Both are deployment
+# faults, as an outage is, so the key list goes out without last use and every audit read is a
+# 503. An error in the app's own SQL is neither, and is still raised.
+
+AUDIT_READS = (
+    ("/api/audit", {}),
+    (AUDIT_EXPORT, {}),
+    ("/api/audit/histogram", {"bucket": "hour", "tz": "UTC"}),
+    ("/api/usage/summary", {}),
+    (SUMMARY_EXPORT, {}),
+    ("/api/usage/timeseries", {"bucket": "hour", "tz": "UTC"}),
+)
+RESTRICTED_ROLE = "lag_audit_restricted"
+RESTRICTED_PASSWORD = "lag_audit_restricted_local_pw"  # throwaway container only
+OTHER_DATABASE = "wm_db_other"
+SCHEMA_USAGE = "usage on schema lag_audit"
+TABLE_SELECT = "select on lag_audit.usage_events"
+
+
+def _superuser(dsn: str) -> str:
+    """`dsn` as the container's superuser, on the same database."""
+    return make_conninfo(dsn, user="postgres", password=SUPERUSER_PASSWORD)
+
+
+@contextmanager
+def _restricted_role(dsn: str, *privileges: str) -> Iterator[str]:
+    """A DSN for a login role granted only `privileges` on `dsn`'s database -- none, unless some
+    are named. The role and its grants are dropped when the block ends."""
+    root = _superuser(dsn)
+    with psycopg.connect(root, autocommit=True) as connection:
+        connection.execute(f"create role {RESTRICTED_ROLE} login password '{RESTRICTED_PASSWORD}'")
+        for privilege in privileges:
+            connection.execute(f"grant {privilege} to {RESTRICTED_ROLE}")
+    try:
+        yield make_conninfo(dsn, user=RESTRICTED_ROLE, password=RESTRICTED_PASSWORD)
+    finally:
+        with psycopg.connect(root, autocommit=True) as connection:
+            connection.execute(f"drop owned by {RESTRICTED_ROLE}")
+            connection.execute(f"drop role {RESTRICTED_ROLE}")
+
+
+@contextmanager
+def _other_database(dsn: str, setup: str | None = None) -> Iterator[str]:
+    """A DSN for the app's own role on a new database it owns, one wmah-data's V003 never ran
+    on: `setup`, run as that role, is all it holds. Dropped when the block ends."""
+    root = _superuser(dsn)
+    with psycopg.connect(root, autocommit=True) as connection:
+        connection.execute(f"create database {OTHER_DATABASE} owner wm_user")
+    try:
+        other = make_conninfo(dsn, dbname=OTHER_DATABASE)
+        if setup is not None:
+            with psycopg.connect(other, autocommit=True) as connection:
+                connection.execute(setup)
+        yield other
+    finally:
+        with psycopg.connect(root, autocommit=True) as connection:
+            connection.execute(f"drop database {OTHER_DATABASE} with (force)")
+
+
+def _sqlstate_of_a_read(dsn: str) -> str | None:
+    """What PostgreSQL itself answers `dsn` reading the table: the premise, apart from the app."""
+    try:
+        with psycopg.connect(dsn) as connection:
+            connection.execute("select 1 from lag_audit.usage_events limit 1")
+    except psycopg.Error as exc:
+        return exc.sqlstate
+    return None
+
+
+def _assert_answered_as_unusable(
+    make_admin_client: Any, dsn: str, caplog: Any, error_class: str, password: str
+) -> None:
+    """The key list without last use, and every audit read a 503, each logged with
+    `error_class` alone -- the DSN's password in no record."""
+    client, _settings = make_admin_client(database_url=dsn)
+    token = sign_in(client)
+    issued = client.post("/api/keys", json={"owner": "dan", "team": "a"}, headers=csrf(token))
+    assert issued.status_code == 201, issued.text
+
+    with caplog.at_level(logging.WARNING):
+        listed = client.get("/api/keys")
+        reads = {path: client.get(path, params=_period(**params)) for path, params in AUDIT_READS}
+
+    assert listed.status_code == 200, listed.text
+    assert listed.json()["last_used_available"] is False
+    assert [(key["kid"], key["last_used_at"]) for key in listed.json()["keys"]] == [
+        (issued.json()["kid"], None)
+    ]
+    (warning,) = [r for r in caplog.records if r.getMessage() == "lag_admin_last_used_unavailable"]
+    assert warning.lag_error_class == error_class
+    for path, response in reads.items():
+        assert (response.status_code, response.json()) == (
+            503, {"error": "audit_database_unavailable"}
+        ), path
+    assert [
+        record.lag_error_class
+        for record in caplog.records
+        if record.getMessage() == "lag_admin_audit_database_unavailable"
+    ] == [error_class] * len(AUDIT_READS)
+    app = [record for record in caplog.records if record.name.startswith("llm_auth_gateway")]
+    assert password not in " ".join(str(record.__dict__) for record in app)
+
+
+@pytest.mark.parametrize(
+    "privileges", [(), (SCHEMA_USAGE,)], ids=["no_usage_on_the_schema", "no_select_on_the_table"]
+)
+def test_an_audit_table_the_apps_role_may_not_read_is_unusable_not_a_500(
+    make_admin_client, lag_audit_dsn, caplog, privileges
+) -> None:
+    with _restricted_role(lag_audit_dsn, *privileges) as dsn:
+        assert _sqlstate_of_a_read(dsn) == "42501"
+        _assert_answered_as_unusable(
+            make_admin_client, dsn, caplog, "InsufficientPrivilege", RESTRICTED_PASSWORD
+        )
+
+
+@pytest.mark.parametrize(
+    "setup", [None, "create schema lag_audit"], ids=["no_schema", "the_schema_without_the_table"]
+)
+def test_an_audit_database_without_the_table_is_unusable_not_a_500(
+    make_admin_client, lag_audit_dsn, caplog, setup
+) -> None:
+    with _other_database(lag_audit_dsn, setup) as dsn:
+        # A missing schema too: PostgreSQL names the relation, not the schema, for a read.
+        assert _sqlstate_of_a_read(dsn) == "42P01"
+        _assert_answered_as_unusable(
+            make_admin_client, dsn, caplog, "UndefinedTable", APP_PASSWORD
+        )
+
+
+def test_an_error_in_the_apps_own_sql_is_still_raised_not_taken_for_an_unusable_database(
+    make_admin_client, lag_audit_dsn, caplog
+) -> None:
+    # The table is there and readable, without the columns the app's SQL names: the SQL is
+    # wrong for it (42703). That is a bug to see, not an outage to ride out, so nothing catches
+    # it: it leaves every handler, and Starlette answers it 500.
+    drifted = (
+        "create schema lag_audit; create table lag_audit.usage_events "
+        "(stream_entry_id text primary key, occurred_at timestamptz not null)"
+    )
+    with _other_database(lag_audit_dsn, drifted) as dsn:
+        client, _settings = make_admin_client(database_url=dsn)
+        token = sign_in(client)
+        issued = client.post("/api/keys", json={"owner": "dan", "team": "a"}, headers=csrf(token))
+        assert issued.status_code == 201, issued.text
+
+        with caplog.at_level(logging.WARNING):
+            for path, params in (("/api/keys", None), ("/api/audit", _period())):
+                with pytest.raises(psycopg.errors.UndefinedColumn):
+                    client.get(path, params=params)
+
+    handled = {"lag_admin_last_used_unavailable", "lag_admin_audit_database_unavailable"}
+    assert [record for record in caplog.records if record.getMessage() in handled] == []
+
+
+class _RevokeAfterTheFirstPiece:
+    """An ASGI wrapper: once an audit export's first piece has gone out, the superuser takes
+    SELECT on the table away from the restricted role, so the export's next chunk is refused
+    (42501) -- the database stops being usable after the response has started."""
+
+    def __init__(self, app: Any, dsn: str) -> None:
+        self.app = app
+        self.dsn = dsn
+        self.revoked = False
+        self.sent: list[dict[str, Any]] = []
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope["path"] != AUDIT_EXPORT:
+            await self.app(scope, receive, send)
+            return
+
+        async def watched(message: dict[str, Any]) -> None:
+            self.sent.append(message)
+            await send(message)
+            if message["type"] == "http.response.body" and not self.revoked:
+                self.revoked = True
+                with psycopg.connect(_superuser(self.dsn), autocommit=True) as connection:
+                    connection.execute(f"revoke {TABLE_SELECT} from {RESTRICTED_ROLE}")
+
+        await self.app(scope, receive, watched)
+
+
+def test_a_table_refused_after_an_export_has_started_cuts_its_response_short(
+    make_admin_client, lag_audit_dsn, caplog
+) -> None:
+    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
+    wrappers: list[_RevokeAfterTheFirstPiece] = []
+
+    def wrap(app: Any) -> _RevokeAfterTheFirstPiece:
+        wrappers.append(_RevokeAfterTheFirstPiece(app, lag_audit_dsn))
+        return wrappers[-1]
+
+    with _restricted_role(lag_audit_dsn, SCHEMA_USAGE, TABLE_SELECT) as dsn:
+        client, _settings = make_admin_client(database_url=dsn, app_wrapper=wrap)
+        sign_in(client)
+        with caplog.at_level(logging.WARNING), pytest.raises(ExportEndedEarly):
+            client.get(AUDIT_EXPORT, params=_period())
+
+    (wrapper,) = wrappers
+    start, *bodies = wrapper.sent
+    assert (start["type"], start["status"]) == ("http.response.start", 200)
+    # One piece, and never the end of the body: the cut, as for any database failure there.
+    assert [message.get("more_body") for message in bodies] == [True]
+    (warning,) = [r for r in caplog.records if r.getMessage() == "lag_admin_export_ended_early"]
+    assert (warning.lag_route, warning.lag_error_class) == (AUDIT_EXPORT, "InsufficientPrivilege")
 
 
 # --- a client that goes away mid-file, against a real uvicorn ---------------------------------

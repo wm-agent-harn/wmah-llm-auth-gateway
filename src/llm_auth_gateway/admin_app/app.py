@@ -153,6 +153,18 @@ CSV_EXPORT_WAIT_SECONDS = 1.0
 # Redis's; the times come from the audit database, and a slow or unreachable one must not hold
 # the list. Past this the list is answered without them (last_used_available false).
 LAST_USED_WAIT_SECONDS = 2.0
+# The audit database failing this app, rather than this app's SQL being wrong. On any of these
+# the key list goes out without last use and an audit read is 503 audit_database_unavailable:
+# the database cannot be reached (OperationalError), or it answers but this app's role may not
+# read lag_audit (InsufficientPrivilege, 42501) or the table is not there (UndefinedTable,
+# 42P01). Those two are ProgrammingErrors, but each is a deployment fault, as an outage is.
+# Every other ProgrammingError -- a syntax error, a column the table lacks -- is a bug in our
+# SQL and stays a 500.
+AUDIT_DATABASE_UNUSABLE: tuple[type[psycopg.Error], ...] = (
+    psycopg.OperationalError,
+    psycopg.errors.InsufficientPrivilege,
+    psycopg.errors.UndefinedTable,
+)
 
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 _LOGGER = logging.getLogger("llm_auth_gateway.audit")
@@ -386,9 +398,9 @@ def create_app(settings: AdminAppSettings) -> FastAPI:
             ApiError: _api_error,
             ReadOnlyError: _redis_unavailable,
             RedisConnectionError: _redis_unavailable,
-            psycopg.OperationalError: _audit_database_unavailable,
+            **{error: _audit_database_unavailable for error in AUDIT_DATABASE_UNUSABLE},
             # A subclass of OperationalError. Starlette picks a handler by walking the
-            # exception's MRO, so this one, the more specific, wins over the one above.
+            # exception's MRO, so this one, the more specific, wins over OperationalError's.
             psycopg.errors.QueryCanceled: _audit_query_timeout,
         },
     )
@@ -532,12 +544,12 @@ async def _last_used(request: Request, kids: list[str]) -> tuple[dict[str, datet
 
     Waited for at most LAST_USED_WAIT_SECONDS; then the read is cancelled (psycopg asks the
     server to cancel the statement) and the list goes out with no time at all rather than an
-    error -- as it does when the database is unreachable. A time that could not be read is not
-    "never used", which is what the flag tells the UI."""
+    error -- as it does when the database is unusable (AUDIT_DATABASE_UNUSABLE). A time that
+    could not be read is not "never used", which is what the flag tells the UI."""
     try:
         async with asyncio.timeout(LAST_USED_WAIT_SECONDS):
             return await request.app.state.audit.last_used(kids), True
-    except (TimeoutError, psycopg.OperationalError) as exc:
+    except (TimeoutError, *AUDIT_DATABASE_UNUSABLE) as exc:
         _LOGGER.warning(
             "lag_admin_last_used_unavailable", extra={"lag_error_class": type(exc).__name__}
         )
@@ -813,7 +825,7 @@ async def _audit_csv(
         try:
             async for rows in chunks:
                 yield csv_text(EVENT_COLUMNS, rows, header=False, json_columns=JSON_EVENT_COLUMNS)
-        except psycopg.OperationalError as exc:
+        except AUDIT_DATABASE_UNUSABLE as exc:
             _LOGGER.warning(
                 "lag_admin_export_ended_early",
                 extra={"lag_route": request.url.path, "lag_error_class": type(exc).__name__},
