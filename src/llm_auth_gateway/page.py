@@ -358,18 +358,20 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
                take the panel, and a refused one used to close it first, so the secret was gone
                for good. Closing the panel enables it again. The note beside it is shown by that
                disabled state alone (CSS), so it is on screen exactly while it is true. -->
-          <p><button id="issue-button" class="primary" type="submit">발급</button> <span class="note issue-locked">secret을 저장하고 패널을 닫으면 새 key를 발급할 수 있습니다.</span></p>
+          <p><button id="issue-button" class="primary" type="submit">발급</button> <span class="note issue-locked" id="issue-locked">secret을 저장하고 패널을 닫으면 새 key를 발급할 수 있습니다.</span></p>
           <p class="error" id="issue-error" role="alert"></p>
         </form>
         <!-- #secret-box is role=status, which is atomic: any text change inside it re-reads the
              whole region, secret included. So it holds the warning and the secret and nothing
-             else, and the copy result is reported in its own region after it. -->
+             else, and the copy result is reported in its own region after it. 복사, where focus
+             lands as the secret appears, is described by the warning (#107) and never by the
+             secret itself: a description is read out, and the secret is read only where shown. -->
         <div class="secret-panel">
           <div id="secret-box" class="secret hidden" role="status">
-            <strong>지금 한 번만 보입니다. 이 패널을 닫으면 다시 볼 수 없습니다.</strong>
+            <strong id="secret-warning">지금 한 번만 보입니다. 이 패널을 닫으면 다시 볼 수 없습니다.</strong>
             <code id="secret-value"></code>
           </div>
-          <p class="secret-actions"><button id="copy-button" class="primary" type="button">복사</button> <button id="secret-close" type="button">다 저장했어요, 닫기</button></p>
+          <p class="secret-actions"><button id="copy-button" class="primary" type="button" aria-describedby="secret-warning">복사</button> <button id="secret-close" type="button">다 저장했어요, 닫기</button></p>
           <p id="copy-status" role="status"></p>
         </div>
         <!-- How to use a key, always on screen (#107): the gateway has no docs page of its own
@@ -458,6 +460,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // added later, so that a revoke reached any other way stops instead of running unconfirmed.
   var pendingRevoke = null;
   var confirmedRevokeKid = null;
+
+  // The sign-in whose issue request is still out, or null: one issue at a time (#107). Two in
+  // flight can both answer 201, and the second would put its secret over the first, whose key
+  // stays active with its secret gone; or a double click answers 201 and 409, and the conflict
+  // sentence lands beside the fresh secret telling the person to revoke it. It is a mark, not
+  // a disabled button, so the page's rule for every other control holds (returnToSignIn: none
+  // is disabled while its request is out), and focus stays where it is. It is the sign-in's
+  // number rather than a flag: a request of an ended sign-in can write nothing (its answers are
+  // stale), so once logout or the next sign-in moves the generation it no longer holds issuing
+  // back, and a request that never settled cannot block the sign-in after it.
+  var issuingGeneration = null;
 
   function api(path, options) {
     options = options || {};
@@ -631,13 +644,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // The one place the secret panel is hidden, and the order is the point: once #secret-box is
   // hidden its live region announces nothing, so clearing the secret after that is silent,
   // and nothing the panel said about the last secret is left for the next one. 발급, disabled
-  // while the panel is up (#107), comes back with it gone, on every path that hides it.
+  // while the panel is up (#107), comes back with it gone, on every path that hides it, and
+  // stops being described by the note that is hidden again with it.
   function hideSecretPanel() {
     $("secret-box").classList.add("hidden");
     text($("secret-value"), "");
     text($("copy-status"), "");
     text($("copy-button"), "복사");
     $("issue-button").disabled = false;
+    $("issue-button").removeAttribute("aria-describedby");
   }
 
   // What a sign-in leaves in the signed-in view: the secret panel, the key rows (the
@@ -895,8 +910,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // submission that came some other way. Only closing the panel, or the paths that end what
     // is on screen (leaving, logout, a teardown, the next sign-in), hide it.
     if (!$("secret-box").classList.contains("hidden")) { return; }
+    // And one issue at a time: a second click, Enter or double click while this sign-in's
+    // request is out is dropped (issuingGeneration says why), before anything is cleared.
+    if (issuingGeneration === signedInGeneration) { return; }
     text($("issue-error"), "");
     text($("page-status"), "");
+    issuingGeneration = signedInGeneration;
     var generation = signedInGeneration;
     api("/console/keys", {
       method: "POST",
@@ -938,13 +957,22 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // Order matters: the box has to be rendered before the text lands in it. Writing
         // into a display:none live region and revealing it afterwards is a style change on
         // an ancestor, not a text change inside a rendered region, and is not announced.
+        // Nothing an earlier attempt said stands beside the secret.
+        text($("issue-error"), "");
         $("secret-box").classList.remove("hidden");
         text($("secret-value"), body.secret);
-        // Until the panel closes (hideSecretPanel gives it back). Disabling the focused button
-        // drops focus to <body> (measured, Chromium 153), so focus goes to the panel's first
-        // control, the next thing to do with the secret.
+        // Until the panel closes (hideSecretPanel gives both back): 발급 disabled, and described
+        // by the note saying why. The description is set here rather than in the markup, where
+        // it would name a note that is hidden while 발급 is enabled.
         $("issue-button").disabled = true;
-        $("copy-button").focus();
+        $("issue-button").setAttribute("aria-describedby", "issue-locked");
+        // Disabling the focused button drops focus to <body> (measured, Chromium 153), so focus
+        // goes to the panel's first control, the next thing to do with the secret -- but only
+        // from this form or from nowhere: someone typing elsewhere by now (the password form)
+        // keeps their place. 복사 is described by the panel's warning, which a screen reader
+        // can otherwise lose when focus moves in the same task as the live region's text.
+        var active = document.activeElement;
+        if (!active || active === document.body || $("issue-form").contains(active)) { $("copy-button").focus(); }
         loadKeys();
       }, function () {
         // An intermediary answering with an HTML error page makes response.json() reject.
@@ -960,6 +988,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       if (generation !== signedInGeneration) { return; }
       yieldRevokeDialog($("issue-button"));
       text($("issue-error"), "key를 발급하지 못했습니다.");
+    }).finally(function () {
+      // However it settled -- 201, 409, another refusal, an unreadable body, no answer, or an
+      // answer for an ended sign-in that returned early -- this request is out no longer. Its
+      // own mark only: by now the generation may have moved and a newer issue be out.
+      if (issuingGeneration === generation) { issuingGeneration = null; }
     });
   });
 
@@ -1162,8 +1195,10 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   // The usage note's base URL: this page's origin, since the console and /v1 are served from
   // the same one (#107). Read as window.origin, not location.origin: the page's one use of
-  // location is its one navigation, the logout's reload.
-  var baseUrl = window.origin + "/v1";
+  // location is its one navigation, the logout's reload. An opaque origin -- a copy of the page
+  // opened from a file -- serialises as "null", and "null/v1" is no address, so the note says
+  // what goes there instead.
+  var baseUrl = (window.origin === "null" ? "<게이트웨이 주소>" : window.origin) + "/v1";
   text($("usage-base-url"), baseUrl);
   text($("usage-env-base-url"), baseUrl);
 

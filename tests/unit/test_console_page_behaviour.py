@@ -758,11 +758,14 @@ def test_the_new_listeners_come_after_every_request_handler() -> None:
 
 
 def test_the_secret_region_holds_the_warning_and_the_secret_only() -> None:
-    """role=status is atomic: any change inside re-reads the whole region, secret included."""
+    """role=status is atomic: any change inside re-reads the whole region, secret included.
+
+    #107 gave the warning an id, so 복사 can be described by it; the region still holds the
+    warning and the secret and nothing else."""
     match = re.search(r'<div id="secret-box"[^>]*>(.*?)</div>', STATIC_MARKUP, re.S)
     assert match, "#secret-box is gone from the markup"
     assert _normalised(match.group(1)) == (
-        f'<strong>{SECRET_HEADING}</strong> <code id="secret-value"></code>'
+        f'<strong id="secret-warning">{SECRET_HEADING}</strong> <code id="secret-value"></code>'
     ), match.group(1)
 
 
@@ -827,7 +830,9 @@ def test_only_two_scripted_writes_touch_the_secret_region() -> None:
     assert hide in hide_body and cleared in hide_body
     assert hide_body.index(hide) < hide_body.index(cleared)
     box = re.search(r'<div id="secret-box"[^>]*>(.*?)</div>', STATIC_MARKUP, re.S)
-    assert box and re.findall(r'\bid="([\w-]+)"', box.group(1)) == ["secret-value"]
+    # The warning's id (#107) is for 복사's description only: no script ever names it.
+    assert box and re.findall(r'\bid="([\w-]+)"', box.group(1)) == ["secret-warning", "secret-value"]
+    assert "secret-warning" not in CODE.split("<script>", 1)[1]
     assert 'text($("secret-box")' not in CODE
     assert '$("secret-value").textContent =' not in CODE
 

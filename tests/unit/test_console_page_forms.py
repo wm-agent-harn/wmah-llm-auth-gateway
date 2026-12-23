@@ -42,7 +42,21 @@ LOCKED = '$("issue-button").disabled = true;'
 UNLOCKED = '$("issue-button").disabled = false;'
 LOCKED_NOTE = "secret을 저장하고 패널을 닫으면 새 key를 발급할 수 있습니다."
 REPEAT_GUARD = 'if (event.key === "Enter" && event.repeat) { event.preventDefault(); }'
-BASE_URL = 'var baseUrl = window.origin + "/v1";'
+BASE_URL = 'var baseUrl = (window.origin === "null" ? "<게이트웨이 주소>" : window.origin) + "/v1";'
+DESCRIBED = '$("issue-button").setAttribute("aria-describedby", "issue-locked");'
+UNDESCRIBED = '$("issue-button").removeAttribute("aria-describedby");'
+# One issue at a time (#107 review): the mark, the guard, where it is set and where it goes.
+IN_FLIGHT = "var issuingGeneration = null;"
+IN_FLIGHT_GUARD = "if (issuingGeneration === signedInGeneration) { return; }"
+IN_FLIGHT_SET = "issuingGeneration = signedInGeneration; var generation = signedInGeneration;"
+IN_FLIGHT_CLEARED = (
+    "}).finally(function () { if (issuingGeneration === generation) { issuingGeneration = null; } });"
+)
+FOCUS_TO_COPY = (
+    "var active = document.activeElement; "
+    'if (!active || active === document.body || $("issue-form").contains(active)) '
+    '{ $("copy-button").focus(); }'
+)
 BASE_URL_TARGETS = ("usage-base-url", "usage-env-base-url")
 
 
@@ -166,43 +180,106 @@ def test_a_held_enter_submits_once() -> None:
 
 
 def test_issuing_is_disabled_while_a_secret_is_on_screen() -> None:
-    """Disabled in the success arm, once the secret is in the panel, and given back in the
-    panel's one hiding place -- which every path that hides it runs (closing, leaving, logout,
-    the teardown, the next sign-in; test_console_page_behaviour.py holds those). Disabling the
-    focused button drops focus to <body>, so focus moves to the panel's first control."""
-    handler = _handler(KEY_ISSUE)
+    """Disabled and described by its note in the success arm, once the secret is in the panel,
+    and given back undescribed in the panel's one hiding place -- which every path that hides it
+    runs (closing, leaving, logout, the teardown, the next sign-in; test_console_page_behaviour.py
+    holds those). The success arm also empties #issue-error, so no earlier sentence stands beside
+    the secret (#107 review)."""
+    handler = _normalised(_handler(KEY_ISSUE))
     steps = (
+        'text($("issue-error"), "");',
         '$("secret-box").classList.remove("hidden");',
         'text($("secret-value"), body.secret);',
         LOCKED,
-        '$("copy-button").focus();',
+        DESCRIBED,
+        FOCUS_TO_COPY,
+        "loadKeys();",
     )
     for step in steps:
-        assert step in _normalised(handler), f"{step} is gone from the issue answer"
-    assert " ".join(steps) in _normalised(handler), "the success arm no longer runs these together, in order"
-    assert CODE.count(LOCKED) == 1, "something else disables 발급"
-    assert CODE.count(UNLOCKED) == 1, "something else gives 발급 back"
-    assert UNLOCKED in _statements(_helpers()["hideSecretPanel"]), "hiding the panel does not give 발급 back"
+        assert step in handler, f"{step} is gone from the issue answer"
+    assert " ".join(steps) in handler, "the success arm no longer runs these together, in order"
+    for set_once in (LOCKED, UNLOCKED, DESCRIBED, UNDESCRIBED):
+        assert CODE.count(set_once) == 1, f"{set_once} is written more than once"
+    panel = _statements(_helpers()["hideSecretPanel"])
+    assert panel[-2:] == [UNLOCKED, UNDESCRIBED], "hiding the panel does not give 발급 back, undescribed"
     assert not re.search(r'\$\("issue-button"\)\.disabled\s*=(?!=)(?!\s*(?:true|false);)', CODE)
+    assert "aria-describedby" not in _open_tag("issue-button"), (
+        "a description in the markup would name the note while it is hidden"
+    )
+    assert len(re.findall(r"aria-describedby", CODE.split("<script>", 1)[1])) == 2
 
 
-def test_issuing_stops_while_a_secret_is_on_screen() -> None:
-    """The disabled button keeps a click and Enter from getting here; a submission that came
-    some other way stops right after it is stopped, before anything is cleared or sent."""
+def test_focus_moves_to_copy_only_from_the_issue_form_or_from_nowhere() -> None:
+    """#107 review: an answer can arrive after the person has moved on -- into the password
+    form, say. Focus moves to 복사 only when it was in the issue form (발급 itself, or the
+    field Enter was pressed in) or nowhere, which is where disabling the focused 발급 drops it."""
+    handler = _normalised(_handler(KEY_ISSUE))
+    assert handler.count(".focus(") == 1 and FOCUS_TO_COPY in handler
+
+
+def test_copy_is_described_by_the_warning_and_never_by_the_secret() -> None:
+    """Focus lands on 복사 in the same task as the secret region's text changes, and a screen
+    reader can drop the polite announcement for the focus change; the warning reaches it as
+    복사's description instead. The secret is never a description."""
+    copy = _open_tag("copy-button")
+    described = re.search(r'aria-describedby="([^"]*)"', copy)
+    assert described and described.group(1) == "secret-warning", copy
+    warning = re.search(r'<strong id="secret-warning">([^<]*)</strong>', STATIC_MARKUP)
+    assert warning and warning.group(1) == "지금 한 번만 보입니다. 이 패널을 닫으면 다시 볼 수 없습니다."
+    for reference in re.findall(r'aria-(?:describedby|labelledby)="([^"]*)"', STATIC_MARKUP):
+        assert "secret-value" not in reference.split(), "the secret is a description or a name"
+    assert "secret-value" not in re.findall(r'setAttribute\("aria-[a-z]+", "([^"]*)"\)', CODE)
+
+
+def test_issuing_stops_while_a_secret_is_on_screen_or_an_issue_is_out() -> None:
+    """The disabled button keeps a click and Enter from getting past a secret on screen; a
+    submission that came some other way stops right after it is stopped, before anything is
+    cleared or sent. Then one issue at a time (#107 review): while this sign-in's request is
+    out, a second submission -- another click, Enter, a double click -- stops too."""
     body = _normalised(_listener("issue-form", "submit"))
-    assert body.startswith(f"{STOPPED} {SECRET_ON_SCREEN}"), body[:200]
+    assert body.startswith(f"{STOPPED} {SECRET_ON_SCREEN} {IN_FLIGHT_GUARD}"), body[:240]
+
+
+def test_one_issue_request_is_out_at_a_time_and_every_settle_lets_go() -> None:
+    """The mark is the sign-in's number, set just before the request leaves and dropped in a
+    finally on the whole chain, so every way it settles lets go -- 201, 409, another refusal,
+    an unreadable body, no answer, and an answer for an ended sign-in that returns early -- and
+    only its own mark: a newer sign-in's issue may be out by then. A number rather than a flag,
+    so moving the generation (logout, the next sign-in) frees issuing even from a request that
+    never settles; nothing else writes it."""
+    head = CODE[: CODE.index('api("')]
+    state = head.split("var signedInGeneration = 0;", 1)
+    assert len(state) == 2 and IN_FLIGHT in state[1].split("function ", 1)[0], (
+        "the mark is not declared with the page's other sign-in state"
+    )
+    handler = _normalised(_handler(KEY_ISSUE))
+    listener = _normalised(_listener("issue-form", "submit"))
+    assert f'{IN_FLIGHT_SET} api("/console/keys", {{' in listener, "the mark is not set as the request leaves"
+    # The last thing the listener does: the finally hangs on the outermost chain, after both of
+    # its callbacks, so nothing the request does can settle past it.
+    assert handler.endswith(f"{IN_FLIGHT_CLEARED} }});"), "the mark is not dropped however the request settles"
+    assert listener.index(IN_FLIGHT_GUARD) < listener.index(IN_FLIGHT_SET)
+    writes = re.findall(r"\bissuingGeneration\s*=(?!=)\s*([^;]*);", CODE)
+    assert writes == ["null", "signedInGeneration", "null"], writes
+    assert CODE.count(".finally(") == 1, "another request settles through a finally"
 
 
 def test_the_locked_note_is_on_screen_exactly_while_issuing_is_disabled() -> None:
     """The note sits right after the button, and the button's own disabled state is the one
-    switch that shows it, so it cannot say issuing is locked while it is not."""
+    switch that shows it, so it cannot say issuing is locked while it is not. The script names
+    it only to describe the disabled button by it, never to show or hide it."""
     paragraph = re.search(r'<p><button id="issue-button"[^>]*>발급</button>(.*?)</p>', STATIC_MARKUP, re.S)
     assert paragraph, "#issue-button is not the first thing in its paragraph"
-    note = re.fullmatch(r'\s*<span class="note issue-locked">([^<]*)</span>\s*', paragraph.group(1))
+    note = re.fullmatch(
+        r'\s*<span class="note issue-locked" id="issue-locked">([^<]*)</span>\s*', paragraph.group(1)
+    )
     assert note, f"the locked note is not right after 발급: {paragraph.group(1)}"
     assert note.group(1) == LOCKED_NOTE
     assert ("display", "none") in _rules_for("#issue-button:not(:disabled) + .issue-locked")[0]
-    assert "issue-locked" not in CODE.split("<script>", 1)[1], "the script shows or hides the note itself"
+    script = CODE.split("<script>", 1)[1]
+    assert re.findall(r"[^\s]*issue-locked[^\s]*", script) == ['"issue-locked");'], (
+        "the script shows or hides the note itself"
+    )
     disabled = dict(_rules_for("button:disabled")[0])
     assert disabled.get("opacity") == ".5", "a disabled button looks enabled"
 
@@ -251,7 +328,8 @@ def test_the_usage_note_says_where_and_how_without_the_secret() -> None:
 def test_the_base_url_is_this_pages_origin_written_as_text() -> None:
     """Read once when the script runs and written with textContent into the two places that
     show it, and nowhere else. window.origin: the page's one use of location is the logout's
-    reload (test_console_page_behaviour.py holds that), and this is no navigation."""
+    reload (test_console_page_behaviour.py holds that), and this is no navigation. An opaque
+    origin serialises as "null" (#107 review), and the note then names what goes there."""
     assert CODE.count(BASE_URL) == 1
     start = CODE.index(BASE_URL)
     wrapper = CODE.index('(function () {\n  "use strict";') + 1

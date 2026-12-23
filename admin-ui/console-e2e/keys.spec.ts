@@ -1,12 +1,19 @@
 // Issuing, copying, closing and revoking keys, and the expiring-soon badge.
 
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { pathToFileURL } from "node:url"
+
 import {
   adminIssueKey,
   countRequests,
   expect,
+  holdNext,
   isCall,
   issueKey,
   openConsole,
+  openPasswordPanel,
   recordWrites,
   signIn,
   staysEqual,
@@ -15,6 +22,7 @@ import {
 import {
   ACTIVE_LABEL,
   CONSOLE_KEYS_PATH,
+  CONSOLE_PATH,
   COPIED,
   COPIED_LABEL,
   COPY_LABEL,
@@ -306,6 +314,36 @@ async function stillShows(page: Page, secret: string): Promise<boolean> {
   )
 }
 
+const ISSUE_LABEL = "발급"
+const SECRET_WARNING =
+  "지금 한 번만 보입니다. 이 패널을 닫으면 다시 볼 수 없습니다."
+
+/** The accessible description Chromium itself computes (CDP) for the one button with this
+ * name: what a screen reader is handed, rather than Playwright's own reading of the DOM. */
+async function axDescription(page: Page, name: string): Promise<string> {
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    const { nodes } = (await cdp.send("Accessibility.getFullAXTree")) as {
+      nodes: {
+        ignored: boolean
+        role?: { value?: string }
+        name?: { value?: string }
+        description?: { value?: string }
+      }[]
+    }
+    const buttons = nodes.filter(
+      (node) =>
+        !node.ignored &&
+        node.role?.value === "button" &&
+        node.name?.value === name
+    )
+    expect(buttons, `buttons named ${name}`).toHaveLength(1)
+    return buttons[0].description?.value ?? ""
+  } finally {
+    await cdp.detach()
+  }
+}
+
 for (const mode of MODES) {
   test.describe(`${mode.colorScheme} theme, ${mode.reducedMotion} motion`, () => {
     test.use({
@@ -327,6 +365,11 @@ for (const mode of MODES) {
       await expect(page.locator("#issue-button")).toBeDisabled()
       await expect(page.locator(".issue-locked")).toBeVisible()
       await expect(page.locator(".issue-locked")).toHaveText(LOCKED_NOTE)
+      // What a screen reader is handed (#107 review): the disabled 발급 described by the note,
+      // and 복사 -- where focus went -- by the panel's warning, never by the secret.
+      expect(await axDescription(page, ISSUE_LABEL)).toBe(LOCKED_NOTE)
+      expect(await axDescription(page, COPY_LABEL)).toBe(SECRET_WARNING)
+      await expect(page.locator("#copy-button")).toBeFocused()
       for (const selector of ADDED_TEXT)
         expect(
           await contrastOf(page, selector),
@@ -355,6 +398,10 @@ for (const mode of MODES) {
       await expect(page.locator("#issue-button")).toBeEnabled()
       await expect(page.locator("#issue-button")).toBeFocused()
       await expect(page.locator(".issue-locked")).toBeHidden()
+      await expect(page.locator("#issue-button")).not.toHaveAttribute(
+        "aria-describedby"
+      )
+      expect(await axDescription(page, ISSUE_LABEL)).toBe("")
       const next = await issueKey(page, seen, RELEASED_PROJECT)
       expect(next.kid).not.toBe(issued.kid)
       await expect(page.locator("#secret-box")).toBeVisible()
@@ -420,5 +467,168 @@ test("a refused second issue names the key list instead of a direction, with a p
         ? `key ${held.kid}: 이미 project “${project}”에서 활성 상태입니다. 내 API key 목록에서 폐기하거나 다른 project 이름을 쓰세요.`
         : `key ${held.kid}: 이미 project 없이 활성 상태입니다. 내 API key 목록에서 폐기하거나 이번 key에 project 이름을 붙이세요.`
     )
+  }
+})
+
+// --- one issue at a time (#107 review) -----------------------------------------------------------
+
+const FIRST_PROJECT = "first"
+const SECOND_PROJECT = "second"
+const DOUBLE_PROJECT = "double"
+const AFTER_FAILURE_PROJECT = "after-failure"
+const BUSY_ELSEWHERE_PROJECT = "busy-elsewhere"
+const ISSUE_FAILED = "key를 발급하지 못했습니다."
+const TYPED_ELSEWHERE = "typed-while-waiting"
+const OPAQUE_BASE_URL = "<게이트웨이 주소>/v1"
+
+test("while an issue is out, a second one with another project sends nothing, and the first secret stays with no conflict sentence", async ({
+  page,
+  lane,
+  account,
+  seen,
+}) => {
+  await openConsole(page, lane)
+  await signIn(page, account, seen)
+  const issues = countRequests(page, CONSOLE_KEYS_PATH, "POST")
+  const issue = await holdNext(page, CONSOLE_KEYS_PATH, "POST")
+  await page.fill("#project", FIRST_PROJECT)
+  await page.click("#issue-button")
+  await issue.held
+
+  // Before the first answers: another project, then the button and Enter.
+  await page.fill("#project", SECOND_PROJECT)
+  await page.click("#issue-button")
+  await page.press("#label", "Enter")
+  const answered = page.waitForResponse((r) =>
+    isCall(r, CONSOLE_KEYS_PATH, "POST")
+  )
+  issue.release()
+  const response = await answered
+  expect(response.status()).toBe(201)
+  const first = (await response.json()) as { kid: string; secret: string }
+  seen.add(first.secret)
+
+  await expect(page.locator("#secret-box")).toBeVisible()
+  await staysEqual(async () => issues.count, 1, "a second issue was sent")
+  expect(await stillShows(page, first.secret), "the first secret left").toBe(
+    true
+  )
+  await expect(page.locator("#issue-error")).toHaveText("")
+  await expect(page.locator("#key-rows tr")).toHaveCount(1)
+  await expect(page.locator("#key-rows tr")).toContainText(FIRST_PROJECT)
+})
+
+test("a double click on 발급 sends one issue: the secret, and no 409 beside it", async ({
+  page,
+  lane,
+  account,
+  seen,
+}) => {
+  await openConsole(page, lane)
+  await signIn(page, account, seen)
+  const issues = countRequests(page, CONSOLE_KEYS_PATH, "POST")
+  const issue = await holdNext(page, CONSOLE_KEYS_PATH, "POST")
+  await page.fill("#project", DOUBLE_PROJECT)
+  await page.dblclick("#issue-button")
+  await issue.held
+  const answered = page.waitForResponse((r) =>
+    isCall(r, CONSOLE_KEYS_PATH, "POST")
+  )
+  issue.release()
+  const response = await answered
+  expect(response.status()).toBe(201)
+  const issued = (await response.json()) as { secret: string }
+  seen.add(issued.secret)
+
+  await expect(page.locator("#secret-box")).toBeVisible()
+  await staysEqual(async () => issues.count, 1, "the double click issued twice")
+  expect(await stillShows(page, issued.secret)).toBe(true)
+  await expect(page.locator("#issue-error")).toHaveText("")
+})
+
+test("an issue that got no answer lets go: the next one is sent", async ({
+  page,
+  lane,
+  account,
+  seen,
+}) => {
+  await openConsole(page, lane)
+  await signIn(page, account, seen)
+  let failNext = true
+  await page.route(
+    (url) => url.pathname === CONSOLE_KEYS_PATH,
+    async (route) => {
+      if (failNext && route.request().method() === "POST") {
+        failNext = false
+        await route.abort("connectionreset")
+        return
+      }
+      await route.continue()
+    }
+  )
+  await page.fill("#project", AFTER_FAILURE_PROJECT)
+  await page.click("#issue-button")
+  await expect(page.locator("#issue-error")).toHaveText(ISSUE_FAILED)
+  await expect(page.locator("#secret-box")).toBeHidden()
+
+  // The 409 arm lets go too: the refused-second-issue test issues again after one.
+  const issued = await issueKey(page, seen, AFTER_FAILURE_PROJECT)
+  expect(await stillShows(page, issued.secret)).toBe(true)
+  await expect(page.locator("#issue-error")).toHaveText("")
+})
+
+test("an issue answering while the person types in the password form leaves their focus there", async ({
+  page,
+  lane,
+  account,
+  seen,
+}) => {
+  await openConsole(page, lane)
+  await signIn(page, account, seen)
+  await openPasswordPanel(page)
+  const issue = await holdNext(page, CONSOLE_KEYS_PATH, "POST")
+  await page.fill("#project", BUSY_ELSEWHERE_PROJECT)
+  await page.click("#issue-button")
+  await issue.held
+  await page.click("#current-password")
+  await page.keyboard.type(TYPED_ELSEWHERE)
+  const answered = page.waitForResponse((r) =>
+    isCall(r, CONSOLE_KEYS_PATH, "POST")
+  )
+  issue.release()
+  const response = await answered
+  expect(response.status()).toBe(201)
+  seen.add(((await response.json()) as { secret: string }).secret)
+
+  await expect(page.locator("#secret-box")).toBeVisible()
+  await expect(page.locator("#issue-button")).toBeDisabled()
+  await staysEqual(
+    () => page.evaluate(() => document.activeElement?.id ?? null),
+    "current-password",
+    "the issue answer took focus out of the password form"
+  )
+  await expect(page.locator("#current-password")).toHaveValue(TYPED_ELSEWHERE)
+})
+
+test("a copy of the page opened from a file names the gateway's address, not null", async ({
+  page,
+  lane,
+}) => {
+  // The page as delivered, saved and opened from disk: an opaque origin, which serialises as
+  // "null". Its own requests fail there (file: has no /console); the note is what is read.
+  const delivered = await fetch(`${lane.direct}${CONSOLE_PATH}`)
+  expect(delivered.ok).toBe(true)
+  const directory = mkdtempSync(join(tmpdir(), "lag-console-copy-"))
+  try {
+    const copy = join(directory, "console.html")
+    writeFileSync(copy, await delivered.text())
+    await page.goto(pathToFileURL(copy).href)
+    expect(await page.evaluate(() => window.origin)).toBe("null")
+    await expect(page.locator("#usage-base-url")).toHaveText(OPAQUE_BASE_URL)
+    await expect(page.locator("#usage-env-base-url")).toHaveText(
+      OPAQUE_BASE_URL
+    )
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
   }
 })
