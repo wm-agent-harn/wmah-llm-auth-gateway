@@ -2,7 +2,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from tests.conftest import admin_headers, gateway_headers, issue_gateway_secret, usage_events
+from tests.conftest import (
+    admin_headers,
+    gateway_headers,
+    issue_gateway_secret,
+    usage_events,
+    v1_error,
+)
 
 
 def responses_payload(**overrides: Any) -> dict[str, Any]:
@@ -37,11 +43,8 @@ def test_missing_invalid_and_revoked_secrets_reject_before_provider(app_client) 
     for response in (missing, invalid, revoked):
         payload = response.json()
         assert "detail" not in payload
-        assert payload["error"] == {
-            "type": "unauthorized",
-            "message": "request rejected by LLM Auth Gateway",
-            "correlation_id": payload["error"]["correlation_id"],
-        }
+        assert payload["error"] == v1_error("unauthorized", payload["error"]["correlation_id"])
+        assert response.headers["x-request-id"] == payload["error"]["correlation_id"]
         assert isinstance(payload["error"]["correlation_id"], str)
         assert payload["error"]["correlation_id"]
 
@@ -65,11 +68,8 @@ def test_malformed_unauthenticated_request_hits_auth_boundary_first(app_client) 
     assert response.status_code == 401
     payload = response.json()
     assert "detail" not in payload
-    assert payload["error"] == {
-        "type": "unauthorized",
-        "message": "request rejected by LLM Auth Gateway",
-        "correlation_id": payload["error"]["correlation_id"],
-    }
+    assert payload["error"] == v1_error("unauthorized", payload["error"]["correlation_id"])
+    assert response.headers["x-request-id"] == payload["error"]["correlation_id"]
 
     assert upstream.state.request_count == 0
     events = [event for event in usage_events(client) if event["action"] == "responses"]

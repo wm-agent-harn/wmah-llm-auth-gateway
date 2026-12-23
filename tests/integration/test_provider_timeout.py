@@ -7,6 +7,7 @@ from tests.conftest import (
     gateway_headers,
     issue_gateway_secret,
     usage_events,
+    v1_error,
 )
 
 
@@ -27,11 +28,8 @@ def test_provider_timeout_returns_sanitized_error_and_usage_outcome(make_client,
     assert response.status_code == 504, response.text
     payload = response.json()
     assert "detail" not in payload
-    assert payload["error"] == {
-        "type": "upstream_timeout",
-        "message": "request rejected by LLM Auth Gateway",
-        "correlation_id": payload["error"]["correlation_id"],
-    }
+    assert payload["error"] == v1_error("upstream_timeout", payload["error"]["correlation_id"])
+    assert response.headers["x-request-id"] == payload["error"]["correlation_id"]
     assert isinstance(payload["error"]["correlation_id"], str)
     assert payload["error"]["correlation_id"]
     response_text = response.text

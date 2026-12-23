@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import email.message
 import json
-from typing import Annotated, Any
+from collections.abc import Mapping
+from typing import Annotated, Any, Final
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
-from fastapi.exceptions import RequestValidationError
+from fastapi import APIRouter, Depends, Request, status
 from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from llm_auth_gateway.auth import (
     GatewayAuthFailure,
@@ -15,6 +17,16 @@ from llm_auth_gateway.auth import (
 )
 from llm_auth_gateway.config import Settings
 from llm_auth_gateway.dependencies import get_provider, get_settings, get_usage_store, get_vault
+from llm_auth_gateway.openai_errors import (
+    INTERNAL_ERROR,
+    INVALID_REQUEST_BODY,
+    METHOD_NOT_ALLOWED,
+    NOT_FOUND,
+    REQUEST_ID_HEADER,
+    STREAMING_UNSUPPORTED,
+    UNAUTHORIZED,
+    openai_error_body,
+)
 from llm_auth_gateway.provider import (
     CHAT_COMPLETIONS_ROUTE,
     RESPONSES_ROUTE,
@@ -22,13 +34,79 @@ from llm_auth_gateway.provider import (
     ProviderFailure,
     is_streaming_requested,
 )
+from llm_auth_gateway.security_headers import route_path, under
 from llm_auth_gateway.usage import RedisUsageStore, UsageEvent, UsageEventType, new_correlation_id
 from llm_auth_gateway.vault import RedisVault
 
 
 router = APIRouter(tags=["openai-compatible"])
+OPENAI_PATH_PREFIX: Final = "/v1"
+MODELS_ROUTE: Final = "/v1/models"
 CHAT_COMPLETIONS_ACTION = "chat_completions"
 RESPONSES_ACTION = "responses"
+MODELS_ACTION = "models"
+# The fixed parts of a GET /v1/models entry, the OpenAI model object's shape (#106). Static, so
+# the answer depends on LAG_MODELS alone.
+MODEL_OBJECT_CREATED: Final = 0
+MODEL_OBJECT_OWNER: Final = "llm-auth-gateway"
+# Routing's two refusals, answered under /v1/* in this family's envelope (app.py).
+ROUTING_ERROR_TYPES: Final = {
+    status.HTTP_404_NOT_FOUND: NOT_FOUND,
+    status.HTTP_405_METHOD_NOT_ALLOWED: METHOD_NOT_ALLOWED,
+}
+
+
+def is_openai_path(scope: Scope) -> bool:
+    """/v1 itself or a path below it, judged on the path routing matches."""
+    return under(route_path(scope), OPENAI_PATH_PREFIX)
+
+
+class OpenAIRequestId:
+    """Every /v1/* answer carries `x-request-id: <correlation id>` (#106).
+
+    The id is minted here, once per request, and published as request.state.correlation_id:
+    the endpoints, the routing-error handler and the failover handler (failover.py) all read it
+    from there. So the header equals the error body's `correlation_id`, the `X-Request-ID` the
+    provider was sent on a proxied call, and the usage events filed under it. Middleware rather
+    than a per-response header, because it also reaches what routing raises on the way (404,
+    405) and the failover 503 app.py's exception handlers render.
+
+    An exception nothing handled would otherwise become Starlette's plain-text 500 outside every
+    middleware, with neither the envelope nor the header. It is answered here as
+    `internal_error` and then re-raised: ServerErrorMiddleware, finding the response started,
+    sends nothing of its own and re-raises it in turn, so the server still logs it.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http" or not is_openai_path(scope):
+            await self.app(scope, receive, send)
+            return
+        correlation_id = new_correlation_id()
+        scope.setdefault("state", {})["correlation_id"] = correlation_id
+        name = REQUEST_ID_HEADER.encode("latin-1")
+        value = correlation_id.encode("latin-1")
+        response_started = False
+
+        async def send_with_request_id(message: Message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+                headers = [(n, v) for n, v in message.get("headers", []) if n.lower() != name]
+                message = {**message, "headers": [*headers, (name, value)]}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_request_id)
+        except Exception:
+            if not response_started:
+                response = _error_response(
+                    status.HTTP_500_INTERNAL_SERVER_ERROR, INTERNAL_ERROR, correlation_id
+                )
+                await response(scope, receive, send_with_request_id)
+            raise
 
 
 def _model_from_body(body: dict[str, Any]) -> str | None:
@@ -59,56 +137,30 @@ def _is_json_media_type(content_type: str | None) -> bool:
     return subtype == "json" or subtype.endswith("+json")
 
 
+class _InvalidRequestBody(Exception):
+    """The body is not a JSON object; answered as invalid_request_body with `status_code`."""
+
+    def __init__(self, status_code: int) -> None:
+        self.status_code = status_code
+        super().__init__(INVALID_REQUEST_BODY)
+
+
 async def _parse_json_body(request: Request) -> dict[str, Any]:
+    # The status codes are the ones the Body() path gave these before #2: 422 for a body that
+    # is missing, not JSON by content-type, malformed or not an object, 400 for one that is not
+    # UTF-8. The body they come with is the /v1 envelope (#106), which echoes nothing of the
+    # request back.
     raw = await request.body()
-    if not raw:
-        raise RequestValidationError(
-            [{"type": "missing", "loc": ("body",), "msg": "Field required", "input": None}]
-        )
-    if not _is_json_media_type(request.headers.get("content-type")):
-        # The Body() path never JSON-parsed these; raw bytes failed dict
-        # validation with a 422.
-        raise RequestValidationError(
-            [
-                {
-                    "type": "dict_type",
-                    "loc": ("body",),
-                    "msg": "Input should be a valid dictionary",
-                    "input": raw.decode("utf-8", errors="replace"),
-                }
-            ]
-        )
+    if not raw or not _is_json_media_type(request.headers.get("content-type")):
+        raise _InvalidRequestBody(status.HTTP_422_UNPROCESSABLE_CONTENT)
     try:
         parsed = json.loads(raw)
     except UnicodeDecodeError as exc:
-        # The Body() path mapped non-UTF-8 bodies to this 400, not a 422.
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="There was an error parsing the body",
-        ) from exc
+        raise _InvalidRequestBody(status.HTTP_400_BAD_REQUEST) from exc
     except json.JSONDecodeError as exc:
-        raise RequestValidationError(
-            [
-                {
-                    "type": "json_invalid",
-                    "loc": ("body", exc.pos),
-                    "msg": "JSON decode error",
-                    "input": {},
-                    "ctx": {"error": exc.msg},
-                }
-            ]
-        ) from exc
+        raise _InvalidRequestBody(status.HTTP_422_UNPROCESSABLE_CONTENT) from exc
     if not isinstance(parsed, dict):
-        raise RequestValidationError(
-            [
-                {
-                    "type": "dict_type",
-                    "loc": ("body",),
-                    "msg": "Input should be a valid dictionary",
-                    "input": parsed,
-                }
-            ]
-        )
+        raise _InvalidRequestBody(status.HTTP_422_UNPROCESSABLE_CONTENT)
     return parsed
 
 
@@ -128,16 +180,26 @@ def _identity_kwargs(source: object | None) -> dict[str, str | None]:
     }
 
 
-def _error_response(status_code: int, error_type: str, correlation_id: str) -> JSONResponse:
+def _error_response(
+    status_code: int,
+    error_type: str,
+    correlation_id: str,
+    headers: Mapping[str, str] | None = None,
+) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
-        content={
-            "error": {
-                "type": error_type,
-                "message": "request rejected by LLM Auth Gateway",
-                "correlation_id": correlation_id,
-            }
-        },
+        content=openai_error_body(error_type, correlation_id),
+        headers=headers,
+    )
+
+
+def routing_error_response(request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    """Routing's 404 or 405 under /v1/*, in this family's envelope; a 405 keeps its Allow."""
+    return _error_response(
+        exc.status_code,
+        ROUTING_ERROR_TYPES[exc.status_code],
+        request.state.correlation_id,
+        headers=exc.headers,
     )
 
 
@@ -175,6 +237,42 @@ async def _append_proxy_usage(
     )
 
 
+async def _record_auth_failure(
+    *,
+    usage_store: RedisUsageStore,
+    exc: GatewayAuthFailure,
+    correlation_id: str,
+    route: str,
+    action: str,
+    model: str | None,
+    unverified_kid: str | None,
+) -> None:
+    kid = getattr(exc, "kid", unverified_kid) or unverified_kid
+    await _append_proxy_usage(
+        usage_store=usage_store,
+        event_type=UsageEventType.ATTEMPT,
+        correlation_id=correlation_id,
+        route=route,
+        action=action,
+        model=model,
+        source=exc,
+        kid=kid,
+    )
+    await _append_proxy_usage(
+        usage_store=usage_store,
+        event_type=UsageEventType.OUTCOME,
+        correlation_id=correlation_id,
+        route=route,
+        action=action,
+        model=model,
+        source=exc,
+        kid=kid,
+        result="auth_failure",
+        http_status=exc.status_code,
+        error_category=exc.category,
+    )
+
+
 async def _proxy_endpoint(
     request: Request,
     *,
@@ -185,11 +283,10 @@ async def _proxy_endpoint(
     usage_store: RedisUsageStore,
     provider: OpenAICompatibleProvider,
 ) -> JSONResponse:
-    correlation_id = new_correlation_id()
-    # Published on the request so the app-level Redis failover handler can render its 503 in
-    # this route family's envelope under the same correlation id as the usage events that
-    # did land before Redis went read-only (llm_auth_gateway/failover.py).
-    request.state.correlation_id = correlation_id
+    # Minted by OpenAIRequestId and published on the request, so the app-level Redis failover
+    # handler renders its 503 under the same correlation id as the usage events that did land
+    # before Redis went read-only (llm_auth_gateway/failover.py).
+    correlation_id = request.state.correlation_id
     unverified_kid = extract_unverified_kid(request.headers)
 
     try:
@@ -199,35 +296,23 @@ async def _proxy_endpoint(
             settings=settings,
         )
     except GatewayAuthFailure as exc:
-        audit_model = await _best_effort_model(request)
-        await _append_proxy_usage(
+        await _record_auth_failure(
             usage_store=usage_store,
-            event_type=UsageEventType.ATTEMPT,
+            exc=exc,
             correlation_id=correlation_id,
             route=route,
             action=action,
-            model=audit_model,
-            source=exc,
-            kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
+            model=await _best_effort_model(request),
+            unverified_kid=unverified_kid,
         )
-        await _append_proxy_usage(
-            usage_store=usage_store,
-            event_type=UsageEventType.OUTCOME,
-            correlation_id=correlation_id,
-            route=route,
-            action=action,
-            model=audit_model,
-            source=exc,
-            kid=getattr(exc, "kid", unverified_kid) or unverified_kid,
-            result="auth_failure",
-            http_status=exc.status_code,
-            error_category=exc.category,
-        )
-        return _error_response(exc.status_code, "unauthorized", correlation_id)
+        return _error_response(exc.status_code, UNAUTHORIZED, correlation_id)
 
     # The body is read only after gateway auth succeeds so unauthenticated
-    # requests can never reach framework body validation (issue #2).
-    body = await _parse_json_body(request)
+    # requests can never reach body validation (issue #2).
+    try:
+        body = await _parse_json_body(request)
+    except _InvalidRequestBody as exc:
+        return _error_response(exc.status_code, INVALID_REQUEST_BODY, correlation_id)
     model = _model_from_body(body)
 
     await _append_proxy_usage(
@@ -251,9 +336,9 @@ async def _proxy_endpoint(
             source=subject,
             result="unsupported_stream",
             http_status=status.HTTP_400_BAD_REQUEST,
-            error_category="streaming_unsupported",
+            error_category=STREAMING_UNSUPPORTED,
         )
-        return _error_response(status.HTTP_400_BAD_REQUEST, "streaming_unsupported", correlation_id)
+        return _error_response(status.HTTP_400_BAD_REQUEST, STREAMING_UNSUPPORTED, correlation_id)
 
     try:
         provider_result = await provider.proxy_json(
@@ -290,7 +375,11 @@ async def _proxy_endpoint(
         provider_status_code=provider_result.status_code,
         provider_usage=provider_result.usage,
     )
-    return JSONResponse(status_code=provider_result.status_code, content=provider_result.body)
+    return JSONResponse(
+        status_code=provider_result.status_code,
+        content=provider_result.body,
+        headers=provider_result.headers,
+    )
 
 
 @router.post(CHAT_COMPLETIONS_ROUTE)
@@ -328,4 +417,50 @@ async def responses(
         vault=vault,
         usage_store=usage_store,
         provider=provider,
+    )
+
+
+@router.get(MODELS_ROUTE)
+async def list_models(
+    request: Request,
+    settings: Annotated[Settings, Depends(get_settings)],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+    usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
+) -> JSONResponse:
+    # The names are LAG_MODELS, not the provider's list (#106). Authenticated exactly like the
+    # proxy routes, and a refusal is recorded exactly like theirs, so a revoked, expired or forged
+    # key tried here leaves the same trace it would on the proxy routes. A success is not
+    # recorded -- it reaches no provider -- so a key that still works can be checked here without
+    # a usage event, as it already can by an authenticated request whose body is refused.
+    correlation_id = request.state.correlation_id
+    try:
+        await authenticate_gateway_secret(
+            headers=request.headers,
+            vault=vault,
+            settings=settings,
+        )
+    except GatewayAuthFailure as exc:
+        await _record_auth_failure(
+            usage_store=usage_store,
+            exc=exc,
+            correlation_id=correlation_id,
+            route=MODELS_ROUTE,
+            action=MODELS_ACTION,
+            model=None,
+            unverified_kid=extract_unverified_kid(request.headers),
+        )
+        return _error_response(exc.status_code, UNAUTHORIZED, correlation_id)
+    return JSONResponse(
+        content={
+            "object": "list",
+            "data": [
+                {
+                    "id": name,
+                    "object": "model",
+                    "created": MODEL_OBJECT_CREATED,
+                    "owned_by": MODEL_OBJECT_OWNER,
+                }
+                for name in settings.listed_models
+            ],
+        }
     )

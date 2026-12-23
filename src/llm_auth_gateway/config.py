@@ -87,6 +87,11 @@ class Settings(BaseSettings):
     # app on the same host is same-site to the console. Comparing Origin exactly, port
     # included, is the part SameSite cannot do.
     console_allowed_origins: str = Field(min_length=1)
+    # The model names GET /v1/models lists, whitespace-separated like the origins above (#106).
+    # The operator writes them because the provider's own list cannot stand in: Azure's v1
+    # model list names base models, not the deployment names a request's `model` must carry.
+    # Empty by default -- an empty list, not a guess.
+    models: str = Field(default="")
 
     model_config = SettingsConfigDict(
         env_prefix="LAG_",
@@ -158,6 +163,11 @@ class Settings(BaseSettings):
     @property
     def console_allowed_origin_set(self) -> frozenset[str]:
         return frozenset(self.console_allowed_origins.split())
+
+    @property
+    def listed_models(self) -> tuple[str, ...]:
+        """LAG_MODELS in the order written, each name once."""
+        return tuple(dict.fromkeys(self.models.split()))
 
     @field_validator("redis_key_prefix")
     @classmethod

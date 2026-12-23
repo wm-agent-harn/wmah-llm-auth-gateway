@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from tests.conftest import gateway_headers, issue_gateway_secret, usage_events
+from tests.conftest import gateway_headers, issue_gateway_secret, usage_events, v1_error
 
 
 def test_malformed_unauthenticated_request_hits_auth_boundary_first(app_client) -> None:
@@ -15,11 +15,8 @@ def test_malformed_unauthenticated_request_hits_auth_boundary_first(app_client) 
     assert response.status_code == 401
     payload = response.json()
     assert "detail" not in payload
-    assert payload["error"] == {
-        "type": "unauthorized",
-        "message": "request rejected by LLM Auth Gateway",
-        "correlation_id": payload["error"]["correlation_id"],
-    }
+    assert payload["error"] == v1_error("unauthorized", payload["error"]["correlation_id"])
+    assert response.headers["x-request-id"] == payload["error"]["correlation_id"]
 
     assert upstream.state.request_count == 0
     events = [event for event in usage_events(client) if event["action"] == "chat_completions"]
@@ -48,7 +45,9 @@ def test_empty_body_unauthenticated_request_hits_auth_boundary_first(app_client)
     assert [event["result"] for event in outcomes] == ["auth_failure"]
 
 
-def test_malformed_authenticated_request_keeps_validation_behavior(app_client) -> None:
+def test_malformed_authenticated_request_is_an_invalid_request_body_in_the_v1_envelope(
+    app_client,
+) -> None:
     client, upstream, _settings = app_client
     issued = issue_gateway_secret(client)
 
@@ -67,9 +66,14 @@ def test_malformed_authenticated_request_keeps_validation_behavior(app_client) -
         headers=gateway_headers(issued["secret"]),
     )
 
+    # The status codes the Body() path gave these, kept; the body is the /v1 envelope (#106),
+    # which echoes nothing of the request back.
     assert [malformed.status_code, non_dict.status_code, empty.status_code] == [422, 422, 422]
     for response in (malformed, non_dict, empty):
-        assert "detail" in response.json()
+        error = response.json()["error"]
+        assert error == v1_error("invalid_request_body", error["correlation_id"])
+        assert response.headers["x-request-id"] == error["correlation_id"]
+        assert "local-model" not in response.text
 
     assert upstream.state.request_count == 0
     proxy_events = [
@@ -78,7 +82,7 @@ def test_malformed_authenticated_request_keeps_validation_behavior(app_client) -
     assert proxy_events == []
 
 
-def test_authenticated_non_json_content_type_keeps_validation_behavior(app_client) -> None:
+def test_authenticated_non_json_content_type_is_an_invalid_request_body(app_client) -> None:
     client, upstream, _settings = app_client
     issued = issue_gateway_secret(client)
 
@@ -89,7 +93,8 @@ def test_authenticated_non_json_content_type_keeps_validation_behavior(app_clien
     )
 
     assert response.status_code == 422
-    assert "detail" in response.json()
+    error = response.json()["error"]
+    assert error == v1_error("invalid_request_body", error["correlation_id"])
     assert upstream.state.request_count == 0
     proxy_events = [
         event for event in usage_events(client) if event["action"] == "chat_completions"
@@ -108,7 +113,8 @@ def test_authenticated_non_utf8_body_is_client_error(app_client) -> None:
     )
 
     assert response.status_code == 400
-    assert "detail" in response.json()
+    error = response.json()["error"]
+    assert error == v1_error("invalid_request_body", error["correlation_id"])
     assert upstream.state.request_count == 0
     proxy_events = [
         event for event in usage_events(client) if event["action"] == "chat_completions"

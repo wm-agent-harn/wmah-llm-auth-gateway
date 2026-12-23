@@ -5,6 +5,7 @@ import asyncio
 import httpx
 
 from llm_auth_gateway.config import Settings
+from llm_auth_gateway.openai_errors import ERROR_MESSAGES
 from llm_auth_gateway.provider import OpenAICompatibleProvider
 
 
@@ -36,7 +37,16 @@ def test_provider_non_dict_json_becomes_structured_error() -> None:
             await provider.aclose()
 
         assert result.status_code == 200
-        assert result.body == {"error": {"type": "invalid_provider_json"}}
+        # The /v1 envelope (#106), under the request's own correlation id.
+        assert result.body == {
+            "error": {
+                "message": ERROR_MESSAGES["invalid_provider_json"],
+                "type": "invalid_provider_json",
+                "param": None,
+                "code": "invalid_provider_json",
+                "correlation_id": "corr-123",
+            }
+        }
         assert result.usage is None
 
     asyncio.run(main())

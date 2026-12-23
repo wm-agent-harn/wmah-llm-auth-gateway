@@ -17,8 +17,9 @@ from llm_auth_gateway.failover import (
     TEMPORARY_CONDITION,
     failover_response,
 )
+from llm_auth_gateway.openai_errors import UPSTREAM_TIMEOUT
 from llm_auth_gateway.provider import CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE
-from llm_auth_gateway.routers.openai import _error_response
+from llm_auth_gateway.routers.openai import MODELS_ROUTE, _error_response
 
 
 DETAIL_ENVELOPE_PATHS = ["/admin/secrets", "/admin/console/accounts", "/console/keys", "/console"]
@@ -61,9 +62,22 @@ def test_proxy_routes_keep_the_nested_openai_error_envelope(path: str) -> None:
 def test_proxy_failover_envelope_is_a_superset_of_the_router_envelope(path: str) -> None:
     # The oracle is the production form-A builder, not a copy of its keys here: if
     # routers/openai.py grows a field, this fails until the failover rendering grows it too.
-    router_keys = set(json.loads(_error_response(503, "x", "corr-fixed").body)["error"])
+    # Any category the builder knows will do; the keys are the same for all of them.
+    router_keys = set(
+        json.loads(_error_response(503, UPSTREAM_TIMEOUT, "corr-fixed").body)["error"]
+    )
 
     assert router_keys <= set(_body(path, correlation_id="corr-fixed")["error"])
+
+
+@pytest.mark.parametrize("path", [CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE, MODELS_ROUTE])
+def test_proxy_failover_envelope_carries_the_openai_code_and_param(path: str) -> None:
+    # #106: an OpenAI SDK reads `code` and `param` off every /v1 error; the failover 503 is
+    # one of them. /v1/models touches Redis to authenticate, so it can fail over too.
+    error = _body(path, correlation_id="corr-fixed")["error"]
+
+    assert error["code"] == error["type"] == FAILOVER_ERROR_CODE
+    assert error["param"] is None
 
 
 @pytest.mark.parametrize("path", [CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE])

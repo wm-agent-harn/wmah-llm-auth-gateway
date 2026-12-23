@@ -17,6 +17,7 @@ from redis import Redis
 
 from llm_auth_gateway.app import create_app
 from llm_auth_gateway.config import Settings
+from llm_auth_gateway.openai_errors import ERROR_MESSAGES
 from llm_auth_gateway.vault import SecretRecord, SecretStatus
 
 
@@ -99,6 +100,8 @@ class CaptureState:
         }
     )
     delay_seconds: float = 0
+    # Extra response headers, sent in order; a name given twice is sent twice.
+    response_headers: list[tuple[str, str]] = field(default_factory=list)
     requests: list[CapturedRequest] = field(default_factory=list)
 
     @property
@@ -148,6 +151,8 @@ class CaptureUpstream:
                 self.send_response(state.status_code)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(payload)))
+                for name, value in state.response_headers:
+                    self.send_header(name, value)
                 self.end_headers()
                 self.wfile.write(payload)
 
@@ -332,6 +337,17 @@ def admin_headers(token: str = SENTINEL_ADMIN_TOKEN) -> dict[str, str]:
 
 def gateway_headers(secret: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {secret}"}
+
+
+def v1_error(error_type: str, correlation_id: str) -> dict[str, Any]:
+    """The `error` object of a /v1/* refusal of `error_type` (#106)."""
+    return {
+        "message": ERROR_MESSAGES[error_type],
+        "type": error_type,
+        "param": None,
+        "code": error_type,
+        "correlation_id": correlation_id,
+    }
 
 
 def chat_payload(**overrides: Any) -> dict[str, Any]:

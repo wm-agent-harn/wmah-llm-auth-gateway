@@ -9,8 +9,10 @@ from typing import cast
 import httpx
 import redis.asyncio as redis
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.exception_handlers import http_exception_handler
+from fastapi.responses import JSONResponse, Response
 from redis.exceptions import ConnectionError as RedisConnectionError, ReadOnlyError
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from llm_auth_gateway.config import Settings, load_settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
@@ -125,6 +127,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(openai.router)
     # Outside the exception handlers below, so the answers they render are covered too.
     app.add_middleware(console.ConsoleNoStore)
+    app.add_middleware(openai.OpenAIRequestId)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def _http_exception_handler(
+        request: Request, exc: StarletteHTTPException
+    ) -> Response:
+        # Routing's 404 and 405 under /v1/* answer in that family's envelope, where an
+        # OpenAI-compatible client looks for error.type (#106). Everything else keeps FastAPI's
+        # own rendering, the {"detail": ...} that /admin/* and /console/* speak.
+        if openai.is_openai_path(request.scope) and exc.status_code in openai.ROUTING_ERROR_TYPES:
+            return openai.routing_error_response(request, exc)
+        return await http_exception_handler(request, exc)
 
     @app.exception_handler(ReadOnlyError)
     async def _redis_read_only_handler(request: Request, _exc: ReadOnlyError) -> JSONResponse:
