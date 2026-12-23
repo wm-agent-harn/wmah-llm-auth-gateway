@@ -27,6 +27,15 @@ const REFUSED_DAYS_AGO = 9
 // The line under the key table that states 마지막 사용's two limits, word for word.
 const LAST_USED_LIMITS =
   "마지막 사용은 적재 주기만큼(분 단위) 늦게 보일 수 있습니다. 감사 DB 가 생기기 전에만 쓴 키는 '기록 없음'으로 보입니다."
+// The line over the key table when last use could not be read, and the audit screen's notice
+// for the same database, word for word: neither says only that it was unreachable.
+const LAST_USED_UNAVAILABLE =
+  "시간 초과, 연결 실패, DB 권한 없음, 테이블 없음 등으로 감사 DB 에서 마지막 사용 시각을 읽지 못했습니다. 키 목록은 Redis 에서 읽은 그대로이며, 원인은 관리 앱 로그에서 확인할 수 있습니다."
+const AUDIT_UNREADABLE_TITLE = "감사 DB 를 읽을 수 없습니다"
+const AUDIT_UNREADABLE_DETAIL =
+  "연결 실패, 관리 앱 DB role 의 읽기 권한 없음, 테이블 없음 등으로 PostgreSQL lag_audit 을 읽지 못했습니다. 관리 앱 로그에서 원인을 확인하세요."
+// The table the app's audit reads select from (wmah-data V003).
+const AUDIT_TABLE = "lag_audit.usage_events"
 // The desktop width the header is checked at: the actions sit at the right of the title.
 const HEADER_VIEWPORT = { width: 1280, height: 800 }
 
@@ -339,6 +348,46 @@ test("the key list shows when each key last served a call: how long ago, or 기�
   expect((await limits.boundingBox())!.y).toBeGreaterThanOrEqual(
     table.y + table.height
   )
+})
+
+test("an audit database the app reaches but may not read: the key list without last use, the audit screen's 503, each said as more than unreachable", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const key = await apiPost<IssuedKey>(api, KEYS_PATH, {
+    owner: uniqueName("unreadable"),
+    team: "e2e-team",
+  })
+  // The app's role owns the table (infra.ts), so this is the one privilege between it and a
+  // 42501 — given back below whatever the test does, for the specs after this one.
+  psql(lane.pgContainer, `revoke select on ${AUDIT_TABLE} from ${PG_APP_ROLE};`)
+  try {
+    await signIn(page, lane, "alice", "#/keys")
+    await expect(
+      page.locator(`tr[data-kid="${key.kid}"]`).getByTestId("key-last-used")
+    ).toHaveText("읽지 못함")
+    await expect(page.getByTestId("last-used-unavailable")).toHaveText(
+      LAST_USED_UNAVAILABLE
+    )
+
+    await page.goto(`${lane.url}/#/audit`)
+    const refused = page.locator(
+      '[role="alert"][data-error-code="audit_database_unavailable"]'
+    )
+    // Both reads the screen makes on opening, the search and the histogram, answered:
+    // each a 503, so the loop sees both and the no-500 check below means something.
+    await expect(refused).toHaveCount(2)
+    for (const alert of await refused.all()) {
+      await expect(alert).toContainText(AUDIT_UNREADABLE_TITLE)
+      await expect(alert).toContainText(AUDIT_UNREADABLE_DETAIL)
+    }
+    await expect(
+      page.locator('[role="alert"][data-error-kind="server"]')
+    ).toHaveCount(0)
+  } finally {
+    psql(lane.pgContainer, `grant select on ${AUDIT_TABLE} to ${PG_APP_ROLE};`)
+  }
 })
 
 test("the key screen's header keeps 새로고침 and 키 발급 on the title's row at 1280px", async ({

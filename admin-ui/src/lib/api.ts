@@ -158,8 +158,8 @@ export function describeApiError(error: ApiError): ErrorDescription {
     case "audit_database_unavailable":
       return make(
         "unavailable",
-        "감사 DB 에 연결할 수 없습니다",
-        "PostgreSQL lag_audit 에 닿지 못했습니다."
+        "감사 DB 를 읽을 수 없습니다",
+        "연결 실패, 관리 앱 DB role 의 읽기 권한 없음, 테이블 없음 등으로 PostgreSQL lag_audit 을 읽지 못했습니다. 관리 앱 로그에서 원인을 확인하세요."
       )
     case "audit_reads_busy":
       return make(

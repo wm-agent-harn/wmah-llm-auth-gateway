@@ -166,8 +166,9 @@ export function KeysView() {
               className="flex items-center gap-1.5 text-sm text-status-warn"
             >
               <TriangleAlertIcon aria-hidden="true" className="size-4" />
-              감사 DB 에서 마지막 사용 시각을 제때 읽지 못했습니다. 키 목록은
-              Redis 에서 읽은 그대로입니다.
+              시간 초과, 연결 실패, DB 권한 없음, 테이블 없음 등으로 감사 DB
+              에서 마지막 사용 시각을 읽지 못했습니다. 키 목록은 Redis 에서 읽은
+              그대로이며, 원인은 관리 앱 로그에서 확인할 수 있습니다.
             </p>
           )}
           {keys.length === 0 ? (

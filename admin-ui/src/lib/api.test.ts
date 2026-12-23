@@ -84,6 +84,18 @@ describe("describeApiError", () => {
     expect(description.detail).toContain("다시 시도")
   })
 
+  it("an unusable audit database is not described as unreachable alone", () => {
+    // The 503 also answers a database the app reaches but cannot use: its role may not read
+    // lag_audit (42501), or the table is not there (42P01). The notice names all three.
+    const description = describeApiError(
+      new ApiError(503, "audit_database_unavailable")
+    )
+    expect(description.title).toBe("감사 DB 를 읽을 수 없습니다")
+    expect(description.detail).toBe(
+      "연결 실패, 관리 앱 DB role 의 읽기 권한 없음, 테이블 없음 등으로 PostgreSQL lag_audit 을 읽지 못했습니다. 관리 앱 로그에서 원인을 확인하세요."
+    )
+  })
+
   it("a read cancelled by the statement timeout says to shorten the period", () => {
     const description = describeApiError(
       new ApiError(504, "audit_query_timeout")
