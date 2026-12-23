@@ -241,7 +241,8 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 `/v1/*`에서 게이트웨이가 내는 오류는 모두 OpenAI와 같은 모양에 `correlation_id`를 더한 것입니다.
 `type`과 `code`는 같은 값이고 `param`은 언제나 `null`입니다. `message`는 오류 종류마다 정해진 영어 한
 문장(이유와 다음 행동)이며 요청에서 온 값을 담지 않습니다. OpenAI SDK는 `message`를 예외 문자열에 넣으므로
-(`Error code: 400 - Streaming is not supported by this gateway: ...`) 예외만 보고 이유를 알 수 있습니다.
+(openai-python 3.x 기준 `Error code: 400 - Streaming is not supported by this gateway: ...`, 이전 버전은
+오류 body 전체를 넣습니다) 예외만 보고 이유를 알 수 있습니다.
 
 ```json
 {"error": {"message": "...", "type": "streaming_unsupported", "param": null, "code": "streaming_unsupported", "correlation_id": "..."}}
@@ -290,8 +291,9 @@ OpenAI list 형식으로 돌려줍니다. `LAG_MODELS`가 비어 있으면 `data
 - upstream의 `/v1/models`를 프록시하지 않습니다. Azure v1 목록은 deployment 이름이 아니라 base model
   전체라 이 게이트웨이로 쓸 수 없는 이름이 섞이기 때문입니다. 그래서 운영자가 쓸 수 있는 이름을 적습니다.
 - 인증 실패는 프록시 라우트와 똑같이 usage에 `action=models`, `result=auth_failure` 쌍(attempt·outcome)으로
-  기록됩니다 — 그렇지 않으면 이 경로가 유출·폐기된 key가 아직 유효한지 기록 없이 떠보는 수단이 됩니다.
-  성공 호출은 Provider에 닿지 않으므로 기록하지 않습니다.
+  기록됩니다. 그래서 폐기·만료·위조된 key로 이 경로를 두드린 흔적은 프록시 경로와 똑같이 남습니다.
+  성공 호출은 Provider에 닿지 않으므로 기록하지 않습니다 — 따라서 **아직 유효한** key로 이 경로를 부른 일은
+  usage에 남지 않습니다. 인증된 요청이 본문 오류(`invalid_request_body`)로 끝날 때와 같은 한계입니다.
 
 ## Redis failover 시 클라이언트 동작
 

@@ -44,7 +44,7 @@
 | `provider_status_code` | proxy | provider 응답 상태 코드 |
 | `provider_usage` | proxy(성공) | provider 토큰 사용량 dict의 JSON 문자열 |
 | `actor` | lifecycle | 수행 주체 dict `{kind, id}`의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`). `kind`: `bootstrap_admin_bearer`(`/admin/*` bearer, id 고정 `bootstrap_admin`) \| `console_user`(개발자 콘솔, id=username) \| `admin_ui`(관리 앱 운영자, id=운영자명 — #62). 값 추가 근거는 아래 「actor.kind 값 추가」 |
-| `action` | lifecycle·proxy | 행위 (`issue`/`revoke`/`supersede`/`responses` 등; lifecycle 필수) |
+| `action` | lifecycle·proxy | 행위 (`issue`/`revoke`/`supersede`/`responses`/`models` 등; lifecycle 필수) |
 | `status_after` | lifecycle | 행위 이후 키 상태 (lifecycle 필수) |
 | `label` | lifecycle | 키 라벨 |
 | `revoked_at` | lifecycle | 폐기 시각 |

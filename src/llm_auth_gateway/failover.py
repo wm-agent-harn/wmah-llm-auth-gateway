@@ -86,9 +86,9 @@ def _flat_body() -> dict[str, Any]:
 def _openai_envelope(request: Request) -> dict[str, Any]:
     # Form A: identical nesting to routers/openai.py `_error_response`, so a proxy client
     # reads `error.type` on a failover 503 exactly as it does on an auth or upstream failure.
-    # The correlation id is the one the proxy endpoint already stamped on the request when it
-    # is available, which ties this response to whatever usage events landed before Redis
-    # went read-only; a fresh id is minted otherwise so the field is never absent.
+    # The correlation id is the one OpenAIRequestId (routers/openai.py) minted for this /v1/*
+    # request, which ties this response to whatever usage events landed before Redis went
+    # read-only; a fresh id is minted if it is absent so the field is never missing.
     correlation_id = getattr(request.state, "correlation_id", None) or new_correlation_id()
     return {
         "error": {

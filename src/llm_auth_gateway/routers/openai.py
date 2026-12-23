@@ -73,8 +73,8 @@ class OpenAIRequestId:
 
     An exception nothing handled would otherwise become Starlette's plain-text 500 outside every
     middleware, with neither the envelope nor the header. It is answered here as
-    `internal_error` and then re-raised: ServerErrorMiddleware still sees it (so it is logged),
-    and, finding the response started, sends nothing of its own.
+    `internal_error` and then re-raised: ServerErrorMiddleware, finding the response started,
+    sends nothing of its own and re-raises it in turn, so the server still logs it.
     """
 
     def __init__(self, app: ASGIApp) -> None:
@@ -428,9 +428,10 @@ async def list_models(
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
 ) -> JSONResponse:
     # The names are LAG_MODELS, not the provider's list (#106). Authenticated exactly like the
-    # proxy routes, and a refusal is recorded exactly like theirs: otherwise this route would be
-    # an unaudited way to test whether a leaked or revoked key still works. A success is not
-    # recorded -- it reaches no provider.
+    # proxy routes, and a refusal is recorded exactly like theirs, so a revoked, expired or forged
+    # key tried here leaves the same trace it would on the proxy routes. A success is not
+    # recorded -- it reaches no provider -- so a key that still works can be checked here without
+    # a usage event, as it already can by an authenticated request whose body is refused.
     correlation_id = request.state.correlation_id
     try:
         await authenticate_gateway_secret(

@@ -3,8 +3,9 @@
 Every error the gateway itself answers on /v1/* has the OpenAI shape -- ``type``, ``code``
 (the same value), ``param`` (always null) and ``message`` -- plus the gateway's
 ``correlation_id``, which the response also carries as the ``x-request-id`` header. The OpenAI
-SDKs put ``error.message`` into the exception text (openai-python: ``Error code: 400 -
-<message>``), so the message is what a developer sees first: one English sentence per
+SDKs put ``error.message`` into the exception text (openai-python 3.x: ``Error code: 400 -
+<message>``; earlier versions put the whole error body), so the message is what a developer
+sees first: one English sentence per
 category, saying why the request failed and what to do next.
 
 A message never carries anything taken from the request, a secret, an upstream body or
