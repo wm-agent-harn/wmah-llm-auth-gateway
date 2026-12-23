@@ -85,10 +85,19 @@ test("a page back from the cache shows no secret and no password as text", async
         panelHidden: document
           .getElementById("secret-box")
           ?.classList.contains("hidden"),
+        // 발급, disabled while the secret was up (#107), comes back with the panel gone.
+        issueDisabled: (
+          document.getElementById("issue-button") as HTMLButtonElement
+        ).disabled,
       }),
       issued.secret
     )
-  ).toEqual({ secretLength: 0, secretInPage: false, panelHidden: true })
+  ).toEqual({
+    secretLength: 0,
+    secretInPage: false,
+    panelHidden: true,
+    issueDisabled: false,
+  })
 })
 
 test("a page back from the cache is at rest: no panel, no animation left half way (#90)", async ({

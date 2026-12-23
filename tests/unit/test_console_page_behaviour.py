@@ -174,9 +174,10 @@ WRITERS = {
 LIVE_REGION_IDS = (
     "login-error", "issue-error", "password-error", "page-status", "keys-empty", "copy-status",
 )
+# A form's submit listener takes the event, to stop the submission (#107); the others take none.
 TOP_LEVEL_LISTENER = re.compile(
     r'\n  \$\("(?P<target>[\w-]+)"\)\.addEventListener\("(?P<event>\w+)", '
-    r"function \(\) \{(?P<body>.*?)\n  \}\);",
+    r"function \((?:event)?\) \{(?P<body>.*?)\n  \}\);",
     re.S,
 )
 FUNCTION_LITERAL = re.compile(r"\bfunction\b\s*[\w$]*\s*\([^)]*\)\s*\{")
@@ -281,7 +282,8 @@ def _unconditional(body: str, at: int) -> bool:
 
 
 def _listeners() -> dict[tuple[str, str], str]:
-    """Every top-level `$("id").addEventListener("event", function () { ... });`, by target."""
+    """Every top-level `$("id").addEventListener("event", function () { ... });`, by target --
+    `function (event)` for a form's submit listener."""
     found: dict[tuple[str, str], str] = {}
     for match in TOP_LEVEL_LISTENER.finditer(CODE):
         key = (match["target"], match["event"])
@@ -505,7 +507,11 @@ def test_the_dialog_offers_keeping_first_and_names_both_outcomes() -> None:
     assert re.search(r'class="[^"]*\bdanger\b', confirm), "key 폐기 is not marked destructive"
     for attributes, label in buttons:
         assert 'type="button"' in attributes, f"{label} is not type=button"
-    assert "<form" not in STATIC_MARKUP, "the page has a form; the CSP says form-action 'none'"
+    # #107 put the page's three input groups in forms, each stopping its own submission
+    # (tests/unit/test_console_page_forms.py); the dialog is still no form of any kind -- its
+    # two buttons are listeners, not a form using method=dialog.
+    assert "<form" not in dialog, "the revoke dialog has a form"
+    assert 'method="dialog"' not in STATIC_MARKUP, "a form closes the dialog by method=dialog"
     assert "window.confirm" not in CODE
 
 
@@ -752,11 +758,14 @@ def test_the_new_listeners_come_after_every_request_handler() -> None:
 
 
 def test_the_secret_region_holds_the_warning_and_the_secret_only() -> None:
-    """role=status is atomic: any change inside re-reads the whole region, secret included."""
+    """role=status is atomic: any change inside re-reads the whole region, secret included.
+
+    #107 gave the warning an id, so 복사 can be described by it; the region still holds the
+    warning and the secret and nothing else."""
     match = re.search(r'<div id="secret-box"[^>]*>(.*?)</div>', STATIC_MARKUP, re.S)
     assert match, "#secret-box is gone from the markup"
     assert _normalised(match.group(1)) == (
-        f'<strong>{SECRET_HEADING}</strong> <code id="secret-value"></code>'
+        f'<strong id="secret-warning">{SECRET_HEADING}</strong> <code id="secret-value"></code>'
     ), match.group(1)
 
 
@@ -783,10 +792,21 @@ def test_the_panel_is_hidden_in_one_place_in_a_fixed_order() -> None:
     assert [body.index(step) for step in steps] == sorted(body.index(step) for step in steps)
 
 
-def test_issuing_closing_and_the_teardown_all_hide_through_it() -> None:
-    issue = _listener("issue-button", "click")
+def test_closing_and_the_teardown_hide_through_it_and_issuing_never_does() -> None:
+    """#107 changed the issuing half. Issuing used to hide the panel before its request, so a
+    second issue refused with 409 left the first secret gone for good. Now issuing never takes
+    a secret off the screen: it stops, right after stopping the submission, while one is up
+    (test_console_page_forms.py holds the disabled button that keeps it from getting there)."""
+    issue = _listener("issue-form", "submit")
     assert 'api("/console/keys", {' in issue
-    assert "hideSecretPanel();" in issue.split('api("/console/keys", {', 1)[0]
+    before_request = issue.split('api("/console/keys", {', 1)[0]
+    assert not _calls(before_request) & {"hideSecretPanel", "hideSecrets", "clearSignedInView"}, (
+        "issuing hides the secret panel before its request"
+    )
+    assert PANEL_HIDDEN not in before_request and SECRET_DROPPED not in before_request
+    assert _normalised(before_request).startswith(
+        'event.preventDefault(); if (!$("secret-box").classList.contains("hidden")) { return; }'
+    ), "issuing does not stop while a secret is on screen"
     # Closing hides the panel, then hands focus to the control that made it -- and only there.
     close = _listener("secret-close", "click")
     _assert_in_order(close, ("hideSecretPanel();", '$("issue-button").focus();'), "closing")
@@ -810,7 +830,9 @@ def test_only_two_scripted_writes_touch_the_secret_region() -> None:
     assert hide in hide_body and cleared in hide_body
     assert hide_body.index(hide) < hide_body.index(cleared)
     box = re.search(r'<div id="secret-box"[^>]*>(.*?)</div>', STATIC_MARKUP, re.S)
-    assert box and re.findall(r'\bid="([\w-]+)"', box.group(1)) == ["secret-value"]
+    # The warning's id (#107) is for 복사's description only: no script ever names it.
+    assert box and re.findall(r'\bid="([\w-]+)"', box.group(1)) == ["secret-warning", "secret-value"]
+    assert "secret-warning" not in CODE.split("<script>", 1)[1]
     assert 'text($("secret-box")' not in CODE
     assert '$("secret-value").textContent =' not in CODE
 

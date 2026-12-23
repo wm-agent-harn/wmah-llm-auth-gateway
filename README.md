@@ -453,6 +453,10 @@ ASVS §6.2.5(역시 L1)가 문자 종류 강제를 금지하므로 위 검사 �
 | 「비밀번호 표시」와 디스크 | 스위치로 드러낸 비밀번호 칸은 브라우저에게 평범한 텍스트 칸이라, Chromium은 그 값을 비정상 종료·재시작 뒤 복원용 session 상태 파일에 **평문으로** 씁니다 — 실측(#83, Chromium 153, 영구 프로필을 SIGKILL로 종료): 드러낸 채 입력한 비밀번호가 몇 초 안에 프로필의 `Sessions/` 파일에 UTF-16으로 남았습니다. 종료된 브라우저는 `pagehide`를 실행하지 않으므로 재마스킹으로는 막을 수 없습니다. 그래서 페이지는 비밀번호로 전달된 칸마다 **드러나 있는 동안만** `autocomplete="off"`를 달고, 다시 가리면 원래 토큰(`current-password`/`new-password` — password manager가 읽는 값)을 돌려줍니다. WHATWG 표준은 autofill field name이 `off`인 칸에 대해 user agent가 "should not remember the control's data"라고 하며([4.10.19.7 Autofill](https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#autofill)), Chromium은 그런 칸을 그 상태에서 뺍니다(같은 실측에서 수정 뒤 미검출, 같은 파일에 쓴 대조용 텍스트 칸 값은 검출). 브라우저 레인의 `session-restore.spec.ts`가 실제 Chromium으로 이를 다시 잽니다. **두 스위치(checkbox)의 `autocomplete="off"`는 표준이 아니라 측정된 Chromium 동작에 기댑니다**: WHATWG는 checkbox에서 `autocomplete`를 "must not be specified and do not apply" 목록에 둡니다([4.10.5.1.15 Checkbox state](https://html.spec.whatwg.org/multipage/input.html#checkbox-state-(type=checkbox))). Chromium 153은 이 속성이 있는 checkbox를 history 이동 뒤 복원하지 않았고(#81 실측, `form-state.spec.ts`), 다른 브라우저는 스위치를 켠 채 복원할 수 있습니다. 그래도 복원되는 것은 가려진 칸 옆의 스위치뿐이고 비밀번호는 아닙니다 — 드러난 칸은 저장되지 않고, 로드할 때와 `pagehide`에서 두 스위치를 끕니다. 표준에 기대는 대안(스위치를 `aria-pressed` 토글 버튼으로 바꿔 복원 대상이 아니게 하기)은 컨트롤의 역할·label 연결·접근성 평가를 바꾸는 일이라 이번에 하지 않았습니다 |
 | 화면 motion | 페이지의 motion은 그 `<style>` 하나 안의 CSS뿐입니다(#90). JS를 바꾸지 않고 `style=""` 속성도 쓰지 않아 CSP hash 규칙은 그대로이고, 새 의존성도 없습니다. 지속 시간과 curve는 `:root`의 토큰 넷(`--motion-ease-standard`, `--motion-ease-entrance`, `--motion-fast` 110 ms, `--motion-moderate` 200 ms)에서만 읽고, 관리 앱(`admin-ui/src/index.css`)이 같은 값을 선언합니다. 폐기 확인 dialog는 열릴 때 fade와 약한 scale(0.96→1, `::backdrop`은 fade만), 1회성 secret 패널은 나타날 때 fade와 작은 상승, 버튼은 색 전환과 1px 눌림, `role="alert"`·상태 줄은 글이 생길 때 fade입니다. 모두 `[open]`, `#secret-box`의 `.hidden`, 글 유무처럼 스크립트가 이미 바꾸는 상태에서 시작하므로 `pagehide`나 back/forward cache 복원이 애니메이션 도중의 상태를 남기지 못합니다. `prefers-reduced-motion: reduce`에서는 fade만 남고 scale·상승·눌림이 빠집니다. `transform`·`opacity`·`filter`만 움직이고(버튼 색 전환 제외) 레이아웃 속성은 움직이지 않습니다. `tests/security/test_console_page_motion.py`가 CSS를, `admin-ui/console-e2e/motion.spec.ts`가 실제 브라우저에서 두 모드의 중간 frame을 확인합니다 |
 | 1회성 secret의 「복사」 | 「복사」는 secret을 **OS 클립보드**에 넣습니다. 그 뒤에 남는 위험은 아래 [의도적 트레이드오프](#개발자-콘솔의-의도적-트레이드오프)의 **1회성 secret 클립보드 잔존** 행에 있습니다 |
+| Enter 제출 | 로그인·key 발급·비밀번호 변경의 입력 묶음은 각각 `<form novalidate>`이고 버튼은 `type="submit"`이라, 칸에서 Enter를 누르면 브라우저가 그 form의 제출 버튼을 누릅니다(#107). 각 동작은 form의 `submit` listener 하나에서만 실행되며 그 첫 문장이 `preventDefault()`라 페이지는 이동하지 않습니다 — CSP의 `form-action 'none'`은 그대로이고, 어떤 입력란에도 `name`이 없어 멈추지 못한 제출이 있더라도 실어 보낼 칸이 없습니다. `novalidate`는 짧은 새 비밀번호 같은 값을 브라우저 말풍선이 아니라 지금처럼 페이지의 검사와 서버 응답이 live region에서 설명하게 둡니다. 꾹 누른 Enter의 반복(`KeyboardEvent.repeat`)은 아무것도 제출하지 않습니다 — 반복마다 로그인을 다시 보내면 잘못된 비밀번호로 1초 남짓 만에 로그인 잠금에 닿기 때문입니다(실측, Chromium: Enter를 누른 채 반복 4번까지 모두 5번의 keydown을 보내면 반복 방지를 꺼 둔 페이지는 로그인 요청 5건, 이 페이지는 1건). key 발급은 **한 번에 하나만** 나갑니다: 그 로그인의 발급 요청이 응답을 기다리는 동안 다시 누르거나 Enter를 치거나 두 번 클릭해도 아무것도 보내지 않습니다(아래 행). 로그인과 비밀번호 변경은 그 전처럼, 버튼을 두 번 누르는 것과 같이 Enter를 따로 두 번 누르면 요청도 두 번 나갑니다 — 진행 중 요청 동안 버튼을 막지 않는다는 기존 설계(`returnToSignIn` 주석)는 그대로입니다. `tests/unit/test_console_page_forms.py`, `admin-ui/console-e2e/enter.spec.ts` |
+| secret이 떠 있는 동안의 「발급」 | 1회성 secret 패널이 떠 있는 동안 「발급」은 `disabled`이고 바로 옆에 「secret을 저장하고 패널을 닫으면 새 key를 발급할 수 있습니다.」가 보입니다(#107). 전에는 다시 누르면 패널부터 닫았기 때문에 두 번째 발급이 409로 거절되면 첫 secret을 다시 볼 수 없었습니다. 안내 문구는 버튼의 disabled 상태 하나로 CSS가 보이고 숨기므로 사실과 어긋날 수 없습니다. disabled 버튼은 클릭도 Enter 제출도 받지 않고, 다른 경로로 들어온 제출도 발급 처리기가 패널이 떠 있으면 아무것도 하지 않습니다. disabled인 동안 「발급」은 `aria-describedby`로 그 안내 문구를 가리키며, 이 연결은 disabled와 같은 두 곳(발급 성공, `hideSecretPanel`)에서만 걸고 풉니다 — 마크업에 두면 안내가 숨어 있는 동안에도 설명으로 계산됩니다. **발급 요청은 한 번에 하나**입니다(#107 리뷰): 응답을 기다리는 동안의 두 번째 제출은 무시됩니다. 전에는 project A를 보내고 응답 전에 B로 바꿔 다시 보내면 둘 다 201이라 B의 secret이 A를 덮어 A의 secret은 사라졌고(key A는 활성으로 남음), 같은 project를 두 번 클릭하면 201과 409가 와서 방금 받은 secret 옆에 그 key를 폐기하라는 문구가 섰습니다. 버튼을 막는 대신 그 로그인의 세대 번호(`issuingGeneration`)를 표시해 두고 요청이 어떻게 끝나든(201·409·다른 거절·읽을 수 없는 본문·응답 없음·끝난 로그인의 응답) `finally`에서 자기 표시만 지웁니다 — 포커스가 움직이지 않고, 다른 컨트롤의 규칙도 그대로입니다. 끝난 로그인의 요청은 아무것도 쓰지 못하므로 로그아웃이나 다음 로그인으로 세대가 바뀌면 그 표시는 더 이상 발급을 막지 않고, 끝나지 않는 요청도 다음 로그인을 막지 못합니다. 성공하면 `#issue-error`도 비웁니다. 「다 저장했어요, 닫기」는 물론 패널을 숨기는 모든 경로(로그아웃, `pagehide`, session 종료 teardown, 다음 로그인)가 `hideSecretPanel` 한 곳을 지나며 거기서 「발급」을 돌려줍니다. 발급이 성공하면 포커스는 disabled가 된 「발급」 대신 「복사」로 갑니다(disabled가 된 포커스 버튼은 포커스를 `<body>`로 떨어뜨립니다) — 단 포커스가 발급 form 안이나 `<body>`에 있었을 때만이고, 응답을 기다리는 사이 비밀번호 변경 칸 같은 다른 곳에서 입력하고 있었다면 그 자리를 빼앗지 않습니다. 「복사」는 `aria-describedby`로 패널의 경고(「지금 한 번만 보입니다…」)를 가리킵니다 — 포커스 이동이 같은 순간의 `role="status"` 알림을 화면 낭독기에서 밀어낼 수 있어서입니다. secret 값 자체는 어떤 설명에도 쓰지 않습니다. key 목록을 가리키는 409 문구는 방향어 대신 「내 API key 목록」이라는 이름을 씁니다 — 목록은 1280px 이상에서 옆 칸, 그 아래에서는 위에 있습니다 |
+| 「이 key 쓰는 법」 | 「새 API key 발급」 카드에 늘 보이는 안내입니다(#107). base URL은 페이지가 로드될 때 자기 origin(`window.origin`) + `/v1`을 textContent로 씁니다 — 콘솔과 `/v1`은 같은 origin에서 서빙되고 경로 접두사 아래 서빙은 지원하지 않기 때문입니다(위 `Cache-Control` 행). origin이 불투명하면(파일로 저장한 사본을 열면 `window.origin`이 `"null"`) `null/v1` 대신 `<게이트웨이 주소>/v1`이라고 씁니다. `OPENAI_BASE_URL=<origin>/v1`과 `OPENAI_API_KEY=<방금 받은 secret>` 두 줄은 secret 값을 다시 쓰지 않고 자리표시 글자로만 가리키며, streaming 미지원과 LangChain·LangGraph의 `ChatOpenAI(disable_streaming=True)`를 알립니다. 새 요청이나 외부 링크는 없습니다 |
+| 700px 미만의 key 표 | 각 key 행이 카드처럼 쌓입니다(#107): 칸마다 한 줄이고 앞에 열 이름(kid, project, label, 상태, 만료)을 CSS 생성 글자로 그립니다. 머리글 행은 `display: none`이 아니라 `.visually-hidden`과 같은 방식으로 숨겨 보조기술은 여전히 `<th>`로 각 칸의 열을 알고, 생성 글자는 빈 대체 텍스트(`content: "…" / ""`)라 두 번 읽히지 않습니다. 이 display 값에서도 Chromium 접근성 트리는 표 그대로입니다(실측 390px: table 1, columnheader 6, row 2, cell 6, 칸 이름에 열 이름 없음). 390px에서 표는 324px 안에 들어가 상태·만료·「폐기」가 가로 스크롤 없이 화면 안에 있습니다(전에는 표 497px, 「폐기」 x=475). 700px 이상은 이 규칙이 적용되지 않아 #94/#96 배치 그대로입니다. `admin-ui/console-e2e/layout.spec.ts` |
 
 ### 개발자 콘솔의 의도적 트레이드오프
 
@@ -507,7 +511,10 @@ Docker·`uv`·Chromium이 없으면 **조용히 SKIP**합니다 — `LAG_ADMIN_R
 컨테이너 위에 띄우고 Chromium으로 로그인, 발급, 복사, 닫기, 폐기 확인(「유지」·Esc·「key 폐기」),
 비밀번호 표시, teardown, 로그아웃(secret을 띄운 채, 서버가 거절할 때와 재시도), 로그아웃 뒤 늦게
 도착한 응답, 패널이 바뀐 뒤 끝난 복사, back/forward cache 복원, 드러낸 비밀번호가 Chromium의
-session 복원 파일에 남지 않음, 1280px 경계의 열 배치, 화면 motion을 확인합니다.
+session 복원 파일에 남지 않음, 1280px 경계의 열 배치, 화면 motion을 확인합니다. #107 뒤로는 세 form의
+Enter 제출(이동 없음, 꾹 누른 Enter는 1건), 한 번에 하나인 발급(응답 전 다른 project로 다시 보내기·두 번 클릭 모두 요청 1건, 첫 secret 유지, 409 문구 없음), 응답을 기다리는 동안 비밀번호 칸에서 입력하던 포커스 유지, secret이 떠 있는 동안 막힌 「발급」(클릭·Enter·스크립트 제출 모두
+요청 0건, 닫으면 다시 발급), 409 문구, 「이 key 쓰는 법」의 base URL과 두 줄(secret 미노출, 밝은 테마와 어두운
+테마·reduced motion 각각), 390·320·699px의 카드 배치와 접근성 트리, 700px의 표 배치도 확인합니다.
 PostgreSQL과 migration은 필요 없고 Docker·`uv`·Chromium만 있으면 됩니다. 없으면 SKIP하며,
 `LAG_CONSOLE_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다.
 
@@ -526,7 +533,7 @@ WCAG 2.2 §5.2.1은 적합성 레벨을 *"met in full"*로 규정하고 §5.2.2�
 | 대상 | `GET /console` 단일 페이지(글꼴 `GET /console/fonts/…`는 이 페이지의 리소스). 로그인 → key 발급과 1회성 secret 복사·닫기 → 확인 dialog를 거친 key 폐기 → 비밀번호 변경(성공하면 모든 session에서 로그아웃)까지 이 한 페이지 안에서 닫히므로 §5.2.3(complete processes)상 자기완결적입니다 |
 | 범위 밖 | `/admin/*`는 `curl` 전용이라 UI가 없습니다. [관리 앱](#관리-앱)(`admin-ui/`)은 별도 프로세스가 별도 origin에서 서빙하는 별개 페이지라 이 선언에 들지 않으며, **접근성 평가를 하지 않았습니다**. `wmah-ops-console`은 별도 제품입니다 |
 | 평가 방법 | 실제 게이트웨이(일회용 Redis)에 Chromium(headless shell 153.0.8010.12)으로 접속한 실측 — 대비·타깃 크기·포커스 표시·포커스 순서·reflow·텍스트 확대(1.4.4)·텍스트 간격(1.4.12)·포커스 가림(2.4.11). 밝은/어두운 테마 각각, 로그인 전·로그인 후·secret 패널 열림(비밀번호 변경 펼침)·폐기 dialog 열림 네 상태에서 잽니다 + 마크업 검사(레이블·role·autocomplete·언어) + 해당없음 판정(미디어·다중 페이지 SC) |
-| 회귀 방지 | `tests/security/test_console_page_invariants.py`, `tests/security/test_console_page_presentation.py`, `tests/unit/test_console_page_behaviour.py` — **마크업·CSS·스크립트의 모양만** 고정합니다. 아래 측정값은 렌더링 결과라 이 테스트가 지키지 못하므로, CSS를 바꾸면 다시 재야 합니다 |
+| 회귀 방지 | `tests/security/test_console_page_invariants.py`, `tests/security/test_console_page_presentation.py`, `tests/unit/test_console_page_behaviour.py`, `tests/unit/test_console_page_forms.py` — **마크업·CSS·스크립트의 모양만** 고정합니다. 아래 측정값은 렌더링 결과라 이 테스트가 지키지 못하므로, CSS를 바꾸면 다시 재야 합니다 |
 
 WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. 그 형식으로 다시 적으면:
 
@@ -588,7 +595,7 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 |---|---|---|
 | 2.5.8 타깃 크기 | 최소 24×24(「비밀번호 표시」 체크박스). 그 밖의 컨트롤: 「비밀번호 변경」 `<summary>` 594×46.5, 「복사」 56.8×37.3, 「다 저장했어요, 닫기」 146.8×37.3, 「유지」 56.8×37.3, 「key 폐기」 83.8×37.3, 행 「폐기」 46.8×36, 「로그아웃」 82.8×37.3 | 24×24 |
 | 2.4.7 포커스 표시 | 네 상태의 Tab 정지점 전부 — 두 테마 각각 32/32(계산값과 픽셀 측정 모두) | 전부 |
-| 2.4.3 포커스 순서 | Tab 순서 = DOM 순서 = 읽는 순서, 네 상태 모두 일치. 1280px 이상 두 열에서도 왼쪽 열(「내 API key」 → 「비밀번호 변경」) 다음 오른쪽 열(「새 API key 발급」 → secret 패널)이며 CSS로 순서를 바꾸지 않습니다. 로그인 후: 「로그아웃」 → key 표(스크롤 영역) → 행 「폐기」들 → 「비밀번호 변경」(펼치면 세 입력란 → 「비밀번호 표시」 → 「비밀번호 바꾸기」) → project → label → 「발급」 → 「복사」 → 「다 저장했어요, 닫기」. dialog가 열리면 Tab은 「유지」와 「key 폐기」만 돕니다(한 바퀴에 한 번 `<body>`를 지남 — 포커스가 브라우저 UI로 나가는 자리이며 JS focus trap은 두지 않았습니다) | 예상 순서 |
+| 2.4.3 포커스 순서 | Tab 순서 = DOM 순서 = 읽는 순서, 네 상태 모두 일치. 1280px 이상 두 열에서도 왼쪽 열(「내 API key」 → 「비밀번호 변경」) 다음 오른쪽 열(「새 API key 발급」 → secret 패널)이며 CSS로 순서를 바꾸지 않습니다. 로그인 후: 「로그아웃」 → key 표(스크롤 영역) → 행 「폐기」들 → 「비밀번호 변경」(펼치면 세 입력란 → 「비밀번호 표시」 → 「비밀번호 바꾸기」) → project → label → 「발급」. secret 패널이 떠 있으면 「발급」은 disabled라 Tab이 건너뛰어 label → 「복사」 → 「다 저장했어요, 닫기」이고(#107), 발급 직후 포커스는 「복사」에(발급 form이나 `<body>`에 있었을 때), 닫은 뒤에는 「발급」에 있습니다. dialog가 열리면 Tab은 「유지」와 「key 폐기」만 돕니다(한 바퀴에 한 번 `<body>`를 지남 — 포커스가 브라우저 UI로 나가는 자리이며 JS focus trap은 두지 않았습니다) | 예상 순서 |
 | 2.4.11 Focus Not Obscured | 포커스된 요소의 중심을 hit-test하면 그 요소 자신 — 두 테마 각각 32/32. 상단 바는 sticky/fixed가 아닙니다 | 전부 |
 | 1.4.10 Reflow | 320px: 네 상태 모두 `scrollWidth` 320. 900px·1280px: 가로 스크롤 없음 | 320 |
 | 1.4.4 (i) 640px 뷰포트·기본 글자 크기(1280px 화면의 200% 확대와 같음) | 잘린 글자 0, 겹친 글자 0, 잃은 컨트롤 0, `scrollWidth` 640(네 상태) | 0 |
@@ -596,7 +603,21 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 | 1.4.12 Text Spacing(줄 간격 1.5, 문단 뒤 2em, 자간 .12em, 어간 .16em; 320px·1280px) | `overflow: hidden`/`clip`인 요소(`.visually-hidden` 제외) 중 내용이 넘친 것 0, 잘림·겹침·잃은 컨트롤 0. 입력란보다 긴 값은 예외입니다 — 320px에서 32자 사용자 이름은 칸을 넘으며, 입력란이 원래 그러듯 칸 안에서 스크롤됩니다 | 0 |
 | 숨은 영역 도달 | 로그인 전 0, 로그아웃되어 로그인 폼으로 돌아온 뒤 0 | 0 |
 
-**언어(3.1.1·3.1.2)**: 페이지는 `<html lang="ko">`입니다. 화면에 섞인 영어 낱말(key, kid, project, label, session, secret, API key)은 3.1.2가 예외로 두는 *technical terms*라 `lang`을 따로 달지 않습니다.
+#107(2026-12-23)은 form, 「발급」의 disabled 상태, 안내 블록, 700px 미만의 카드 배치를 더했습니다. 그 변경이 닿는 항목만 같은 게이트웨이·Chromium으로 다시 쟀고, 위 표의 다른 값은 2026-12-16 측정 그대로입니다. 실패한 항목은 없습니다.
+
+| 항목 | #107 뒤 실측 | 요구 |
+|---|---|---|
+| 1.4.3 새 글자 | 「발급」 옆 안내·안내 블록 본문·카드의 열 이름(`.note`·표 머리글과 같은 색) 8.26:1 / 7.04:1, 안내 제목(본문 색) 18.57:1 / 14.45:1, 환경 변수 두 줄(페이지 배경 위 본문 색, 상태 줄과 같은 쌍) 16.36:1 / 15.72:1 — 밝은 / 어두운 테마. disabled 「발급」은 비활성 컨트롤이라 요구 대상이 아닙니다 | 4.5:1 |
+| 1.3.1 700px 미만의 표 | Chromium 접근성 트리(CDP)에서 table 1, columnheader 6, row 2, cell 6. 칸 이름은 내용뿐이고 CSS가 그린 열 이름이 붙지 않습니다(390px) | 표 구조 유지 |
+| 1.4.10 Reflow | 320px·640px: 네 상태 모두 `scrollWidth`가 뷰포트와 같음. 390px·320px 카드 배치에서 표 `scrollWidth` = 영역 너비(324 / 254) | 320 |
+| 1.4.12 Text Spacing | 카드 배치의 열 이름과 값이 겹친 칸 0(320·390·640px) | 0 |
+| 1.4.4 글자만 200% | 카드 배치의 열 이름과 값이 겹친 칸 0(320·390·640px), 페이지 `scrollWidth`는 뷰포트와 같음. 700px 미만에서는 한 줄로 두는 kid가 길어져 표가 자기 영역 안에서 가로로 스크롤됩니다(320px에서 422 / 190) — 페이지는 스크롤되지 않고 내용은 영역 안에 남습니다 | 잃은 내용 0 |
+| 2.5.8 타깃 크기 | 카드 배치의 행 「폐기」 46.8×36 | 24×24 |
+| 2.4.7 포커스 표시 | 네 상태의 Tab 정지점 전부에 계산값 outline(2px solid, `:focus-visible`) — 두 테마 각각. 픽셀 측정은 다시 하지 않았습니다 | 전부 |
+| 2.4.3 포커스 순서 | secret 패널이 떠 있는 상태에서 「발급」이 Tab 정지점에서 빠집니다(그 상태의 정지점이 하나 줄어듦). 나머지 순서는 위 표와 같습니다. 발급 응답은 포커스가 발급 form이나 `<body>`에 있을 때만 「복사」로 옮깁니다 | 예상 순서 |
+| 4.1.2·4.1.3 설명 | Chromium 접근성 트리(CDP)에서 secret이 떠 있는 동안 「발급」(disabled)의 description은 안내 문구, 「복사」는 패널 경고. 패널을 닫으면 「발급」의 description은 비어 있음 | 연결 |
+
+**언어(3.1.1·3.1.2)**: 페이지는 `<html lang="ko">`입니다. 화면에 섞인 영어 낱말(key, kid, project, label, session, secret, API key, base URL, client, streaming)과 코드(`OPENAI_BASE_URL`, `ChatOpenAI(…)`)는 3.1.2가 예외로 두는 *technical terms*라 `lang`을 따로 달지 않습니다.
 
 `#who`(로그인 사용자 표시)에는 live region을 두지 않았습니다. 로그인 성공은 화면 전체가 바뀌는 **컨텍스트 변경**이지 그 자리에서 일어나는 상태 변경이 아니라, 4.1.3이 겨냥하는 대상이 아닙니다.
 

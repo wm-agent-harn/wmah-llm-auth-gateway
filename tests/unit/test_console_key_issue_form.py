@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import re
 
+from llm_auth_gateway.page import CONSOLE_PAGE_HTML
+
 from tests.security.test_console_page_invariants import _branch_body, page_code
 
 
@@ -76,6 +78,20 @@ def test_the_conflict_does_not_blame_a_project_name_that_was_never_named() -> No
     empty_project_arm = _conflict_branch().split(": subject +", 1)[1]
     assert "다른 project 이름" not in empty_project_arm
     assert "project 없이" in empty_project_arm
+
+
+def test_the_conflict_names_the_list_rather_than_pointing_at_it() -> None:
+    """#107. The list sits beside the issue form from 1280px and above it below that, so the old
+    「아래 목록에서」 was wrong at every width. Both arms name the list by the name the table
+    carries (its caption), and neither uses a direction word."""
+    caption = re.search(r"<caption[^>]*>([^<]*)</caption>", CONSOLE_PAGE_HTML)
+    assert caption and caption.group(1) == "내 API key 목록"
+    branch = _conflict_branch()
+    named, unnamed = branch.split(": subject +", 1)
+    for arm in (named, unnamed):
+        assert f"{caption.group(1)}에서 폐기하거나" in arm, arm
+        for direction in ("아래", "위 ", "위에", "왼쪽", "오른쪽", "옆"):
+            assert direction not in arm, f"the conflict sentence points {direction!r}"
 
 
 def test_the_conflict_refreshes_the_list_its_message_points_at() -> None:
