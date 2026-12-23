@@ -36,7 +36,7 @@ bootstrap으로 주입합니다(아래 *Shared runtime-vault boundary*). 나머�
 
 ## 실행 환경 변수
 
-`src/llm_auth_gateway/config.py`의 `Settings` 14종 전수입니다. 기본값이 `—`인 항목은
+`src/llm_auth_gateway/config.py`의 `Settings` 15종 전수입니다. 기본값이 `—`인 항목은
 pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실패합니다.
 
 | 변수 | 필수 | 기본값 | 목적 |
@@ -55,6 +55,7 @@ pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실�
 | `LAG_CONSOLE_LOCKOUT_THRESHOLD` | 선택 | `5` | 1차 락아웃 카운터(`username` + IP 해시) 임계 실패 횟수. 로그인 성공 시 초기화됩니다 |
 | `LAG_CONSOLE_LOCKOUT_GLOBAL_THRESHOLD` | 선택 | `50` | 2차 락아웃 카운터(`username` 단위) 임계 실패 횟수. 분산 시도에 예산을 새로 주지 않기 위해 **성공해도 초기화하지 않습니다** |
 | `LAG_CONSOLE_LOCKOUT_WINDOW_SECONDS` | 선택 | `900`(15분) | 락아웃 window 길이. 첫 실패 시점에 고정되며(`EXPIRE ... NX`) 슬라이딩하지 않습니다 |
+| `LAG_MODELS` | 선택 | (빈 값) | `GET /v1/models`가 돌려줄 model 이름 목록(공백 구분, 적힌 순서, 중복은 한 번). 요청 body의 `model`에 넣을 이름(Azure upstream이면 deployment 이름)을 적습니다. 비어 있으면 빈 목록입니다 — [클라이언트 빠른 시작](#클라이언트-빠른-시작) |
 
 Redis 대상은 **`LAG_REDIS_CANDIDATES`와 `LAG_REDIS_URL` 중 최소 하나**가 필요합니다. 둘 다
 비어 있으면 설정 검증이 실패합니다.
@@ -126,8 +127,10 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
 | `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
-| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. |
+| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
+| `GET /v1/models` | `Authorization: Bearer <gateway-issued-secret>` | `LAG_MODELS`에 적힌 이름을 OpenAI list 형식으로 반환합니다. Provider의 목록을 프록시하지 않습니다. 인증 실패는 usage에 `action=models`로 기록되고 성공은 기록되지 않습니다. |
+| `/v1/*` 공통 | — | 모든 응답에 `x-request-id` 헤더, 모든 오류가 OpenAI 형식 envelope(`message`·`type`·`param`·`code` + `correlation_id`)입니다. 등록되지 않은 `/v1/*` 경로도 같은 envelope의 `404 not_found`입니다. [클라이언트 빠른 시작](#클라이언트-빠른-시작) 참조 |
 | `POST /admin/console/users` | admin bearer | 콘솔 계정을 만듭니다(`username`, `team` 필수). 임시 비밀번호(`temporary_password`)는 이 응답에서 한 번만 반환됩니다. |
 | `GET /admin/console/users`, `GET /admin/console/users/{username}` | admin bearer | 콘솔 계정 목록과 단건 조회. 비밀번호 hash와 salt는 반환하지 않습니다. |
 | `POST /admin/console/users/{username}/reset` | admin bearer | 새 임시 비밀번호를 한 번만 반환합니다. 그 계정의 기존 세션은 모두 무효가 됩니다. |
@@ -143,6 +146,153 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 - 위 `/admin/*`(bearer) 경로의 admin lifecycle audit `actor`는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 [관리 앱](#관리-앱)을 거친 조작에서 성립합니다 — 그 경로는 `admin_ui` + 운영자 이름을 기록합니다.
 - `/admin/usage` admin lifecycle event는 issue / revoke / supersede 행위를 같은 피드에서 노출하고, reissue는 old key의 supersede event와 new key의 issue event를 한 correlation으로 남깁니다.
 - `console_lifecycle` event는 콘솔 **계정**의 create / reset / delete / offboard를 남깁니다. 계정에는 키가 없으므로 `kid`가 비고 `status_after`가 발행되지 않습니다 — 키 이벤트와 형태가 다른 것이 의도이며 근거는 [stream 계약](docs/operations/usage-stream-contract.md)에 있습니다. 오프보딩은 계정 event 1건과 폐기된 키마다의 revoke event를 한 correlation으로 남기므로, **키를 0개 들고 있던 계정의 오프보딩도 원장에 남습니다**.
+
+## 클라이언트 빠른 시작
+
+다른 프로젝트에서 LAG를 OpenAI 호환 엔드포인트로 붙이는 법입니다. OpenAI SDK와 LangChain은 아래 환경
+변수 두 개를 스스로 읽으므로 코드에 주소나 key를 적지 않습니다. 값은 모두 placeholder입니다.
+
+```bash
+export OPENAI_BASE_URL="https://<gateway-host>/v1"
+export OPENAI_API_KEY="lag_sk_..."   # 개발자 콘솔(/console)에서 발급한 gateway key
+```
+
+- `OPENAI_API_KEY`는 Provider key가 아니라 **이 게이트웨이가 발급한 key**(`lag_sk_...`)입니다. 콘솔에서
+  발급하며 30일 뒤 만료됩니다.
+- `model`에는 `GET /v1/models`가 돌려주는 이름을 넣습니다(Azure upstream이면 deployment 이름 — 위
+  `LAG_PROVIDER_BASE_URL` 절). 아래 예시의 `<deployment-name>`이 그 자리입니다.
+
+**curl**
+
+```bash
+curl -sS "$OPENAI_BASE_URL/chat/completions" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "<deployment-name>", "messages": [{"role": "user", "content": "hello"}]}'
+curl -sS "$OPENAI_BASE_URL/models" -H "Authorization: Bearer $OPENAI_API_KEY"
+```
+
+**OpenAI Python**
+
+```python
+from openai import APIStatusError, OpenAI
+
+client = OpenAI()  # OPENAI_BASE_URL, OPENAI_API_KEY를 읽습니다
+
+completion = client.chat.completions.create(
+    model="<deployment-name>",
+    messages=[{"role": "user", "content": "hello"}],
+)
+print(completion.choices[0].message.content, completion._request_id)
+print(client.responses.create(model="<deployment-name>", input="hello").output_text)
+print([model.id for model in client.models.list()])
+
+try:
+    client.chat.completions.create(
+        model="<deployment-name>",
+        messages=[{"role": "user", "content": "hello"}],
+        stream=True,
+    )
+except APIStatusError as exc:
+    # 400 streaming_unsupported <x-request-id> Error code: 400 - Streaming is not supported ...
+    print(exc.status_code, exc.code, exc.request_id, exc)
+```
+
+**LangChain `ChatOpenAI`**
+
+```python
+from langchain_openai import ChatOpenAI
+
+llm = ChatOpenAI(model="<deployment-name>", disable_streaming=True)
+print(llm.invoke("hello").content)
+```
+
+**LangGraph** — `disable_streaming=True`가 필요한 이유: 노드 안에서 `invoke()`만 불러도 그래프를
+`stream_mode="messages"`로 돌리면 LangChain이 토큰을 모으려고 그 호출을 스트리밍 요청(`stream: true`)으로
+바꿔 보냅니다. 게이트웨이는 스트리밍을 지원하지 않으므로 `400 streaming_unsupported`가 납니다.
+`disable_streaming=True`가 그 전환을 끕니다. `stream_mode="updates"`로 돌리는 그래프는 이 설정 없이도
+성공하지만, 같은 모델 객체를 어느 그래프에서 쓸지 모르므로 켜 두는 편이 안전합니다.
+
+```python
+from langchain_openai import ChatOpenAI
+from langgraph.graph import START, MessagesState, StateGraph
+
+llm = ChatOpenAI(model="<deployment-name>", disable_streaming=True)
+
+
+def chat(state: MessagesState) -> dict:
+    return {"messages": [llm.invoke(state["messages"])]}
+
+
+builder = StateGraph(MessagesState)
+builder.add_node("chat", chat)
+builder.add_edge(START, "chat")
+graph = builder.compile()
+
+for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream_mode="messages"):
+    print(message.content)
+```
+
+**비스트리밍만 지원합니다.** `stream: true` 요청은 upstream에 보내지 않고 `400 streaming_unsupported`로
+거절합니다. 토큰 단위 출력(SSE)이 필요한 기능은 쓸 수 없습니다.
+
+### 오류 형식
+
+`/v1/*`에서 게이트웨이가 내는 오류는 모두 OpenAI와 같은 모양에 `correlation_id`를 더한 것입니다.
+`type`과 `code`는 같은 값이고 `param`은 언제나 `null`입니다. `message`는 오류 종류마다 정해진 영어 한
+문장(이유와 다음 행동)이며 요청에서 온 값을 담지 않습니다. OpenAI SDK는 `message`를 예외 문자열에 넣으므로
+(`Error code: 400 - Streaming is not supported by this gateway: ...`) 예외만 보고 이유를 알 수 있습니다.
+
+```json
+{"error": {"message": "...", "type": "streaming_unsupported", "param": null, "code": "streaming_unsupported", "correlation_id": "..."}}
+```
+
+| `type` = `code` | HTTP | 뜻과 대응 |
+|---|---|---|
+| `unauthorized` | 401 | key가 없거나 받아들여지지 않습니다. 없음·형식 오류·폐기·교체·만료를 **구분해 알려 주지 않습니다** — 유출된 key가 아직 쓸 수 있는지 응답으로 떠볼 수 없게 하기 위함입니다. 콘솔에서 key 상태를 보거나 새로 발급하세요 |
+| `streaming_unsupported` | 400 | `stream: true` 요청입니다. `stream: false`로 보내고, LangChain은 `disable_streaming=True` |
+| `invalid_request_body` | 422 (UTF-8이 아니면 400) | body가 JSON 객체가 아닙니다 |
+| `upstream_timeout` | 504 | Provider가 `LAG_UPSTREAM_TIMEOUT_SECONDS` 안에 답하지 않았습니다. 잠시 뒤 재시도 |
+| `upstream_network_error` | 502 | Provider에 닿지 못했습니다. 잠시 뒤 재시도 |
+| `invalid_provider_json` | Provider의 상태 코드 | Provider 응답이 JSON 객체가 아닙니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
+| `not_found` | 404 | 게이트웨이에 없는 경로입니다(`/v1/embeddings` 등). 서비스하는 것은 `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`뿐입니다 |
+| `method_not_allowed` | 405 | 그 경로가 받지 않는 메서드입니다. `Allow` 헤더를 보세요 |
+| `internal_error` | 500 | 게이트웨이 내부 오류입니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
+| `redis_unavailable` | 503 | Redis failover 중입니다. 아래 [Redis failover 시 클라이언트 동작](#redis-failover-시-클라이언트-동작) |
+
+Provider가 직접 낸 오류(없는 `model`의 400, 한도 초과 429 등)는 상태 코드와 body를 **그대로** 전달합니다.
+그 body는 이 표가 아니라 Provider의 형식입니다.
+
+### `x-request-id`와 재시도
+
+- **`x-request-id`**: 모든 `/v1/*` 응답(성공·오류·404·failover 503)에 붙습니다. 오류 body의 `correlation_id`,
+  게이트웨이가 Provider에 보낸 `X-Request-ID`, `/admin/usage` usage 이벤트의 `correlation_id`와 같은
+  값이므로 문의할 때 이 값 하나면 운영자가 그 요청을 찾습니다. OpenAI Python SDK에서는 결과의
+  `_request_id`, 예외의 `request_id`입니다. 클라이언트가 보낸 `X-Request-ID`는 쓰지 않고, Provider가 붙인
+  자기 request id도 전달하지 않습니다.
+- **재시도**: 게이트웨이는 재시도하지 않습니다(자동 retry는 범위 밖). Provider 응답 헤더 중 `retry-after`와
+  `retry-after-ms` **두 개만**, 값이 0 이상 정수(초·밀리초)이거나 `retry-after`가 IMF-fixdate 형식
+  HTTP-date일 때 그대로 전달하고, 그 밖의 값과 다른 헤더는 버립니다. `x-ratelimit-*`도 전달하지 않습니다
+  — 공유 Provider 계정의 한도라 key 하나에는 의미가 없습니다.
+- OpenAI SDK는 408/409/429/5xx를 기본 2회 재시도하며, 위 두 헤더가 있으면 그만큼(2분 이하일 때) 기다립니다.
+  재시도는 같은 요청을 다시 보내므로 Provider 사용량도 다시 듭니다. 끄려면 `OpenAI(max_retries=0)`,
+  LangChain은 `ChatOpenAI(max_retries=0)`입니다.
+
+### `GET /v1/models`와 `LAG_MODELS`
+
+`GET /v1/models`는 프록시 라우트와 같은 gateway key 인증을 거쳐 `LAG_MODELS`(공백 구분)에 적힌 이름을
+OpenAI list 형식으로 돌려줍니다. `LAG_MODELS`가 비어 있으면 `data`가 빈 목록입니다.
+
+```json
+{"object": "list", "data": [{"id": "<deployment-name>", "object": "model", "created": 0, "owned_by": "llm-auth-gateway"}]}
+```
+
+- upstream의 `/v1/models`를 프록시하지 않습니다. Azure v1 목록은 deployment 이름이 아니라 base model
+  전체라 이 게이트웨이로 쓸 수 없는 이름이 섞이기 때문입니다. 그래서 운영자가 쓸 수 있는 이름을 적습니다.
+- 인증 실패는 프록시 라우트와 똑같이 usage에 `action=models`, `result=auth_failure` 쌍(attempt·outcome)으로
+  기록됩니다 — 그렇지 않으면 이 경로가 유출·폐기된 key가 아직 유효한지 기록 없이 떠보는 수단이 됩니다.
+  성공 호출은 Provider에 닿지 않으므로 기록하지 않습니다.
+
 ## Redis failover 시 클라이언트 동작
 
 이 배포는 Sentinel이 없는 standalone Redis 쌍이므로, 게이트웨이가 스스로 master를 찾습니다
@@ -173,7 +323,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 
 | 라우트 계열 | failover 503 본문 |
 |---|---|
-| `/v1/*` | `{"error": {"type": "redis_unavailable", "message": ..., "correlation_id": ..., "condition": "temporary", "retry_after_seconds": N}}` |
+| `/v1/*` | `{"error": {"type": "redis_unavailable", "param": null, "code": "redis_unavailable", "message": ..., "correlation_id": ..., "condition": "temporary", "retry_after_seconds": N}}` + `x-request-id` 헤더(= `correlation_id`) |
 | `/admin/*`, `/console/*` | `{"detail": {"error": "redis_unavailable", "message": ..., "condition": "temporary", "retry_after_seconds": N}}` |
 
 **클라이언트 대응**: `503` + `condition: "temporary"`를 받으면 `Retry-After`만큼 기다린 뒤 한 번
