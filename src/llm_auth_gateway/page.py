@@ -125,6 +125,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   button.primary { font-weight: 600; border-color: #136DEB; border-color: light-dark(#136DEB, #1F6FE0); background: #136DEB; background: light-dark(#136DEB, #1F6FE0); color: #FFFFFF; }
   /* The destructive red is for destructive buttons and nothing else, so it keeps meaning. */
   button.danger { border-color: #C81E1E; border-color: light-dark(#C81E1E, #F87171); color: #C81E1E; color: light-dark(#C81E1E, #F87171); }
+  /* Disabled looks it: 발급 while a secret is on screen, logout while it is under way. Without
+     this the author colours above draw a disabled button exactly as an enabled one. Half
+     opacity is the admin app's disabled look; an inactive control has no contrast minimum. */
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  #issue-button:not(:disabled) + .issue-locked { display: none; }
   :focus-visible { outline: 2px solid; outline-color: #136DEB; outline-color: light-dark(#136DEB, #3C86EF); outline-offset: 2px; }
   table { border-collapse: collapse; width: 100%; margin-top: .25rem; }
   th, td { border-bottom: 1px solid; border-color: #D6D9DB; border-color: light-dark(#D6D9DB, #2A3238); padding: .45rem .5rem; text-align: left; vertical-align: middle; font-size: .85rem; }
@@ -174,6 +179,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   .secret-panel button.primary { background: #1F6FE0; border-color: #1F6FE0; color: #FFFFFF; }
   .secret-panel :focus-visible { outline-color: #3C86EF; }
   #copy-status { margin: 0; padding: .5rem 1rem 1rem; font-size: .85rem; color: #9AA9B0; }
+  /* How to use a key (#107): a sub-title the size of a label, and the two environment lines on
+     the page's own canvas colour in either theme -- the pair the status line is measured on. */
+  .usage { margin-top: 1.25rem; }
+  .usage h2 { margin: 0 0 .25rem; font-size: .85rem; }
+  .usage p { margin: .25rem 0 0; }
+  .usage-env { padding: .5rem .75rem; border-radius: 6px; font-size: .85rem; background: #EDF1F5; background: light-dark(#EDF1F5, #0F1418); }
   /* Show password: the box itself is 24 by 24 CSS px (2.5.8), and its label widens the target. */
   .toggle { display: flex; align-items: center; gap: .5rem; margin: .6rem 0 0; }
   .toggle label { display: inline; margin: 0; font-weight: 400; }
@@ -207,6 +218,28 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   @media (max-width: 599px) {
     .topbar { padding: .75rem 1rem; }
     main { padding: 1rem 1rem 2rem; }
+  }
+  /* Below 700px a key row is a card of its own (#107). At 390px the six columns need 497px
+     where the table has 324px, so 만료 and 폐기 sat behind the table's own scroll with nothing
+     on screen to say so. Each cell becomes a line with its column's name in front, drawn here
+     in the header cells' order and words (a test holds the two equal). The name is generated
+     content with an empty alternative (/ ""): a screen reader already hears the column header
+     from its header cell, which stays in the accessibility tree because the header row is
+     hidden the visually-hidden way, never with display:none -- and the table stays a table to
+     assistive technology with these display values (measured in Chromium, layout.spec.ts).
+     From 700px up nothing here applies, so the #94/#96 layouts are as they were. */
+  @media (max-width: 699px) {
+    .table-scroll table, .table-scroll thead, .table-scroll tbody, .table-scroll tr, .table-scroll th, .table-scroll td { display: block; }
+    .table-scroll thead { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+    #key-rows tr { padding: .4rem 0; border-bottom: 1px solid; border-color: #D6D9DB; border-color: light-dark(#D6D9DB, #2A3238); }
+    #key-rows td { position: relative; padding: .2rem .5rem .2rem 5.5rem; border-bottom: 0; }
+    #key-rows td::before { position: absolute; left: .5rem; font-family: "IBM Plex Sans KR", system-ui, sans-serif; font-size: .8rem; font-weight: 600; white-space: nowrap; color: #415158; color: light-dark(#415158, #9AA9B0); }
+    #key-rows td:nth-child(1)::before { content: "kid"; content: "kid" / ""; }
+    #key-rows td:nth-child(2)::before { content: "project"; content: "project" / ""; }
+    #key-rows td:nth-child(3)::before { content: "label"; content: "label" / ""; }
+    #key-rows td:nth-child(4)::before { content: "상태"; content: "상태" / ""; }
+    #key-rows td:nth-child(5)::before { content: "만료"; content: "만료" / ""; }
+    #key-rows td:empty { display: none; }
   }
   /* Available to assistive technology, absent from the visual design. */
   .visually-hidden {
@@ -256,15 +289,25 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      when it arrives. -->
 <p class="status-line" id="page-status" role="status" tabindex="-1"></p>
 
+<!-- Each input group -- signing in, issuing, changing the password -- is a form, so Enter in a
+     field submits it as it does on any other page (#107): the browser clicks the form's submit
+     button, and a disabled one is not clicked. Its submit listener stops the submission before
+     anything else and makes the request itself, so nothing navigates and form-action 'none'
+     stays as it is. No control has a name, so a submission nothing stopped would carry no field
+     either. novalidate keeps the page's own checks and the server's answers as what says a
+     value is wrong, in the page's live regions: the browser's bubble would say it instead, and
+     minlength would stop a short new password before the server could. -->
 <fieldset id="login-panel">
   <legend>로그인</legend>
-  <label for="username">사용자 이름</label>
-  <input id="username" autocomplete="username">
-  <label for="password">비밀번호</label>
-  <input id="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="none" autocorrect="off">
-  <p class="toggle"><input id="login-show-password" type="checkbox" autocomplete="off"><label for="login-show-password">비밀번호 표시</label></p>
-  <p><button id="login-button" class="primary" type="button">로그인</button></p>
-  <p class="error" id="login-error" role="alert"></p>
+  <form id="login-form" novalidate>
+    <label for="username">사용자 이름</label>
+    <input id="username" autocomplete="username">
+    <label for="password">비밀번호</label>
+    <input id="password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="none" autocorrect="off">
+    <p class="toggle"><input id="login-show-password" type="checkbox" autocomplete="off"><label for="login-show-password">비밀번호 표시</label></p>
+    <p><button id="login-button" class="primary" type="submit">로그인</button></p>
+    <p class="error" id="login-error" role="alert"></p>
+  </form>
 </fieldset>
 
 <div id="app" class="hidden">
@@ -284,7 +327,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
       <details class="panel">
         <summary>비밀번호 변경</summary>
-        <div class="panel-body">
+        <form class="panel-body" id="password-form" novalidate>
           <p class="note">비밀번호를 바꾸면 이 탭을 포함한 모든 session에서 로그아웃됩니다.</p>
           <label for="current-password">현재 비밀번호</label>
           <input id="current-password" type="password" autocomplete="current-password" spellcheck="false" autocapitalize="none" autocorrect="off">
@@ -294,21 +337,30 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           <input id="new-password-confirm" type="password" autocomplete="new-password" minlength="__PASSWORD_MIN_LENGTH__" maxlength="__PASSWORD_MAX_LENGTH__" spellcheck="false" autocapitalize="none" autocorrect="off">
           <!-- One switch for all three fields: they are typed together and compared together. -->
           <p class="toggle"><input id="change-show-passwords" type="checkbox" autocomplete="off"><label for="change-show-passwords">비밀번호 표시</label></p>
-          <p><button id="password-button" class="primary" type="button">비밀번호 바꾸기</button></p>
+          <p><button id="password-button" class="primary" type="submit">비밀번호 바꾸기</button></p>
           <p class="error" id="password-error" role="alert"></p>
-        </div>
+        </form>
       </details>
     </div>
 
     <div>
       <fieldset>
         <legend>새 API key 발급</legend>
-        <label for="project">project (선택)</label>
-        <input id="project" placeholder="wmah-agent">
-        <label for="label">label (선택)</label>
-        <input id="label" placeholder="로컬 개발">
-        <p><button id="issue-button" class="primary" type="button">발급</button></p>
-        <p class="error" id="issue-error" role="alert"></p>
+        <!-- The placeholders are examples, marked as such (#107): the placeholder colour is dark
+             enough to read (4.5:1), which also makes a bare name look like a value already
+             typed, and a project name of this team's would read as the default for everyone. -->
+        <form id="issue-form" novalidate>
+          <label for="project">project (선택)</label>
+          <input id="project" placeholder="예: my-project">
+          <label for="label">label (선택)</label>
+          <input id="label" placeholder="예: 로컬 개발">
+          <!-- While a one-time secret is on screen, 발급 is disabled (#107): a second issue would
+               take the panel, and a refused one used to close it first, so the secret was gone
+               for good. Closing the panel enables it again. The note beside it is shown by that
+               disabled state alone (CSS), so it is on screen exactly while it is true. -->
+          <p><button id="issue-button" class="primary" type="submit">발급</button> <span class="note issue-locked">secret을 저장하고 패널을 닫으면 새 key를 발급할 수 있습니다.</span></p>
+          <p class="error" id="issue-error" role="alert"></p>
+        </form>
         <!-- #secret-box is role=status, which is atomic: any text change inside it re-reads the
              whole region, secret included. So it holds the warning and the secret and nothing
              else, and the copy result is reported in its own region after it. -->
@@ -319,6 +371,16 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           </div>
           <p class="secret-actions"><button id="copy-button" class="primary" type="button">복사</button> <button id="secret-close" type="button">다 저장했어요, 닫기</button></p>
           <p id="copy-status" role="status"></p>
+        </div>
+        <!-- How to use a key, always on screen (#107): the gateway has no docs page of its own
+             (#103). The base URL is this page's own origin, written in by the script: the console
+             and /v1 are served from one origin, and serving under a path prefix is unsupported
+             (README). The secret is named, never repeated: it stays in #secret-box alone. -->
+        <div class="usage">
+          <h2>이 key 쓰는 법</h2>
+          <p class="note">OpenAI 호환 client의 base URL은 <code id="usage-base-url"></code>이고, API key 자리에 방금 받은 secret을 씁니다.</p>
+          <p class="usage-env"><code>OPENAI_BASE_URL=<span id="usage-env-base-url"></span></code><br><code>OPENAI_API_KEY=&lt;방금 받은 secret&gt;</code></p>
+          <p class="note">streaming은 지원하지 않습니다. LangChain·LangGraph에서는 <code>ChatOpenAI(disable_streaming=True)</code>로 만드세요.</p>
         </div>
       </fieldset>
     </div>
@@ -568,12 +630,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
 
   // The one place the secret panel is hidden, and the order is the point: once #secret-box is
   // hidden its live region announces nothing, so clearing the secret after that is silent,
-  // and nothing the panel said about the last secret is left for the next one.
+  // and nothing the panel said about the last secret is left for the next one. 발급, disabled
+  // while the panel is up (#107), comes back with it gone, on every path that hides it.
   function hideSecretPanel() {
     $("secret-box").classList.add("hidden");
     text($("secret-value"), "");
     text($("copy-status"), "");
     text($("copy-button"), "복사");
+    $("issue-button").disabled = false;
   }
 
   // What a sign-in leaves in the signed-in view: the secret panel, the key rows (the
@@ -773,7 +837,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       });
   }
 
-  $("login-button").addEventListener("click", function () {
+  // Each form's submit listener is its action's one path: a click on its button and Enter in
+  // one of its fields both arrive here as a submission (the markup says why it is a form). The
+  // submission is stopped before anything else, so a step that throws still navigates nowhere.
+  $("login-form").addEventListener("submit", function (event) {
+    event.preventDefault();
     text($("login-error"), "");
     text($("page-status"), "");
     api("/console/login", {
@@ -820,10 +888,15 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     }, failed);
   });
 
-  $("issue-button").addEventListener("click", function () {
+  $("issue-form").addEventListener("submit", function (event) {
+    event.preventDefault();
+    // A secret on screen is never taken off it by issuing (#107): 발급 is disabled while the
+    // panel is up, and Enter does not submit through a disabled button, so this stops only a
+    // submission that came some other way. Only closing the panel, or the paths that end what
+    // is on screen (leaving, logout, a teardown, the next sign-in), hide it.
+    if (!$("secret-box").classList.contains("hidden")) { return; }
     text($("issue-error"), "");
     text($("page-status"), "");
-    hideSecretPanel();
     var generation = signedInGeneration;
     api("/console/keys", {
       method: "POST",
@@ -847,10 +920,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           // The empty project is a real scope slot of its own, so this branch is reached by
           // people who never named a project. Telling them to change it names a field they
           // left alone.
+          // The list is named, not pointed at (#107): it sits beside this form from 1280px and
+          // above it below that, so no direction word is true at every width.
           var project = body.detail && body.detail.project;
           text($("issue-error"), project
-            ? subject + ": 이미 project “" + project + "”에서 활성 상태입니다. 아래 목록에서 폐기하거나 다른 project 이름을 쓰세요."
-            : subject + ": 이미 project 없이 활성 상태입니다. 아래 목록에서 폐기하거나 이번 key에 project 이름을 붙이세요.");
+            ? subject + ": 이미 project “" + project + "”에서 활성 상태입니다. 내 API key 목록에서 폐기하거나 다른 project 이름을 쓰세요."
+            : subject + ": 이미 project 없이 활성 상태입니다. 내 API key 목록에서 폐기하거나 이번 key에 project 이름을 붙이세요.");
           // The conflicting key can have been issued in another tab or an earlier session,
           // so the row this sentence points at is not necessarily on screen yet.
           loadKeys();
@@ -865,6 +940,11 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         // an ancestor, not a text change inside a rendered region, and is not announced.
         $("secret-box").classList.remove("hidden");
         text($("secret-value"), body.secret);
+        // Until the panel closes (hideSecretPanel gives it back). Disabling the focused button
+        // drops focus to <body> (measured, Chromium 153), so focus goes to the panel's first
+        // control, the next thing to do with the secret.
+        $("issue-button").disabled = true;
+        $("copy-button").focus();
         loadKeys();
       }, function () {
         // An intermediary answering with an HTML error page makes response.json() reject.
@@ -883,7 +963,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     });
   });
 
-  $("password-button").addEventListener("click", function () {
+  $("password-form").addEventListener("submit", function (event) {
+    event.preventDefault();
     text($("password-error"), "");
     text($("page-status"), "");
 
@@ -1070,6 +1151,21 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   SHOW_PASSWORD_SWITCHES.forEach(function (id) {
     $(id).checked = false;
   });
+
+  // A held Enter repeats, and every repeat would submit its form again (#107): a wrong password
+  // held down would be a burst of sign-in attempts, enough to reach the login lockout
+  // (config.py console_lockout_threshold) in about a second. A repeat does nothing; one press
+  // is one submission, as one click is.
+  document.addEventListener("keydown", function (event) {
+    if (event.key === "Enter" && event.repeat) { event.preventDefault(); }
+  });
+
+  // The usage note's base URL: this page's origin, since the console and /v1 are served from
+  // the same one (#107). Read as window.origin, not location.origin: the page's one use of
+  // location is its one navigation, the logout's reload.
+  var baseUrl = window.origin + "/v1";
+  text($("usage-base-url"), baseUrl);
+  text($("usage-env-base-url"), baseUrl);
 
   // A live session means the page can go straight to the key list.
   api("/console/session").then(function (response) {

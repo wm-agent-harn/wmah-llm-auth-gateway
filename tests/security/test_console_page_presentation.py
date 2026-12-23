@@ -312,6 +312,57 @@ def test_two_columns_from_1280px_in_reading_order() -> None:
     assert order == sorted(order), "the markup no longer reads left column, then right"
 
 
+NARROW = "@media (max-width: 699px)"
+TABLE_PARTS = ("table", "thead", "tbody", "tr", "th", "td")
+
+
+def test_below_700px_each_key_row_stacks_under_its_column_names() -> None:
+    """#107: at 390px the six columns need 497px where the table has 324px, so the narrow
+    layout makes each row a card (layout.spec.ts measures it, the accessibility tree included).
+
+    What this holds: the table's parts are blocks only inside the one narrow query, so 700px
+    and up keep the #94/#96 layouts; the header row is hidden the visually-hidden way and never
+    with display:none, so the header cells stay what a screen reader names each cell by; and
+    each cell's visible name is the header cell's own word, in the same order, generated with
+    an empty alternative so it is not read a second time -- with the plain value first for a
+    browser that drops the alternative syntax.
+    """
+    narrow = [(selector, declarations) for context, selector, declarations in _css_rules() if NARROW in context]
+    assert narrow, f"the page has no {NARROW} rules"
+    blocks = [
+        (context, selector)
+        for context, selector, declarations in _css_rules()
+        if ("display", "block") in declarations
+        and any(part.strip().split()[-1] in TABLE_PARTS for part in selector.split(","))
+    ]
+    assert blocks and all(NARROW in context for context, _ in blocks), blocks
+    stacked = {part.strip().split()[-1] for _, selector in blocks for part in selector.split(",")}
+    assert stacked == set(TABLE_PARTS), stacked
+
+    head = dict(next(declarations for selector, declarations in narrow if selector == ".table-scroll thead"))
+    hidden = dict(_rules_for(".visually-hidden")[0])
+    assert head == hidden, "the header row is not hidden the way .visually-hidden hides"
+    for _, selector, declarations in _css_rules():
+        if "thead" in selector or "th" in selector.split():
+            assert ("display", "none") not in declarations, f"{selector} takes the header cells away"
+
+    headers = re.findall(r'<th scope="col">([^<]*)</th>', STATIC_MARKUP)
+    assert len(headers) == 6, headers
+    labels = []
+    for column in range(1, len(headers) + 1):
+        rule = [d for s, d in narrow if s == f"#key-rows td:nth-child({column})::before"]
+        if not rule:
+            labels.append(None)
+            continue
+        contents = [value for name, value in rule[0] if name == "content"]
+        assert len(contents) == 2, f"column {column}: {contents}"
+        plain, alternative = contents
+        assert alternative == f'{plain} / ""', f"column {column}: {alternative} is read aloud"
+        labels.append(plain.strip('"'))
+    # Every column but the last is named; the last holds only a button named by its own label.
+    assert labels == [*headers[:-1], None], labels
+
+
 def _inline_hash_source(tag: str) -> str:
     """The CSP source for the page's one inline <tag>, computed here from the delivered page.
 
