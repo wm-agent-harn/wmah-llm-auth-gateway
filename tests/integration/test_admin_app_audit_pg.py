@@ -37,7 +37,7 @@ import httpx
 import psycopg
 import pytest
 import uvicorn
-from psycopg.conninfo import make_conninfo
+from psycopg.conninfo import conninfo_to_dict, make_conninfo
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
@@ -1695,13 +1695,15 @@ def _superuser(dsn: str) -> str:
 @contextmanager
 def _restricted_role(dsn: str, *privileges: str) -> Iterator[str]:
     """A DSN for a login role granted only `privileges` on `dsn`'s database -- none, unless some
-    are named. The role and its grants are dropped when the block ends."""
+    are named. The role and its grants are dropped when the block ends, a failed grant
+    included, so the next test can create it again."""
     root = _superuser(dsn)
     with psycopg.connect(root, autocommit=True) as connection:
         connection.execute(f"create role {RESTRICTED_ROLE} login password '{RESTRICTED_PASSWORD}'")
-        for privilege in privileges:
-            connection.execute(f"grant {privilege} to {RESTRICTED_ROLE}")
     try:
+        with psycopg.connect(root, autocommit=True) as connection:
+            for privilege in privileges:
+                connection.execute(f"grant {privilege} to {RESTRICTED_ROLE}")
         yield make_conninfo(dsn, user=RESTRICTED_ROLE, password=RESTRICTED_PASSWORD)
     finally:
         with psycopg.connect(root, autocommit=True) as connection:
@@ -1714,8 +1716,9 @@ def _other_database(dsn: str, setup: str | None = None) -> Iterator[str]:
     """A DSN for the app's own role on a new database it owns, one wmah-data's V003 never ran
     on: `setup`, run as that role, is all it holds. Dropped when the block ends."""
     root = _superuser(dsn)
+    owner = conninfo_to_dict(dsn)["user"]
     with psycopg.connect(root, autocommit=True) as connection:
-        connection.execute(f"create database {OTHER_DATABASE} owner wm_user")
+        connection.execute(f"create database {OTHER_DATABASE} owner {owner}")
     try:
         other = make_conninfo(dsn, dbname=OTHER_DATABASE)
         if setup is not None:
