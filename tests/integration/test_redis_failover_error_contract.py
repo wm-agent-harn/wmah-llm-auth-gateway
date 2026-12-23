@@ -15,6 +15,7 @@ from redis.exceptions import ConnectionError as RedisConnectionError, ReadOnlyEr
 
 from llm_auth_gateway.failover import FAILOVER_ERROR_CODE, RETRY_AFTER_SECONDS
 from llm_auth_gateway.provider import CHAT_COMPLETIONS_ROUTE
+from llm_auth_gateway.routers.openai import MODELS_ROUTE
 from llm_auth_gateway.usage import UsageEventType
 
 from tests.conftest import (
@@ -61,13 +62,32 @@ def test_proxy_failover_keeps_the_openai_envelope(app_client, error: type[Except
     assert response.status_code == 503
     body = response.json()
     assert body["error"]["type"] == FAILOVER_ERROR_CODE
+    assert body["error"]["code"] == FAILOVER_ERROR_CODE
+    assert body["error"]["param"] is None
     assert body["error"]["condition"] == "temporary"
     assert body["error"]["correlation_id"]
+    assert response.headers["x-request-id"] == body["error"]["correlation_id"]
     assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
     # No auto-retry (RFC 9110 9.2.2): one attempt at the store, and the provider was never
     # reached, so nothing upstream was charged for a request the gateway had to drop.
     assert store.calls == ["get_secret_record"]
     assert capture_upstream.state.request_count == 0
+
+
+@pytest.mark.parametrize("error", REDIS_FAILOVER_ERRORS)
+def test_models_failover_keeps_the_openai_envelope(app_client, error: type[Exception]) -> None:
+    # GET /v1/models reads the vault to authenticate, so it can meet a failover too (#106).
+    client, _capture_upstream, _settings = app_client
+    secret = issue_gateway_secret(client)["secret"]
+    client.app.state.vault = RaisingStore(error)
+
+    response = client.get(MODELS_ROUTE, headers=gateway_headers(secret))
+
+    assert response.status_code == 503
+    error_body = response.json()["error"]
+    assert error_body["type"] == error_body["code"] == FAILOVER_ERROR_CODE
+    assert response.headers["x-request-id"] == error_body["correlation_id"]
+    assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
 
 
 @pytest.mark.parametrize("error", REDIS_FAILOVER_ERRORS)
@@ -86,6 +106,7 @@ def test_admin_failover_keeps_the_detail_envelope(app_client, error: type[Except
     assert response.json()["detail"]["error"] == FAILOVER_ERROR_CODE
     assert response.json()["detail"]["condition"] == "temporary"
     assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+    assert "x-request-id" not in response.headers
     assert store.calls == ["create_secret_record"]
 
 
@@ -174,6 +195,7 @@ def test_proxy_failover_reuses_the_correlation_id_the_request_already_carried(ap
 
     assert response.status_code == 503
     correlation_id = response.json()["error"]["correlation_id"]
+    assert response.headers["x-request-id"] == correlation_id
 
     client.app.state.usage_store = inner
     landed = [

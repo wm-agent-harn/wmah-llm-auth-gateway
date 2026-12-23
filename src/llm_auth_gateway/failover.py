@@ -11,7 +11,7 @@ states that condition in machine-readable form and the response carries ``Retry-
 
 *Envelope stability.* The handlers in ``app.py`` are registered app-wide, but this service
 speaks three different error shapes depending on the route family: ``/v1/*`` answers with
-``{"error": {type, message, correlation_id}}`` (``routers/openai.py``), ``/admin/*`` and
+``{"error": {message, type, param, code, correlation_id}}`` (``openai_errors.py``), ``/admin/*`` and
 ``/console/*`` answer with ``{"detail": {"error": ...}}`` (FastAPI's rendering of their
 ``HTTPException(detail={...})``). One shared shape for the failover 503 means an
 OpenAI-compatible client that has only ever parsed ``error.type`` receives a bare string
@@ -93,6 +93,8 @@ def _openai_envelope(request: Request) -> dict[str, Any]:
     return {
         "error": {
             "type": FAILOVER_ERROR_CODE,
+            "param": None,
+            "code": FAILOVER_ERROR_CODE,
             "correlation_id": correlation_id,
             **_transient_fields(),
         }

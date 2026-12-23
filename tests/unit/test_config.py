@@ -149,3 +149,23 @@ def test_several_origins_are_split_on_whitespace(monkeypatch: pytest.MonkeyPatch
         "https://console.local:28000",
         "http://127.0.0.1:8000",
     }
+
+
+def test_lag_models_is_optional_and_lists_nothing_when_unset(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in REQUIRED_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delenv("LAG_MODELS", raising=False)
+
+    assert load_settings().listed_models == ()
+
+
+def test_lag_models_is_split_on_whitespace_in_order_with_each_name_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name, value in REQUIRED_ENV.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.setenv("LAG_MODELS", "  deploy-b\tdeploy-a\n deploy-b  ")
+
+    assert load_settings().listed_models == ("deploy-b", "deploy-a")

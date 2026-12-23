@@ -1,16 +1,39 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+import email.utils
+import re
+from dataclasses import dataclass, field
 from typing import Any
 
 import httpx
 
 from llm_auth_gateway.config import Settings
 from llm_auth_gateway.logging import redact_text
+from llm_auth_gateway.openai_errors import (
+    INVALID_PROVIDER_JSON,
+    UPSTREAM_NETWORK_ERROR,
+    UPSTREAM_TIMEOUT,
+    openai_error_body,
+)
 
 
 CHAT_COMPLETIONS_ROUTE = "/v1/chat/completions"
 RESPONSES_ROUTE = "/v1/responses"
+
+# The only upstream response headers the client receives (#106): the two delays an OpenAI SDK
+# waits before retrying a 408/409/429/5xx. Nothing else is passed on -- not x-ratelimit-*,
+# which describes the shared provider account rather than the caller's gateway key.
+RETRY_AFTER_HEADER = "retry-after"
+RETRY_AFTER_MS_HEADER = "retry-after-ms"
+# delay-seconds (RFC 9110 §10.2.3) and the millisecond form: a non-negative integer, ASCII
+# digits only.
+_DELAY_DIGITS = re.compile(r"[0-9]+")
+# IMF-fixdate, the HTTP-date form a sender must generate (RFC 9110 §5.6.7).
+_IMF_FIXDATE = re.compile(
+    r"(Mon|Tue|Wed|Thu|Fri|Sat|Sun), [0-9]{2} "
+    r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [0-9]{4} "
+    r"[0-9]{2}:[0-9]{2}:[0-9]{2} GMT"
+)
 
 
 @dataclass(frozen=True)
@@ -18,6 +41,8 @@ class ProviderResult:
     status_code: int
     body: dict[str, Any]
     usage: dict[str, Any] | None
+    # Upstream headers to pass on to the client: forwarded_retry_headers(), nothing else.
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 class ProviderFailure(Exception):
@@ -43,6 +68,34 @@ def sanitize_provider_json(value: Any, *, settings: Settings) -> Any:
             for key, item in value.items()
         }
     return value
+
+
+def _is_http_date(value: str) -> bool:
+    if not _IMF_FIXDATE.fullmatch(value):
+        return False
+    try:
+        email.utils.parsedate_to_datetime(value)
+    except ValueError:
+        # Shaped like a date, but not one (e.g. 31 Feb).
+        return False
+    return True
+
+
+def forwarded_retry_headers(headers: httpx.Headers) -> dict[str, str]:
+    """The upstream retry delays, each only when well formed; anything else is dropped.
+
+    httpx joins repeated headers with ", ", so two values arrive as one and are refused.
+    """
+    forwarded: dict[str, str] = {}
+    retry_after = headers.get(RETRY_AFTER_HEADER)
+    if retry_after is not None and (
+        _DELAY_DIGITS.fullmatch(retry_after) or _is_http_date(retry_after)
+    ):
+        forwarded[RETRY_AFTER_HEADER] = retry_after
+    retry_after_ms = headers.get(RETRY_AFTER_MS_HEADER)
+    if retry_after_ms is not None and _DELAY_DIGITS.fullmatch(retry_after_ms):
+        forwarded[RETRY_AFTER_MS_HEADER] = retry_after_ms
+    return forwarded
 
 
 def is_streaming_requested(body: dict[str, Any]) -> bool:
@@ -108,17 +161,17 @@ class OpenAICompatibleProvider:
                 timeout=httpx.Timeout(self._settings.upstream_timeout_seconds),
             )
         except httpx.TimeoutException as exc:
-            raise ProviderFailure("upstream_timeout", 504) from exc
+            raise ProviderFailure(UPSTREAM_TIMEOUT, 504) from exc
         except httpx.RequestError as exc:
-            raise ProviderFailure("upstream_network_error", 502) from exc
+            raise ProviderFailure(UPSTREAM_NETWORK_ERROR, 502) from exc
 
         try:
             response_body = sanitize_provider_json(response.json(), settings=self._settings)
         except ValueError:
-            response_body = {"error": {"type": "invalid_provider_json"}}
+            response_body = openai_error_body(INVALID_PROVIDER_JSON, correlation_id)
 
         if not isinstance(response_body, dict):
-            response_body = {"error": {"type": "invalid_provider_json"}}
+            response_body = openai_error_body(INVALID_PROVIDER_JSON, correlation_id)
 
         usage = response_body.get("usage")
         if not isinstance(usage, dict):
@@ -127,4 +180,5 @@ class OpenAICompatibleProvider:
             status_code=response.status_code,
             body=response_body,
             usage=usage,
+            headers=forwarded_retry_headers(response.headers),
         )

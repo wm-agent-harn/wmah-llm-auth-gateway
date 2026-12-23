@@ -1,6 +1,13 @@
 from __future__ import annotations
 
-from tests.conftest import admin_headers, chat_payload, gateway_headers, issue_gateway_secret, usage_events
+from tests.conftest import (
+    admin_headers,
+    chat_payload,
+    gateway_headers,
+    issue_gateway_secret,
+    usage_events,
+    v1_error,
+)
 
 
 def test_missing_invalid_and_revoked_secrets_reject_before_provider(app_client) -> None:
@@ -26,11 +33,8 @@ def test_missing_invalid_and_revoked_secrets_reject_before_provider(app_client) 
     for response in (missing, invalid, revoked):
         payload = response.json()
         assert "detail" not in payload
-        assert payload["error"] == {
-            "type": "unauthorized",
-            "message": "request rejected by LLM Auth Gateway",
-            "correlation_id": payload["error"]["correlation_id"],
-        }
+        assert payload["error"] == v1_error("unauthorized", payload["error"]["correlation_id"])
+        assert response.headers["x-request-id"] == payload["error"]["correlation_id"]
         assert isinstance(payload["error"]["correlation_id"], str)
         assert payload["error"]["correlation_id"]
 
