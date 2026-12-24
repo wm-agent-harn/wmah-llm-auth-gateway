@@ -21,7 +21,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
-import type { Key } from "@/lib/api-types"
+import type { Key, KeyList } from "@/lib/api-types"
 import { eventSummary } from "@/lib/audit"
 import { KEY_HISTORY_DAYS, KEY_HISTORY_LIMIT } from "@/lib/constants"
 import { formatRemaining, formatTimestamp, lastHours } from "@/lib/format"
@@ -113,6 +113,23 @@ function KeyDetails({
   function focusAfterRevoke() {
     const button = revokeRef.current
     return button?.isConnected ? button : titleRef.current
+  }
+
+  function reissued(successorKid: string) {
+    const replaced = supersededBy(item, successorKid)
+    onChanged(replaced)
+    // The dialog does not wait for the list to be read again (#114), and the list's copy of
+    // this key wins over the one above: until then it would still read as active here.
+    queryClient.setQueriesData<KeyList>(
+      { queryKey: queryKeys.keys },
+      (list) =>
+        list && {
+          ...list,
+          keys: list.keys.map((key) =>
+            key.kid === replaced.kid ? { ...key, ...replaced } : key
+          ),
+        }
+    )
   }
 
   async function revoke() {
@@ -234,9 +251,7 @@ function KeyDetails({
       <ReissueKeyDialog
         target={reissuing ? item : null}
         finalFocus={focusAfterReissue}
-        onReissued={(successorKid) =>
-          onChanged(supersededBy(item, successorKid))
-        }
+        onReissued={reissued}
         onClose={() => setReissuing(false)}
       />
       <ConfirmDialog

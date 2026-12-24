@@ -63,7 +63,8 @@ export function CreateAccountDialog({
       toast.add({ title: `${result.username} 생성됨`, type: "success" })
       setUsername("")
       setTeam("")
-      await queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
+      // Not awaited: the value is on screen, and 닫기 must not wait for the list (#114).
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
     } catch (caught) {
       setError(caught)
     } finally {

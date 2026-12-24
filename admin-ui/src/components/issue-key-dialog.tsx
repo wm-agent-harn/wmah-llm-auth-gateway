@@ -80,7 +80,8 @@ export function IssueKeyDialog({
       setInput(EMPTY_INPUT)
       // Announced by kid only; the raw key is on screen, never in the announcement.
       toast.add({ title: `${result.kid} 발급됨`, type: "success" })
-      await queryClient.invalidateQueries({ queryKey: queryKeys.keys })
+      // Not awaited: the value is on screen, and 닫기 must not wait for the list (#114).
+      void queryClient.invalidateQueries({ queryKey: queryKeys.keys })
     } catch (caught) {
       setError(caught)
     } finally {
