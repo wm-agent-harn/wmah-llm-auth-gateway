@@ -3,7 +3,7 @@
 이 문서는 `wmah-llm-auth-gateway` 저장소의 팀 개발 규칙을 설명합니다.
 외부 기여 안내가 아니라, 팀원이 같은 방식으로 이슈를 만들고 브랜치를 나누고 PR을 검토하기 위한 기준입니다.
 
-현재 저장소의 Python runtime/test 코드는 Python 3.10+를 최소 실행 버전으로 사용합니다.
+현재 저장소의 Python runtime/test 코드는 Python 3.12+를 최소 실행 버전으로 사용합니다.
 
 ## 1. Branch Strategy
 
@@ -108,13 +108,16 @@ PR 작성 원칙:
 - SKIP은 통과가 아닙니다. integration과 security는 `LAG_TEST_REQUIRE_REDIS=1`을 켜고 돌립니다 — Redis 컨테이너를 띄우지 못하면 SKIP 대신 실패합니다.
 - 문서 변경만 있으면 문서 변경임을 명시합니다.
 - 위험이 있으면 영향 범위와 롤백 방법을 함께 적습니다.
-- Python runtime/test 검증은 3.10+ 인터프리터 기준으로 실행합니다.
+- Python runtime/test 검증은 3.12+ 인터프리터 기준으로 실행합니다.
 
-예:
+예(명령은 README의 [테스트 매트릭스](README.md#테스트-매트릭스)와 같습니다):
 
-- `pytest backend/tests` - pass
-- `npm run build` - pass
-- `Not run: e2e tests - frontend 화면이 아직 없음`
+- `uv run python -m compileall src tests` - pass
+- `uv run pytest tests/unit -q` - pass
+- `LAG_TEST_REQUIRE_REDIS=1 uv run pytest tests/integration -q` - pass, 0 skipped (SKIP이 있으면 수와 이유를 적음)
+- `LAG_TEST_REQUIRE_REDIS=1 uv run pytest tests/security -q` - pass
+- `cd admin-ui && npm ci && npm run build && npm test` - pass (`admin-ui/`를 바꾼 PR)
+- `Not run: uv run pytest tests/e2e -q - Provider 자격 증명이 없어 BLOCKED`
 
 ## 6. Review and Merge
 
