@@ -67,10 +67,9 @@ export function ReissueKeyDialog({
         title: `${target.kid} 재발급됨 · 새 키 ${result.kid}`,
         type: "success",
       })
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: queryKeys.keys }),
-        queryClient.invalidateQueries({ queryKey: queryKeys.keyHistories }),
-      ])
+      // Not awaited: the value is on screen, and 닫기 must not wait for the list (#114).
+      void queryClient.invalidateQueries({ queryKey: queryKeys.keys })
+      void queryClient.invalidateQueries({ queryKey: queryKeys.keyHistories })
     } catch (caught) {
       setError(caught)
     } finally {

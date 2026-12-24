@@ -52,7 +52,8 @@ export function ResetPasswordDialog({
         title: `${result.username} 비밀번호 리셋됨`,
         type: "success",
       })
-      await queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
+      // Not awaited: the value is on screen, and 닫기 must not wait for the list (#114).
+      void queryClient.invalidateQueries({ queryKey: queryKeys.accounts })
     } catch (caught) {
       setError(caught)
     } finally {
