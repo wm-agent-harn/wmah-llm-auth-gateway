@@ -23,8 +23,10 @@ from llm_auth_gateway.openai_errors import (
     METHOD_NOT_ALLOWED,
     NOT_FOUND,
     REQUEST_ID_HEADER,
+    SHOULD_RETRY_HEADER,
     STREAMING_UNSUPPORTED,
     UNAUTHORIZED,
+    UPSTREAM_AUTH_ERROR,
     openai_error_body,
 )
 from llm_auth_gateway.provider import (
@@ -54,6 +56,12 @@ ROUTING_ERROR_TYPES: Final = {
     status.HTTP_404_NOT_FOUND: NOT_FOUND,
     status.HTTP_405_METHOD_NOT_ALLOWED: METHOD_NOT_ALLOWED,
 }
+# The provider refusing the gateway itself (#110): its credentials, or with a 403 its access --
+# Azure answers a blocked network or a suspended resource that way. Passed on as they are, an
+# OpenAI SDK would raise them as the caller's own key being refused.
+UPSTREAM_AUTH_STATUSES: Final = frozenset(
+    {status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN}
+)
 
 
 def is_openai_path(scope: Scope) -> bool:
@@ -361,6 +369,7 @@ async def _proxy_endpoint(
         )
         return _error_response(exc.status_code, exc.category, correlation_id)
 
+    upstream_auth_failed = provider_result.status_code in UPSTREAM_AUTH_STATUSES
     result = "success" if provider_result.status_code < 400 else "provider_error"
     await _append_proxy_usage(
         usage_store=usage_store,
@@ -371,10 +380,22 @@ async def _proxy_endpoint(
         model=model,
         source=subject,
         result=result,
-        http_status=provider_result.status_code,
+        http_status=(
+            status.HTTP_502_BAD_GATEWAY if upstream_auth_failed else provider_result.status_code
+        ),
+        error_category=UPSTREAM_AUTH_ERROR if upstream_auth_failed else None,
         provider_status_code=provider_result.status_code,
         provider_usage=provider_result.usage,
     )
+    if upstream_auth_failed:
+        # OpenAI SDKs retry a 5xx twice by default, and the provider would refuse the same
+        # credentials again.
+        return _error_response(
+            status.HTTP_502_BAD_GATEWAY,
+            UPSTREAM_AUTH_ERROR,
+            correlation_id,
+            headers={SHOULD_RETRY_HEADER: "false"},
+        )
     return JSONResponse(
         status_code=provider_result.status_code,
         content=provider_result.body,

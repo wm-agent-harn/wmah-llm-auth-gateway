@@ -23,12 +23,15 @@ from typing import Any, Final
 
 
 REQUEST_ID_HEADER: Final = "x-request-id"
+# "false" tells an OpenAI SDK not to retry, whatever the status code.
+SHOULD_RETRY_HEADER: Final = "x-should-retry"
 
 UNAUTHORIZED: Final = "unauthorized"
 STREAMING_UNSUPPORTED: Final = "streaming_unsupported"
 INVALID_REQUEST_BODY: Final = "invalid_request_body"
 UPSTREAM_TIMEOUT: Final = "upstream_timeout"
 UPSTREAM_NETWORK_ERROR: Final = "upstream_network_error"
+UPSTREAM_AUTH_ERROR: Final = "upstream_auth_error"
 INVALID_PROVIDER_JSON: Final = "invalid_provider_json"
 NOT_FOUND: Final = "not_found"
 METHOD_NOT_ALLOWED: Final = "method_not_allowed"
@@ -53,6 +56,11 @@ ERROR_MESSAGES: Final[dict[str, str]] = {
     ),
     UPSTREAM_NETWORK_ERROR: (
         "The gateway could not reach the model provider: retry the request after a short wait."
+    ),
+    UPSTREAM_AUTH_ERROR: (
+        "The model provider refused the gateway's own credentials or access, which is not a "
+        "problem with your gateway API key: report the x-request-id of this answer to the "
+        "gateway operator."
     ),
     INVALID_PROVIDER_JSON: (
         "The model provider answered with something other than a JSON object: retry the "
