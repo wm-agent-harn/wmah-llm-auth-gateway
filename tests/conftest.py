@@ -174,6 +174,10 @@ class CaptureUpstream:
 EXTERNAL_REDIS_URL_ENVS = ("LAG_TEST_REDIS_URL", "LAG_REDIS_URL")
 
 
+# "1" turns the skip of a run that cannot start its own Redis into a failure (#112).
+REQUIRE_REDIS_ENV = "LAG_TEST_REQUIRE_REDIS"
+
+
 def external_redis_url() -> str | None:
     for name in EXTERNAL_REDIS_URL_ENVS:
         if url := os.environ.get(name):
@@ -202,7 +206,11 @@ def redis_container_url() -> str:
         _wait_for_redis(url)
         yield url
     except Exception as exc:
-        pytest.skip(f"AC-6 BLOCKED: no Redis container could be started: {exc}")
+        reason = f"no Redis container could be started: {exc}"
+        if os.environ.get(REQUIRE_REDIS_ENV) == "1":
+            # Every test that wanted Redis reports this, so the reason alone, no traceback.
+            pytest.fail(f"{REQUIRE_REDIS_ENV}=1 but {reason}", pytrace=False)
+        pytest.skip(f"AC-6 BLOCKED: {reason}")
     finally:
         if container is not None:
             try:
