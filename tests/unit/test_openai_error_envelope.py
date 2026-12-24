@@ -17,19 +17,22 @@ from llm_auth_gateway.openai_errors import (
     NOT_FOUND,
     STREAMING_UNSUPPORTED,
     UNAUTHORIZED,
+    UPSTREAM_AUTH_ERROR,
 )
 from llm_auth_gateway.routers.openai import _error_response, router
 
 
 # Every category the gateway itself answers on /v1/*, read off the code paths: auth, streaming,
-# body parsing, the two provider failures, a non-JSON provider answer, routing's 404 and 405,
-# and an exception nothing handled. The failover 503 keeps failover.py's own message.
+# body parsing, the two provider failures, the provider refusing the gateway's credentials, a
+# non-JSON provider answer, routing's 404 and 405, and an exception nothing handled. The
+# failover 503 keeps failover.py's own message.
 V1_ERROR_TYPES = [
     "unauthorized",
     "streaming_unsupported",
     "invalid_request_body",
     "upstream_timeout",
     "upstream_network_error",
+    "upstream_auth_error",
     "invalid_provider_json",
     "not_found",
     "method_not_allowed",
@@ -97,6 +100,14 @@ def test_the_unauthorized_message_names_no_key_state() -> None:
 
     for state in ("expired", "revoked", "superseded", "malformed", "unknown", "format"):
         assert state not in message
+
+
+def test_the_upstream_auth_message_clears_the_callers_key_and_asks_for_the_request_id() -> None:
+    message = ERROR_MESSAGES[UPSTREAM_AUTH_ERROR]
+
+    assert "the gateway's own credentials" in message
+    assert "not a problem with your gateway API key" in message
+    assert "x-request-id" in message and "gateway operator" in message
 
 
 def test_the_not_found_message_names_every_endpoint_the_v1_router_serves() -> None:

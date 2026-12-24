@@ -127,7 +127,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
 | `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
-| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. |
+| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. 단, Provider의 401·403은 게이트웨이의 자격 증명이나 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
 | `GET /v1/models` | `Authorization: Bearer <gateway-issued-secret>` | `LAG_MODELS`에 적힌 이름을 OpenAI list 형식으로 반환합니다. Provider의 목록을 프록시하지 않습니다. 인증 실패는 usage에 `action=models`로 기록되고 성공은 기록되지 않습니다. |
 | `/v1/*` 공통 | — | 모든 응답에 `x-request-id` 헤더, 모든 오류가 OpenAI 형식 envelope(`message`·`type`·`param`·`code` + `correlation_id`)입니다. 등록되지 않은 `/v1/*` 경로도 같은 envelope의 `404 not_found`입니다. [클라이언트 빠른 시작](#클라이언트-빠른-시작) 참조 |
@@ -255,6 +255,7 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 | `invalid_request_body` | 422 (UTF-8이 아니면 400) | body가 JSON 객체가 아닙니다 |
 | `upstream_timeout` | 504 | Provider가 `LAG_UPSTREAM_TIMEOUT_SECONDS` 안에 답하지 않았습니다. 잠시 뒤 재시도 |
 | `upstream_network_error` | 502 | Provider에 닿지 못했습니다. 잠시 뒤 재시도 |
+| `upstream_auth_error` | 502 | Provider가 **게이트웨이의** 자격 증명이나 접근을 거부했습니다(Provider의 401·403). 호출자의 key 문제가 아니므로 key를 다시 발급하지 말고 `x-request-id`를 운영자에게 알려 주세요 |
 | `invalid_provider_json` | Provider의 상태 코드 | Provider 응답이 JSON 객체가 아닙니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
 | `not_found` | 404 | 게이트웨이에 없는 경로입니다(`/v1/embeddings` 등). 서비스하는 것은 `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`뿐입니다 |
 | `method_not_allowed` | 405 | 그 경로가 받지 않는 메서드입니다. `Allow` 헤더를 보세요 |
@@ -262,7 +263,10 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 | `redis_unavailable` | 503 | Redis failover 중입니다. 아래 [Redis failover 시 클라이언트 동작](#redis-failover-시-클라이언트-동작) |
 
 Provider가 직접 낸 오류(없는 `model`의 400, 한도 초과 429 등)는 상태 코드와 body를 **그대로** 전달합니다.
-그 body는 이 표가 아니라 Provider의 형식입니다.
+그 body는 이 표가 아니라 Provider의 형식입니다. 401과 403만 예외로, 위 표의 `upstream_auth_error`로 바꿔
+답하고 Provider의 body는 전달하지 않습니다. Provider가 준 상태 코드는 usage 이벤트의
+`provider_status_code`에 남습니다. 운영자는 그 값으로 원인을 나눠 봅니다 — 401은 Provider key나 endpoint,
+403은 자격 증명이 유효해도 네트워크 규칙이나 리소스 정지로 접근이 막힌 경우일 수 있습니다.
 
 ### `x-request-id`와 재시도
 
@@ -277,7 +281,8 @@ Provider가 직접 낸 오류(없는 `model`의 400, 한도 초과 429 등)는 �
   — 공유 Provider 계정의 한도라 key 하나에는 의미가 없습니다.
 - OpenAI SDK는 408/409/429/5xx를 기본 2회 재시도하며, 위 두 헤더가 있으면 그만큼(2분 이하일 때) 기다립니다.
   재시도는 같은 요청을 다시 보내므로 Provider 사용량도 다시 듭니다. 끄려면 `OpenAI(max_retries=0)`,
-  LangChain은 `ChatOpenAI(max_retries=0)`입니다.
+  LangChain은 `ChatOpenAI(max_retries=0)`입니다. `upstream_auth_error`는 다시 보내도 또 거부되므로
+  게이트웨이가 `x-should-retry: false`를 붙이고, SDK는 이 헤더를 보고 재시도하지 않습니다.
 
 ### `GET /v1/models`와 `LAG_MODELS`
 

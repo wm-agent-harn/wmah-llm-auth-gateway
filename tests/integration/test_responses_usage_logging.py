@@ -55,8 +55,9 @@ def test_success_and_provider_error_requests_are_recorded_with_outcomes(app_clie
         headers=gateway_headers(issued["secret"]),
         json=responses_payload(model="local-model-auth-error"),
     )
-    assert provider_auth_error.status_code == 401, provider_auth_error.text
-    assert provider_auth_error.json() == upstream.state.response_body
+    # The provider refused the gateway's credentials, not the caller's key (#110).
+    assert provider_auth_error.status_code == 502, provider_auth_error.text
+    assert provider_auth_error.json()["error"]["type"] == "upstream_auth_error"
     assert "detail" not in provider_auth_error.json()
 
     upstream.state.status_code = 500
@@ -93,6 +94,7 @@ def test_success_and_provider_error_requests_are_recorded_with_outcomes(app_clie
     }
     assert outcomes[1]["model"] == "local-model-auth-error"
     assert outcomes[1]["result"] == "provider_error"
+    assert outcomes[1]["error_category"] == "upstream_auth_error"
     assert outcomes[1]["provider_status_code"] == 401
     assert outcomes[2]["provider_status_code"] == 500
 

@@ -244,6 +244,7 @@ class RedisUsageStore:
                 "lag_route": fields["route"],
                 "lag_result": fields.get("result"),
                 "lag_http_status": fields.get("http_status"),
+                "lag_error_category": fields.get("error_category"),
             },
         )
         return await self._redis.xadd(self._stream_key, fields)
