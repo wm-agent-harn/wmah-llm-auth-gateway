@@ -92,7 +92,9 @@ Azure OpenAI의 v1 surface를 upstream으로 쓰는 실배포는 placeholder 리
 실제 deployment 이름·리소스명을 문서에 적지 않습니다. 값은 다음 경로로 확인하세요.
 
 - **`/admin/usage`의 과거 `proxy_usage` 이벤트 `model` 필드** — 성공한 호출이 한 번이라도 있으면
-  그 값이 현재 쓰이는 deployment 이름입니다(`GET /admin/usage?event_kind=proxy_usage`).
+  그 값이 현재 쓰이는 deployment 이름입니다(`GET /admin/usage?event_kind=proxy_usage`). 응답은 가장 최근
+  이벤트들을 오래된 순으로 담으므로 마지막 `result=success` 이벤트를 보면 됩니다. 없으면 `limit`을 1000까지
+  올리고, 최근 7일 안에 성공한 호출이 없으면 [관리 앱](#관리-앱)의 감사 검색에서 찾습니다.
 - Azure Portal / Microsoft Foundry 포털에서 해당 리소스의 **Deployments** 목록.
 - 배포 호스트의 gateway systemd 유닛/config에 주입된 값(운영자 접근 권한 필요).
 
@@ -126,7 +128,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. 선택 body `{"ttl_days": N}`으로 새 key의 기간을 정하며, 생략하면 기존 key의 기간을 물려받습니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
-| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
+| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. 단, Provider의 401·403은 게이트웨이의 자격 증명이나 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
 | `GET /v1/models` | `Authorization: Bearer <gateway-issued-secret>` | `LAG_MODELS`에 적힌 이름을 OpenAI list 형식으로 반환합니다. Provider의 목록을 프록시하지 않습니다. 인증 실패는 usage에 `action=models`로 기록되고 성공은 기록되지 않습니다. |
@@ -636,7 +638,7 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 - **[관리 앱](#관리-앱) 경로**도 사람 단위입니다. 키 발급·재발급·폐기와 콘솔 계정 생성·리셋·삭제·오프보딩 모두 actor `{"kind": "admin_ui", "id": <운영자 이름>}`과 관리 앱 자신의 route(`/api/...`)를 기록합니다.
 - 따라서 `/admin/usage`는 세 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.
 - `/admin/*` 경로의 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 여전히 후속 보안 작업입니다.
-- usage stream은 `wmah-data`의 sink가 커밋 후 7일 마진 `XTRIM`으로 캡합니다([stream 계약](docs/operations/usage-stream-contract.md)). `/admin/usage`는 stream 전체 스캔 구현이므로(#4) 조회 창도 최근 retention 창(기본 7일)으로 물리적으로 줄어들며, 그 이전 이력은 PG `lag_audit.usage_events`에 있으며 [관리 앱](#관리-앱)의 감사 검색이나 Grafana로 조회합니다.
+- usage stream은 `wmah-data`의 sink가 커밋 후 7일 마진 `XTRIM`으로 캡합니다([stream 계약](docs/operations/usage-stream-contract.md)). `/admin/usage`는 stream에 남은 entry만 읽으므로(#4) 조회 창도 최근 retention 창(기본 7일)으로 물리적으로 줄어들며, 그 이전 이력은 PG `lag_audit.usage_events`에 있으며 [관리 앱](#관리-앱)의 감사 검색이나 Grafana로 조회합니다.
 
 ## 운영 및 협업 문서
 
