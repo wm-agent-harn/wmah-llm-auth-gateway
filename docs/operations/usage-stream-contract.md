@@ -159,4 +159,4 @@ append 가 실패한 이벤트는 stream 에 없으므로 PG 에도 없다. 그 
 - stream은 **wmah-data sink가 커밋 후 `XTRIM MINID min(checkpoint, now − 7d)`** 로 캡한다(7일은 sink 설정값 `LAG_SINK_RETENTION_DAYS`). 오래된 entry의 소멸은 정상 동작이며, 전체 이력은 PG `lag_audit.usage_events`(무기한)와 Grafana에서 조회한다.
 - 트림 기준은 **entry-id(= XADD 시각, Redis 서버 시계)**이지 `occurred_at`(gateway 호스트 시계)이 아니다.
 - 미복제 entry는 절대 트림되지 않는다(threshold의 checkpoint 하한). gateway는 트림 로직을 갖지 않는다 — 이 레포에 XTRIM 추가 금지.
-- 결과적으로 `/admin/usage`는 **최근 retention 창(기본 7일) 실시간 조회면**으로 격하된다 (전체 스캔 구현이므로 창이 물리적으로 줄어든다 — #4 참조).
+- 결과적으로 `/admin/usage`는 **최근 retention 창(기본 7일) 실시간 조회면**으로 격하된다 (stream에 남은 entry만 읽으므로 창이 물리적으로 줄어든다 — #4 참조). 조회는 stream 끝에서부터 거꾸로 읽어 조건에 맞는 최신 `limit`개를 모으면 멈추고, 응답은 오래된 순이다(#111).

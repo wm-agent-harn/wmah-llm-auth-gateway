@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -12,6 +13,8 @@ from redis.asyncio import Redis
 
 
 CANONICAL_EMPTY_PROJECT = ""
+# How many stream entries one read of a usage query takes.
+QUERY_BATCH_SIZE = 500
 
 
 class UsageEventKind(StrEnum):
@@ -316,13 +319,17 @@ class RedisUsageStore:
         project: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, object | str | int | None]]:
-        entries = await self._redis.xrange(self._stream_key)
+        """The newest `limit` events that match every filter given, oldest of them first.
+
+        The stream is read backwards from its end, a batch at a time, until `limit` events
+        match or it is exhausted, so the latest events are never the ones cut off (#111).
+        """
         target_owner = owner if owner is not None else subject_id
         target_team = team if team is not None else subject_type
         target_project_key = canonical_project_key(project) if project is not None else None
 
-        filtered: list[dict[str, object | str | int | None]] = []
-        for entry_id, fields in entries:
+        matched: list[dict[str, object | str | int | None]] = []
+        async for entry_id, fields in self._newest_first():
             event = _normalize_event(entry_id, fields)
             if event_kind is not None and event["event_kind"] != event_kind:
                 continue
@@ -336,8 +343,21 @@ class RedisUsageStore:
                 continue
             if target_project_key is not None and canonical_project_key(event.get("project")) != target_project_key:
                 continue
-            filtered.append(event)
-        return filtered[:limit]
+            matched.append(event)
+            if len(matched) == limit:
+                break
+        matched.reverse()
+        return matched
+
+    async def _newest_first(self) -> AsyncIterator[tuple[str, dict[str, str]]]:
+        end = "+"
+        while entries := await self._redis.xrevrange(
+            self._stream_key, max=end, count=QUERY_BATCH_SIZE
+        ):
+            for entry in entries:
+                yield entry
+            # Exclusive: the next batch starts below the last entry read.
+            end = f"({entries[-1][0]}"
 
 
 def canonical_project_key(project: str | None) -> str:

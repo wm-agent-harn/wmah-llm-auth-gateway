@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 
 from llm_auth_gateway.usage import (
+    QUERY_BATCH_SIZE,
     RedisUsageStore,
     UsageEvent,
     UsageEventKind,
@@ -11,11 +12,22 @@ from llm_auth_gateway.usage import (
 
 
 class FakeRedis:
+    """XREVRANGE over fixed entries whose ids are `<n>-0`, oldest first."""
+
     def __init__(self, entries: list[tuple[str, dict[str, str]]]) -> None:
         self._entries = entries
+        self.reads = 0
 
-    async def xrange(self, _stream_key: str):
-        return self._entries
+    async def xrevrange(self, _stream_key: str, max: str = "+", *, count: int):
+        self.reads += 1
+        newest_first = self._entries[::-1]
+        if max != "+":
+            assert max.startswith("("), "an inclusive bound would repeat the last entry read"
+            before = int(max.removeprefix("(").partition("-")[0])
+            newest_first = [
+                entry for entry in newest_first if int(entry[0].partition("-")[0]) < before
+            ]
+        return newest_first[:count]
 
 
 async def _query_with_mixed_feed() -> None:
@@ -110,3 +122,33 @@ async def _query_with_mixed_feed() -> None:
 
 def test_query_filters_action_across_mixed_feed() -> None:
     asyncio.run(_query_with_mixed_feed())
+
+
+def _attempts(count: int) -> list[tuple[str, dict[str, str]]]:
+    fields = UsageEvent(
+        correlation_id="corr",
+        route="/v1/chat/completions",
+        phase=UsageEventPhase.ATTEMPT,
+        kid="lag_kid",
+    ).to_redis_fields()
+    return [(f"{number}-0", fields) for number in range(1, count + 1)]
+
+
+def test_a_query_stops_reading_once_it_has_the_newest_limit_matches() -> None:
+    redis = FakeRedis(_attempts(3 * QUERY_BATCH_SIZE))
+    newest = 3 * QUERY_BATCH_SIZE
+
+    events = asyncio.run(RedisUsageStore(redis, "lagtest").query(limit=2))
+
+    assert [event["id"] for event in events] == [f"{newest - 1}-0", f"{newest}-0"]
+    assert redis.reads == 1
+
+
+def test_a_query_with_no_match_ends_at_the_start_of_the_stream() -> None:
+    # A whole number of batches: only an empty read tells that the stream has ended.
+    redis = FakeRedis(_attempts(2 * QUERY_BATCH_SIZE))
+
+    events = asyncio.run(RedisUsageStore(redis, "lagtest").query(kid="unknown"))
+
+    assert events == []
+    assert redis.reads == 3
