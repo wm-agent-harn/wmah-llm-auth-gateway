@@ -487,8 +487,8 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 |---|---|
 | Static/import | `uv run python -m compileall src tests` |
 | Unit | `uv run pytest tests/unit -q` |
-| Redis integration | `uv run pytest tests/integration -q` |
-| Security | `uv run pytest tests/security -q` |
+| Redis integration | `LAG_TEST_REQUIRE_REDIS=1 uv run pytest tests/integration -q` |
+| Security | `LAG_TEST_REQUIRE_REDIS=1 uv run pytest tests/security -q` |
 | Provider E2E | `uv run pytest tests/e2e -q` |
 | 관리 앱 감사(PG) | `LAG_ADMIN_REQUIRE_PG=1 uv run pytest tests/integration -q` |
 | 관리 앱 UI | `cd admin-ui && npm ci && npm run build && npm test` |
@@ -498,7 +498,8 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
 없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다. 단 `tests/integration/test_console_no_store.py`는
 Redis를 `REPLICAOF`로 강등하는 시험이 있어(서버 전체가 바뀝니다) 두 변수와 관계없이 **언제나 직접 띄운 컨테이너**를
-쓰므로 Docker가 필요하고, Docker가 없으면 `AC-6 BLOCKED`로 SKIP합니다.
+쓰므로 Docker가 필요합니다. `tests/security`의 일부(secret 누출 검사 등)도 같은 Redis를 씁니다. 컨테이너를 띄우지 못하면 `AC-6 BLOCKED`로 **SKIP하고 종료 코드는 0**입니다 —
+`LAG_TEST_REQUIRE_REDIS=1`이 그 SKIP을 실패로 바꿉니다. 검증 기록에는 이 스위치를 켠 결과를 적습니다.
 
 관리 앱의 감사 검색 테스트와 브라우저 E2E는 `wmah-data`의 `V003__lag_audit_schema.sql`을
 형제 체크아웃(`../wmah-data/migration`) 또는 `WMAH_DATA_MIGRATION_DIR`에서 읽습니다. 그 파일이나
