@@ -101,7 +101,7 @@ export function IssueKeyDialog({
                 · {issued.team} · 남은 {issued.remaining_days}일
               </>
             ) : (
-              "owner·team·project 가 같은 활성 키는 하나뿐입니다."
+              "owner·team·project 조합당 활성 키 1개"
             )}
           </DialogDescription>
         </DialogHeader>
@@ -153,8 +153,7 @@ export function IssueKeyDialog({
                   }
                 />
                 <FieldDescription>
-                  {MIN_TTL_DAYS}~{MAX_TTL_DAYS}일. 비우면 {DEFAULT_TTL_DAYS}
-                  일입니다.
+                  {MIN_TTL_DAYS}~{MAX_TTL_DAYS}일 · 기본값 {DEFAULT_TTL_DAYS}일
                 </FieldDescription>
               </Field>
             </FieldGroup>

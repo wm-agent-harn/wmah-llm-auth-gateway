@@ -215,7 +215,7 @@ function KeyDetails({
           >
             최근 기록{" "}
             <span className="font-normal">
-              (최근 {KEY_HISTORY_DAYS}일, 최대 {KEY_HISTORY_LIMIT}건)
+              {KEY_HISTORY_DAYS}일 · 최대 {KEY_HISTORY_LIMIT}건
             </span>
           </h3>
           <KeyHistory key={item.kid} kid={item.kid} />
@@ -260,8 +260,8 @@ function KeyDetails({
         description={
           <>
             <span className="font-mono wrap-anywhere">{item.kid}</span> (
-            {item.owner} · {item.team}) 를 폐기합니다. 폐기한 키는 되돌릴 수
-            없고 즉시 인증에 실패합니다.
+            {item.owner} · {item.team}) 키를 폐기합니다. 즉시 차단되며 되돌릴 수
+            없습니다.
           </>
         }
         confirmLabel="키 폐기"
@@ -284,11 +284,7 @@ function Lineage({
 }) {
   const { previous, next } = keyLineage(item, keys)
   if (previous === null && next === null) {
-    return (
-      <p className="text-sm text-muted-foreground">
-        재발급으로 이어진 키가 없습니다.
-      </p>
-    )
+    return <p className="text-sm text-muted-foreground">재발급 이력 없음</p>
   }
   return (
     <ol className="flex flex-col">
@@ -379,7 +375,7 @@ function KeyHistory({ kid }: { kid: string }) {
         className="flex items-center gap-2 text-sm text-muted-foreground"
       >
         <Spinner aria-hidden="true" />
-        기록을 불러오는 중
+        불러오는 중
       </p>
     )
   }
@@ -388,7 +384,7 @@ function KeyHistory({ kid }: { kid: string }) {
   if (events.length === 0) {
     return (
       <p role="status" className="text-sm text-muted-foreground">
-        최근 {KEY_HISTORY_DAYS}일 동안 기록이 없습니다.
+        기록 없음
       </p>
     )
   }
@@ -411,9 +407,7 @@ function KeyHistory({ kid }: { kid: string }) {
         ))}
       </ul>
       {history.data.next_cursor !== null && (
-        <p className="text-xs text-muted-foreground">
-          더 이전 기록은 감사 화면에서 키로 거르세요.
-        </p>
+        <p className="text-xs text-muted-foreground">이전 기록: 감사 화면</p>
       )}
     </>
   )

@@ -67,7 +67,7 @@ function Figure({
       <dt className="text-[0.8rem] text-muted-foreground">{label}</dt>
       <dd
         className={cn(
-          "text-[1.625rem] leading-8 font-semibold tabular-nums",
+          "text-[1.625rem] leading-8 font-semibold",
           warn && value !== null && value > 0 && "text-status-warn"
         )}
       >
@@ -131,7 +131,7 @@ export function KeysView() {
         <Figure value={figures?.active ?? null} label="활성" />
         <Figure
           value={figures?.expiringSoon ?? null}
-          label={`${EXPIRING_SOON_DAYS}일 안에 만료`}
+          label={`${EXPIRING_SOON_DAYS}일 내 만료`}
           warn
         />
         <Figure
@@ -151,8 +151,8 @@ export function KeysView() {
         {/* What the figures above and the table below both count. */}
         {list.isSuccess && (
           <p id={figuresId} className="text-[0.8rem] text-muted-foreground">
-            {filtered ? "필터를 적용한 목록" : "전체 목록"}{" "}
-            <span data-testid="key-count">{keys.length}</span>개 기준
+            {filtered ? "필터 결과" : "전체"}{" "}
+            <span data-testid="key-count">{keys.length}</span>개
           </p>
         )}
       </div>
@@ -166,14 +166,12 @@ export function KeysView() {
               className="flex items-center gap-1.5 text-sm text-status-warn"
             >
               <TriangleAlertIcon aria-hidden="true" className="size-4" />
-              시간 초과, 연결 실패, DB 권한 없음, 테이블 없음 등으로 감사 DB
-              에서 마지막 사용 시각을 읽지 못했습니다. 키 목록은 Redis 에서 읽은
-              그대로이며, 원인은 관리 앱 로그에서 확인할 수 있습니다.
+              마지막 사용 조회 실패 · 감사 DB 확인 필요
             </p>
           )}
           {keys.length === 0 ? (
             <p role="status" className="text-sm text-muted-foreground">
-              {filtered ? "필터에 맞는 키가 없습니다." : "키가 없습니다."}
+              {filtered ? "일치하는 키 없음" : "키 없음"}
             </p>
           ) : (
             <>
@@ -208,8 +206,7 @@ export function KeysView() {
                 data-testid="last-used-limits"
                 className="text-xs text-muted-foreground"
               >
-                마지막 사용은 적재 주기만큼(분 단위) 늦게 보일 수 있습니다. 감사
-                DB 가 생기기 전에만 쓴 키는 '기록 없음'으로 보입니다.
+                마지막 사용: 수 분 지연 · 감사 DB 도입 전 사용은 기록 없음
               </p>
             </>
           )}
@@ -268,9 +265,11 @@ function KeyRow({
         >
           {item.kid}
         </button>
-        <span className="block text-xs text-muted-foreground">
-          {item.label ?? "라벨 없음"}
-        </span>
+        {item.label !== null && (
+          <span className="block text-xs text-muted-foreground">
+            {item.label}
+          </span>
+        )}
       </TableCell>
       <TableCell>
         {item.owner}

@@ -141,10 +141,7 @@ export function AccountsView() {
   const accounts = list.data?.accounts ?? []
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader
-        title="콘솔 계정"
-        description="개발자 콘솔(/console) 사용자 계정입니다. 퇴사나 이동 때는 삭제 대신 오프보딩을 쓰세요. 오프보딩은 그 사람의 활성 키까지 폐기합니다."
-      >
+      <PageHeader title="콘솔 계정">
         <RefreshButton
           onRefresh={() => list.refetch()}
           fetching={list.isFetching}
@@ -168,11 +165,11 @@ export function AccountsView() {
           <CircleCheckIcon />
           <AlertTitle>{offboarded.username} 오프보딩 완료</AlertTitle>
           <AlertDescription>
-            계정을 삭제했고, 활성 키{" "}
+            활성 키{" "}
             <span data-testid="offboard-revoked-count">
               {offboarded.revoked_kids.length}
             </span>
-            개를 폐기했습니다
+            개 폐기
             {offboarded.revoked_kids.length > 0 && (
               <>
                 :{" "}
@@ -181,8 +178,7 @@ export function AccountsView() {
                 </span>
               </>
             )}
-            . 키 화면에서 owner {offboarded.username} 의 활성 키가 0개인지
-            확인하세요.
+            . 키 화면에서 {offboarded.username}의 활성 키가 0개인지 확인하세요.
           </AlertDescription>
         </Alert>
       )}
@@ -195,7 +191,7 @@ export function AccountsView() {
             tabIndex={-1}
             className="text-sm text-muted-foreground outline-none"
           >
-            <span data-testid="account-count">{accounts.length}</span>개
+            전체 <span data-testid="account-count">{accounts.length}</span>개
           </p>
           {accounts.length > 0 && (
             <div className="card-surface">
@@ -260,8 +256,8 @@ export function AccountsView() {
         description={
           <>
             <span className="font-mono">{offboarding?.username}</span> (
-            {offboarding?.team}) 이 owner 인 활성 키를 모두 폐기하고 계정을
-            삭제합니다. 되돌릴 수 없습니다.
+            {offboarding?.team}) 활성 키를 모두 폐기하고 계정을 삭제합니다.
+            되돌릴 수 없습니다.
           </>
         }
         confirmLabel="오프보딩"
@@ -276,8 +272,7 @@ export function AccountsView() {
         description={
           <>
             <span className="font-mono">{deleting?.username}</span> 계정만
-            삭제합니다. 이 사람이 owner 인 키는 그대로 살아 있습니다 — 사람이
-            떠나는 경우라면 오프보딩을 쓰세요.
+            삭제하고 키는 유지합니다. 퇴사자는 오프보딩을 사용하세요.
           </>
         }
         confirmLabel="계정 삭제"

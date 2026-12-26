@@ -24,16 +24,16 @@ const MS_PER_DAY = 24 * MS_PER_HOUR
 // than any period another spec reads). 20 days is "2주 전" whole; 9 days would read "1주 전".
 const USED_DAYS_AGO = 20
 const REFUSED_DAYS_AGO = 9
-// The line under the key table that states 마지막 사용's two limits, word for word.
+// The line under the key table that states 마지막 사용's two limits, word for word: 기록 없음 is
+// not "never used", which an operator about to revoke a key has to know.
 const LAST_USED_LIMITS =
-  "마지막 사용은 적재 주기만큼(분 단위) 늦게 보일 수 있습니다. 감사 DB 가 생기기 전에만 쓴 키는 '기록 없음'으로 보입니다."
+  "마지막 사용: 수 분 지연 · 감사 DB 도입 전 사용은 기록 없음"
 // The line over the key table when last use could not be read, and the audit screen's notice
 // for the same database, word for word: neither says only that it was unreachable.
-const LAST_USED_UNAVAILABLE =
-  "시간 초과, 연결 실패, DB 권한 없음, 테이블 없음 등으로 감사 DB 에서 마지막 사용 시각을 읽지 못했습니다. 키 목록은 Redis 에서 읽은 그대로이며, 원인은 관리 앱 로그에서 확인할 수 있습니다."
+const LAST_USED_UNAVAILABLE = "마지막 사용 조회 실패 · 감사 DB 확인 필요"
 const AUDIT_UNREADABLE_TITLE = "감사 DB 를 읽을 수 없습니다"
 const AUDIT_UNREADABLE_DETAIL =
-  "연결 실패, 관리 앱 DB role 의 읽기 권한 없음, 테이블 없음 등으로 PostgreSQL lag_audit 을 읽지 못했습니다. 관리 앱 로그에서 원인을 확인하세요."
+  "DB 연결, 읽기 권한, 테이블을 확인하세요. 원인은 관리 앱 로그에 있습니다."
 // The table the app's audit reads select from (wmah-data V003).
 const AUDIT_TABLE = "lag_audit.usage_events"
 // The desktop width the header is checked at: the actions sit at the right of the title.
@@ -340,8 +340,7 @@ test("the key list shows when each key last served a call: how long ago, or 기�
   // The two limits, said once, in one muted line under the table.
   const limits = page.getByTestId("last-used-limits")
   await expect(limits).toHaveText(LAST_USED_LIMITS)
-  await expect(page.getByText(/적재 주기만큼\(분 단위\)/)).toHaveCount(1)
-  await expect(page.getByText(/감사 DB 가 생기기 전에만/)).toHaveCount(1)
+  await expect(page.getByText(LAST_USED_LIMITS)).toHaveCount(1)
   const table = (await page
     .getByRole("region", { name: "키 표" })
     .boundingBox())!

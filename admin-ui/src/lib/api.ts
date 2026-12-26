@@ -117,13 +117,13 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "network",
         "서버에 연결할 수 없습니다",
-        "관리 앱 프로세스와 앞단 프록시 경로를 확인하세요."
+        "관리 앱과 프록시 상태를 확인하세요."
       )
     case "unauthenticated":
       return make(
         "unauthenticated",
         "로그인이 필요합니다",
-        "세션이 없거나 만료되었습니다."
+        "세션이 만료되었습니다."
       )
     case "invalid_credentials":
       return make(
@@ -135,43 +135,39 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "locked",
         "로그인이 잠겼습니다",
-        "이 이름으로 실패가 많아 잠시 잠겼습니다. 기다리는 동안에도 bearer /admin/* 로 업무를 계속할 수 있습니다."
+        "로그인 실패가 반복되었습니다. 잠금이 풀린 뒤 다시 시도하세요."
       )
     case "csrf_token_invalid":
       return make(
         "csrf",
-        "보안 토큰이 맞지 않아 요청이 거부되었습니다",
-        "다른 탭에서 다시 로그인했을 수 있습니다. 세션을 다시 읽어 토큰을 갱신했으니 같은 작업을 다시 시도하세요."
+        "요청이 거부되었습니다",
+        "보안 토큰을 갱신했습니다. 다시 시도하세요."
       )
     case "busy":
       return make(
         "busy",
-        "비밀번호 처리가 몰려 있습니다",
-        "잠시 후 다시 시도하세요. 아무것도 바뀌지 않았습니다."
+        "요청이 많습니다",
+        "변경된 내용은 없습니다. 잠시 후 다시 시도하세요."
       )
     case "redis_unavailable":
       return make(
         "unavailable",
         "Redis 에 연결할 수 없습니다",
-        "확인된 Redis master 가 없습니다. 잠시 후 다시 시도하세요."
+        "잠시 후 다시 시도하세요."
       )
     case "audit_database_unavailable":
       return make(
         "unavailable",
         "감사 DB 를 읽을 수 없습니다",
-        "연결 실패, 관리 앱 DB role 의 읽기 권한 없음, 테이블 없음 등으로 PostgreSQL lag_audit 을 읽지 못했습니다. 관리 앱 로그에서 원인을 확인하세요."
+        "DB 연결, 읽기 권한, 테이블을 확인하세요. 원인은 관리 앱 로그에 있습니다."
       )
     case "audit_reads_busy":
-      return make(
-        "busy",
-        "그래프 조회가 몰려 있습니다",
-        "감사 DB 에 동시에 실행 중인 그래프 조회가 많습니다. 잠시 후 다시 조회하세요. 표 조회는 이 제한을 받지 않습니다."
-      )
+      return make("busy", "그래프 조회가 많습니다", "잠시 후 새로고침하세요.")
     case "audit_query_timeout":
       return make(
         "timeout",
-        "조회가 제한 시간 안에 끝나지 않았습니다",
-        "PostgreSQL 이 이 기간을 다 읽기 전에 조회를 취소했습니다. 기간을 줄여 다시 조회하세요."
+        "조회 시간이 초과되었습니다",
+        "기간을 줄여 다시 조회하세요."
       )
     case "key_not_found":
       return make(
@@ -189,7 +185,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "conflict",
         "같은 범위에 활성 키가 이미 있습니다",
-        "owner·team·project 가 같은 활성 키는 하나뿐입니다. 기존 키를 재발급하거나 폐기하세요."
+        "기존 키를 재발급하거나 폐기하세요."
       )
     case "revoked_key":
     case "expired_key":
@@ -197,7 +193,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "conflict",
         "활성 키만 재발급할 수 있습니다",
-        `이 키의 상태는 ${code.replace(/_key$/, "")} 입니다. 목록을 새로고침하세요.`
+        `현재 상태: ${code.replace(/_key$/, "")}. 목록을 새로고침하세요.`
       )
     case "account_exists":
       return make(
@@ -209,27 +205,27 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "invalid",
         "지원하지 않는 요청 형식 (415)",
-        `로그인은 ${JSON_MEDIA_TYPE} 로 보내야 합니다. UI 버그이니 보고하세요.`
+        `로그인 요청이 ${JSON_MEDIA_TYPE} 이 아닙니다. 화면 오류이니 관리자에게 알리세요.`
       )
     case "host_not_allowed":
       return make(
         "invalid",
-        "이 주소로는 관리 앱에 닿을 수 없습니다",
-        "nginx 가 Host 를 관리 앱의 루프백 주소로 바꿔 전달해야 합니다."
+        "허용되지 않은 주소입니다",
+        "프록시의 Host 설정을 확인하세요."
       )
     case "period_needs_utc_offset":
     case "period_empty":
       return make(
         "invalid",
         "기간이 올바르지 않습니다",
-        "시작이 끝보다 앞서야 합니다."
+        "시작이 종료보다 앞서야 합니다."
       )
     case "offboard_incomplete": {
       const revoked = stringList(body.revoked_kids)
       const remaining = stringList(body.remaining_kids)
       const next =
         body.account_deleted === true
-          ? "계정은 삭제됐습니다. 남은 키는 직접 폐기하세요."
+          ? "계정은 삭제됐습니다. 남은 키를 폐기하세요."
           : "계정은 남아 있습니다. 오프보딩을 다시 시도하세요."
       return make(
         "incomplete",
@@ -330,7 +326,7 @@ export type Period = { since: string; until: string }
 export function localInputToIso(value: string): string {
   const instant = new Date(value)
   if (value.trim() === "" || Number.isNaN(instant.getTime())) {
-    throw new RangeError("기간의 시작과 끝을 모두 입력하세요")
+    throw new RangeError("시작과 종료를 모두 입력하세요")
   }
   return instant.toISOString()
 }

@@ -72,8 +72,8 @@ export function ResetPasswordDialog({
           <DialogTitle>비밀번호 리셋</DialogTitle>
           <DialogDescription>
             {reset
-              ? `${reset.username} — 이 임시 비밀번호를 사용자에게 전달하세요.`
-              : `${target?.username} 의 비밀번호를 임시 비밀번호로 바꿉니다. 지금 비밀번호와 열린 콘솔 세션은 더 이상 쓸 수 없습니다.`}
+              ? `${reset.username} · 사용자에게 전달`
+              : `${target?.username} · 임시 비밀번호로 교체합니다. 현재 비밀번호와 콘솔 세션은 즉시 차단됩니다.`}
           </DialogDescription>
         </DialogHeader>
         {error !== null && <ErrorAlert error={error} />}

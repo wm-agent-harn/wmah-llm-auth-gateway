@@ -33,7 +33,7 @@ export function OneTimeValue({
     try {
       await navigator.clipboard.writeText(value)
       setCopied(true)
-      toast.add({ title: "클립보드에 복사했습니다", type: "success" })
+      toast.add({ title: "복사됨", type: "success" })
     } catch (caught) {
       setCopied(false)
       setCopyError(caught instanceof Error ? caught.message : String(caught))
@@ -52,13 +52,12 @@ export function OneTimeValue({
       <Alert data-testid="one-time-warning">
         <TriangleAlertIcon />
         <AlertDescription>
-          {label}은 지금 한 번만 표시됩니다. 이 창을 닫거나 화면을 벗어나면 다시
-          볼 수 없습니다.
+          한 번만 표시됩니다. 창을 닫으면 다시 볼 수 없습니다.
         </AlertDescription>
       </Alert>
       {copyError !== null && (
         <p role="alert" className="text-sm text-destructive">
-          복사하지 못했습니다: {copyError}
+          복사 실패: {copyError}
         </p>
       )}
       <div className="flex justify-end">

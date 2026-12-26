@@ -4,13 +4,7 @@ import { KeyRoundIcon } from "lucide-react"
 import { ErrorAlert } from "@/components/error-alert"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card"
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
@@ -18,7 +12,7 @@ import { useSessionContext, type SignedOutReason } from "@/session"
 
 const REASON_NOTICE: Record<SignedOutReason, string | null> = {
   initial: null,
-  expired: "세션이 만료되었거나 거부되었습니다. 다시 로그인하세요.",
+  expired: "세션이 만료되었습니다. 다시 로그인하세요.",
   "signed-out": "로그아웃했습니다.",
 }
 
@@ -58,9 +52,6 @@ export function LoginView({ reason }: { reason: SignedOutReason }) {
           <CardTitle>
             <h1 className="text-lg font-semibold">운영자 로그인</h1>
           </CardTitle>
-          <CardDescription>
-            관리 앱 운영자 계정으로 로그인하세요.
-          </CardDescription>
         </CardHeader>
         <CardContent>
           <form onSubmit={submit} className="flex flex-col gap-4">
