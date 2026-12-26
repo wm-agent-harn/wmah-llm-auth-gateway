@@ -30,6 +30,7 @@ import {
 // The seeded rows (seed.ts): 8 inside the last day, 9 inside the last week.
 const ROWS_LAST_DAY = 8
 const ROWS_LAST_WEEK = 9
+const HOURS_LAST_DAY = 24
 const MS_PER_HOUR = 3_600_000
 // A typed period starting at 03:30: inside the six-hour bucket that starts at 00:00, so its
 // first column, narrowed, holds the hours 03:00, 04:00 and 05:00.
@@ -150,7 +151,8 @@ test("the audit screen opens on the last day, already searched: one search and o
   await expect(
     page.getByRole("button", { name: AUDIT_OPENING_PRESET })
   ).toHaveAttribute("aria-pressed", "true")
-  await expect(page.getByRole("button", { name: "검색" })).toBeEnabled()
+  // A preset is searched as it is picked: there is nothing to submit.
+  await expect(page.getByRole("button", { name: "검색" })).toHaveCount(0)
   // Each read once: nothing sends the opening search a second time.
   await settle(page)
   const searches = sentTo(traffic, AUDIT_PATH)
@@ -188,7 +190,7 @@ test("a failed proxy outcome wears the warn badge; a success stays plain text", 
   )
 })
 
-test("an incomplete period cannot be searched; a new period searches the seeded rows by it", async ({
+test("an incomplete period cannot be searched; a preset is searched at once, a typed period by 검색", async ({
   page,
   lane,
   traffic,
@@ -209,17 +211,17 @@ test("an incomplete period cannot be searched; a new period searches the seeded 
   // Typed by hand, a period with one end missing sends nothing.
   const search = page.getByRole("button", { name: "검색" })
   await page.getByRole("button", { name: "직접 지정" }).click()
-  await page.getByLabel("until (이전, 제외)").fill("")
+  await page.getByLabel("종료").fill("")
   await expect(search).toBeDisabled()
   const opened = sentTo(traffic, AUDIT_PATH).length
   await settle(page)
   expect(sentTo(traffic, AUDIT_PATH)).toHaveLength(opened)
 
   await page.getByRole("button", { name: "최근 7일" }).click()
-  await search.click()
   await expect(page.getByTestId("audit-row-count")).toHaveText(
     String(ROWS_LAST_WEEK)
   )
+  await expect(search).toHaveCount(0)
 
   // A typed period that starts inside a six-hour bucket (03:30 of a week ago): from the
   // keyboard, its first column narrows to 03:30–06:00, whose hourly columns start at 03:00.
@@ -229,9 +231,9 @@ test("an incomplete period cannot be searched; a new period searches the seeded 
   since.setDate(since.getDate() - 7)
   since.setHours(TYPED_SINCE_HOUR, TYPED_SINCE_MINUTE, 0, 0)
   await page.getByRole("button", { name: "직접 지정" }).click()
-  await page.getByLabel("since (이후, 포함)").fill(localInput(since))
+  await page.getByLabel("시작").fill(localInput(since))
   await page
-    .getByLabel("until (이전, 제외)")
+    .getByLabel("종료")
     .fill(localInput(new Date(Date.now() + MS_PER_HOUR)))
   // Until this period's histogram arrives, the last week's stays on screen as a placeholder
   // -- six-hour columns too, but disabled, so a column pressed then narrows nothing (#87).
@@ -306,7 +308,7 @@ test("the audit search filters by actor: alice's admin_ui events only", async ({
   // lands on the results line, since the row that opened it is searched away.
   const before = traffic.requests.length
   await page.locator('[data-row-trigger="s-issue-1"]').click()
-  await page.getByRole("button", { name: "kid 이 값으로 거르기" }).click()
+  await page.getByRole("button", { name: "kid 이 값으로 필터" }).click()
   await expect(page.getByTestId("audit-row-count")).toHaveText(
     String(SEED.aliceAdminEventsOnKid24h)
   )
@@ -406,7 +408,8 @@ test("the usage screen opens on the last week, already read: one summary and one
   await expect(
     page.getByRole("button", { name: USAGE_OPENING_PRESET })
   ).toHaveAttribute("aria-pressed", "true")
-  await expect(page.getByRole("button", { name: "집계" })).toBeEnabled()
+  // A preset is read as it is picked: there is nothing to submit.
+  await expect(page.getByRole("button", { name: "집계" })).toHaveCount(0)
   // Each read once, and the two chart reads stay inside the backend's slots.
   await settle(page)
   const summaries = sentTo(traffic, USAGE_SUMMARY_PATH)
@@ -431,7 +434,6 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
   traffic,
 }) => {
   await signIn(page, lane, "alice", "#/usage")
-  const run = page.getByRole("button", { name: "집계" })
   // The screen opens on the last week, read (#94); what follows is judged by the reads sent
   // after that.
   await expect(page.getByTestId("usage-row-count")).toHaveText(
@@ -440,9 +442,10 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
   await expect(page.getByTestId("key-trend-legend")).toBeVisible()
   await settle(page)
   const opened = Date.now()
+  // Each choice is read as it is picked: the grouping over the week on screen, then the day.
   await page.getByRole("radio", { name: "소유자별" }).check()
+  await expect(page.locator(`tr[data-usage-key="${SEED.owner}"]`)).toBeVisible()
   await page.getByRole("button", { name: "최근 1일" }).click()
-  await run.click()
 
   for (const owner of [SEED.owner, SEED.otherOwner] as const) {
     const row = page.locator(`tr[data-usage-key="${owner}"]`)
@@ -456,10 +459,12 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
       String(SEED.tokens24h[owner])
     )
   }
-  const sent = traffic
-    .apiRequests(opened)
-    .filter((request) => new URL(request.url).pathname === USAGE_SUMMARY_PATH)
-  expect(new URL(sent[0].url).searchParams.get("by")).toBe("owner")
+  const sent = sentTo(traffic, USAGE_SUMMARY_PATH, opened)
+  expect(sent.map((params) => params.get("by"))).toEqual(["owner", "owner"])
+  expect(sent.map(periodHours)).toEqual([
+    USAGE_OPENING_PERIOD_HOURS,
+    HOURS_LAST_DAY,
+  ])
 
   // A success rate under the threshold is named, not only coloured.
   await expect(
@@ -469,7 +474,8 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
     page.locator(`tr[data-usage-key="${SEED.otherOwner}"] [data-low-success]`)
   ).toHaveCount(0)
 
-  // The trend's hourly buckets add up to the same outcomes.
+  // The trend's hourly buckets add up to the same outcomes. One read of each chart, for the
+  // day: the grouping of the rows is no part of what the charts ask.
   await expect(page.getByTestId("trend-requests-total")).toHaveText(
     String(SEED.requests24h[SEED.owner] + SEED.requests24h[SEED.otherOwner])
   )
@@ -493,7 +499,7 @@ test("usage per owner over the period, from the seeded proxy outcomes", async ({
   ).toHaveText([SEED.kid, SEED.otherKid])
 })
 
-test("CSV 내보내기 downloads the audit search on screen: every row and column, not a period only picked", async ({
+test("CSV 내보내기 downloads the audit search on screen: every row and column, not a period only typed", async ({
   page,
   lane,
   traffic,
@@ -532,8 +538,15 @@ test("CSV 내보내기 downloads the audit search on screen: every row and colum
     shown.events.map((event) => event.stream_entry_id)
   )
 
-  // A period picked but not searched is not what the file holds; searched, it is.
-  await page.getByRole("button", { name: "최근 7일" }).click()
+  // A period typed but not searched is not what the file holds; searched, it is.
+  await page.getByRole("button", { name: "직접 지정" }).click()
+  await page
+    .getByLabel("시작")
+    .fill(
+      localInput(
+        new Date(Date.now() - USAGE_OPENING_PERIOD_HOURS * MS_PER_HOUR)
+      )
+    )
   file = await exportCsv(page)
   expect(file.rows).toHaveLength(1 + ROWS_LAST_DAY)
   await page.getByRole("button", { name: "검색" }).click()
@@ -558,7 +571,7 @@ test("CSV 내보내기 downloads the audit search on screen: every row and colum
   }
 })
 
-test("CSV 내보내기 downloads the usage summary on screen: every row, by the grouping last read", async ({
+test("CSV 내보내기 downloads the usage summary on screen: every row, by the grouping on screen", async ({
   page,
   lane,
 }) => {
@@ -580,10 +593,6 @@ test("CSV 내보내기 downloads the usage summary on screen: every row, by the 
     ...byKid.rows.map(summaryLine),
   ])
 
-  // A grouping picked but not read is not what the file holds; read, it is.
-  await page.getByRole("radio", { name: "소유자별" }).check()
-  file = await exportCsv(page)
-  expect(file.name).toMatch(/^lag-usage-by-kid_/)
   const read = page.waitForResponse((response) => {
     const url = new URL(response.url())
     return (
@@ -591,7 +600,7 @@ test("CSV 내보내기 downloads the usage summary on screen: every row, by the 
       url.searchParams.get("by") === "owner"
     )
   })
-  await page.getByRole("button", { name: "집계" }).click()
+  await page.getByRole("radio", { name: "소유자별" }).check()
   const byOwner = (await (await read).json()) as UsageSummary
   file = await exportCsv(page)
   expect(file.name).toMatch(/^lag-usage-by-owner_/)

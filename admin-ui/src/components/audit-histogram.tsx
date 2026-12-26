@@ -11,6 +11,7 @@ import {
   bucketEnd,
   bucketLabel,
   bucketRangeLabel,
+  bucketsKey,
   labelledIndexes,
   narrowPeriod,
   niceCeiling,
@@ -66,6 +67,7 @@ export function AuditHistogram({
   const labelled = labelledIndexes(count, maxXLabels(width))
   const roving = Math.min(focusIndex, Math.max(0, count - 1))
   const ticks = axisTicks(max, true)
+  const drawKey = bucketsKey(points)
 
   React.useEffect(() => {
     if (stale || !refocus.current) return
@@ -119,12 +121,12 @@ export function AuditHistogram({
           건 · {BUCKET_LABELS[bucket]} 단위
         </h2>
         <p className="text-xs text-muted-foreground">
-          막대를 누르면 그 구간으로 기간을 좁혀 다시 검색합니다 · {tz}
+          막대 클릭: 구간 확대 · {tz}
         </p>
       </div>
       <div
         className={cn(
-          "flex gap-2 transition-opacity motion-reduce:transition-none",
+          "flex gap-2 transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) motion-reduce:transition-none",
           fetching && "opacity-50"
         )}
       >
@@ -186,10 +188,14 @@ export function AuditHistogram({
                     className="group relative flex h-full min-w-0 flex-1 cursor-pointer items-end outline-none focus-visible:z-10 focus-visible:ring-2 focus-visible:ring-ring aria-disabled:cursor-progress"
                   >
                     <span
-                      className="block w-full rounded-t-[4px] bg-chart-series group-hover:opacity-80"
-                      style={{
-                        height: point.count > 0 ? `max(2px, ${height}%)` : 0,
-                      }}
+                      key={drawKey}
+                      className="block w-full chart-rise rounded-t-[4px] bg-chart-series transition-[height,opacity] duration-(--motion-moderate) ease-(--motion-ease-standard) group-hover:opacity-80 motion-reduce:transition-none"
+                      style={
+                        {
+                          height: point.count > 0 ? `max(2px, ${height}%)` : 0,
+                          "--at": index / count,
+                        } as React.CSSProperties
+                      }
                     />
                   </button>
                 )
@@ -261,7 +267,7 @@ const HistogramTable = React.memo(function HistogramTable({
         role="region"
         aria-label="구간별 이벤트 표"
         tabIndex={0}
-        className="mt-2 max-h-72 overflow-auto rounded-md border"
+        className="mt-2 max-h-72 overflow-auto rounded-md border [details[open]>&]:appear"
       >
         <table className="w-full text-xs">
           <thead className="sticky top-0 bg-muted text-muted-foreground">

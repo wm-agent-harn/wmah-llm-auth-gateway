@@ -51,7 +51,9 @@ function Root() {
         <AppShell route={route}>
           {/* Keyed by the route so leaving a screen drops its local state — an open
               dialog, and with it a raw key or temporary password it was showing. */}
-          <Screen key={route.name} route={route} />
+          <div key={route.name} className="min-w-0 appear">
+            <Screen route={route} />
+          </div>
         </AppShell>
       )
   }

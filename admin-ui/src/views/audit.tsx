@@ -53,9 +53,10 @@ import {
   EVENT_KIND_LABELS,
   labelOf,
 } from "@/lib/labels"
-import { presetChoice, searchPeriod } from "@/lib/period"
+import { presetChoice } from "@/lib/period"
 import { queryKeys } from "@/lib/query"
 import { browserTimeZone } from "@/lib/time-zone"
+import { cn } from "@/lib/utils"
 import { useApi } from "@/session"
 
 type Search = { period: Period; filters: AuditFilters }
@@ -102,15 +103,16 @@ export function AuditView() {
   const [filters, setFilters] =
     React.useState<AuditFilters>(EMPTY_AUDIT_FILTERS)
   // The screen opens on the last day, already searched (#94): the search starts out applied,
-  // so it goes out once, with the first render, and no effect sends it again. A filter chip
-  // re-runs the search over the period on screen; a new period needs 검색.
+  // so it goes out once, with the first render, and no effect sends it again. A preset runs
+  // the search as soon as it is picked, and a filter chip re-runs it over the period on
+  // screen; a period typed by hand needs 검색.
   const [applied, setApplied] = React.useState<Search>(() => ({
     period: choice.period,
     filters,
   }))
   const [selected, setSelected] = React.useState<AuditEvent | null>(null)
   const [drawerOpen, setDrawerOpen] = React.useState(false)
-  // The results line: where focus lands when the drawer closes on "이 값으로 거르기",
+  // The results line: where focus lands when the drawer closes on "이 값으로 필터",
   // whose new search replaces the row that opened it.
   const resultsRef = React.useRef<HTMLParagraphElement>(null)
   const focusResults = React.useRef(false)
@@ -125,6 +127,8 @@ export function AuditView() {
       }),
     initialPageParam: null as string | null,
     getNextPageParam: (lastPage) => lastPage.next_cursor,
+    // A new search redraws over the last one, dimmed, as the histogram does.
+    placeholderData: keepPreviousData,
   })
   // Null when the period is too long for any bucket, or the browser's zone has no IANA
   // name: then there is no histogram to ask for.
@@ -149,6 +153,11 @@ export function AuditView() {
     setApplied({ period, filters: applied.filters })
   }
 
+  function pickPeriod(next: PeriodChoice) {
+    setChoice(next)
+    if (next.preset !== null) setApplied({ period: next.period, filters })
+  }
+
   function setFilter(name: keyof AuditFilters, value: string) {
     const next = { ...filters, [name]: value }
     setFilters(next)
@@ -157,25 +166,29 @@ export function AuditView() {
 
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!isPeriodComplete(choice.period)) return
-    // A preset runs up to now, not up to when it was picked.
-    const period = searchPeriod(choice, new Date())
-    setChoice({ ...choice, period })
-    setApplied({ period, filters })
+    if (isPeriodComplete(choice.period))
+      setApplied({ period: choice.period, filters })
+  }
+
+  function refresh() {
+    // A preset runs up to now, not up to when it was picked: a new period is a new search.
+    if (choice.preset !== null) {
+      const now = presetChoice(choice.preset, new Date())
+      if (now.period.until !== applied.period.until) {
+        pickPeriod(now)
+        return
+      }
+    }
+    void search.refetch()
+    if (bucket !== null) void histogram.refetch()
   }
 
   const events = search.data?.pages.flatMap((page) => page.events) ?? []
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader
-        title="감사"
-        description="최신 기록부터 보여 줍니다. Redis 에는 7일 치만 남고, 그보다 오래된 기록은 여기에만 있습니다."
-      >
+      <PageHeader title="감사">
         <RefreshButton
-          onRefresh={() => {
-            void search.refetch()
-            if (bucket !== null) void histogram.refetch()
-          }}
+          onRefresh={refresh}
           fetching={search.isFetching || histogram.isFetching}
         />
         {/* The search on screen, not the fields being edited. */}
@@ -192,7 +205,7 @@ export function AuditView() {
               <PeriodPicker
                 idPrefix="audit"
                 value={choice}
-                onChange={setChoice}
+                onChange={pickPeriod}
               />
             </div>
             <div className="flex flex-col gap-3 border-t pt-4 md:flex-row md:items-start md:justify-between">
@@ -202,14 +215,16 @@ export function AuditView() {
                 values={filters}
                 onChange={setFilter}
               />
-              <Button
-                type="submit"
-                disabled={!isPeriodComplete(choice.period)}
-                className="self-start pointer-coarse:h-11"
-              >
-                <SearchIcon data-icon="inline-start" />
-                검색
-              </Button>
+              {choice.preset === null && (
+                <Button
+                  type="submit"
+                  disabled={!isPeriodComplete(choice.period)}
+                  className="self-start pointer-coarse:h-11"
+                >
+                  <SearchIcon data-icon="inline-start" />
+                  검색
+                </Button>
+              )}
             </div>
           </form>
         </CardContent>
@@ -234,18 +249,25 @@ export function AuditView() {
         tabIndex={-1}
         className="text-sm text-muted-foreground outline-none"
       >
-        {search.isPending && "검색 중…"}
-        {search.isSuccess && (
+        {(search.isPending || search.isPlaceholderData) && "검색 중…"}
+        {search.isSuccess && !search.isPlaceholderData && (
           <>
-            <span data-testid="audit-row-count">{events.length}</span>건 표시
-            {search.hasNextPage ? " · 더 있음" : " · 끝"}
+            <span data-testid="audit-row-count">{events.length}</span>건
+            {search.hasNextPage && " · 더 있음"}
           </>
         )}
       </p>
       {search.isSuccess && (
         <>
           {events.length > 0 && (
-            <div className="card-surface">
+            <div
+              className={cn(
+                "card-surface transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) motion-reduce:transition-none",
+                (search.isPlaceholderData ||
+                  (search.isFetching && !search.isFetchingNextPage)) &&
+                  "opacity-50"
+              )}
+            >
               <Table scrollLabel="감사 이벤트 표">
                 <TableHeader>
                   <TableRow>
@@ -354,7 +376,11 @@ export function AuditView() {
             focusResults.current = false
             return resultsRef.current
           }
-          return selected === null ? null : rowTrigger(selected.stream_entry_id)
+          // A new search may have replaced the row while its drawer was open.
+          return (
+            (selected && rowTrigger(selected.stream_entry_id)) ??
+            resultsRef.current
+          )
         }}
         onFilter={(name, value) => {
           focusResults.current = true

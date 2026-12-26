@@ -98,8 +98,8 @@ export function ReissueKeyDialog({
             ) : (
               <>
                 <span className="font-mono">{target?.kid}</span> (
-                {target?.owner} · {target?.team}) 를 새 키로 바꿉니다. 기존 키는
-                즉시 쓸 수 없게 됩니다.
+                {target?.owner} · {target?.team}) 키를 교체합니다. 기존 키는
+                즉시 차단됩니다.
               </>
             )}
           </DialogDescription>
@@ -126,9 +126,7 @@ export function ReissueKeyDialog({
                 placeholder="기존 발급 기간"
                 onChange={(event) => setTtlDays(event.target.value)}
               />
-              <FieldDescription>
-                비우면 기존 키가 발급될 때 정한 기간을 지금부터 다시 적용합니다.
-              </FieldDescription>
+              <FieldDescription>기본값: 기존 발급 기간</FieldDescription>
             </Field>
             <DialogFooter>
               <Button

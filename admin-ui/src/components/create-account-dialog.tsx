@@ -79,8 +79,8 @@ export function CreateAccountDialog({
           <DialogTitle>콘솔 계정 생성</DialogTitle>
           <DialogDescription>
             {created
-              ? `${created.username} · ${created.team} — 첫 로그인 때 이 임시 비밀번호를 바꾸게 하세요.`
-              : "개발자 콘솔(/console) 사용자 계정입니다. 관리 앱 운영자 계정과는 별개입니다."}
+              ? `${created.username} · ${created.team} · 첫 로그인 후 비밀번호를 바꾸도록 안내하세요.`
+              : "개발자 콘솔(/console) 로그인용"}
           </DialogDescription>
         </DialogHeader>
         {error !== null && <ErrorAlert error={error} />}

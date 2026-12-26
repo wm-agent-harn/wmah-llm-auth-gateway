@@ -9,6 +9,7 @@ import {
   BUCKET_LABELS,
   bucketLabel,
   bucketRangeLabel,
+  bucketsKey,
   labelledIndexes,
   linePath,
   niceCeiling,
@@ -151,12 +152,12 @@ export function KeyTrends({
           키별 요청 추이
         </h2>
         <p className="text-xs text-muted-foreground">
-          요청 많은 키 {top}개와 나머지 · {BUCKET_LABELS[bucket]} 단위 · {tz}
+          상위 {top}개 키 · {BUCKET_LABELS[bucket]} 단위 · {tz}
         </p>
       </div>
       {lines.length === 0 ? (
         <p role="status" className="text-sm text-muted-foreground">
-          이 기간에 요청한 키가 없습니다.
+          요청 없음
         </p>
       ) : (
         <>
@@ -186,7 +187,7 @@ export function KeyTrends({
             {...handlers}
             className={cn(
               "relative touch-pan-y rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              "transition-opacity motion-reduce:transition-none",
+              "transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) motion-reduce:transition-none",
               fetching && "opacity-50"
             )}
           >
@@ -207,7 +208,7 @@ export function KeyTrends({
                       x={PLOT_LEFT_PX - 6}
                       y={y(tick) + 4}
                       textAnchor="end"
-                      className="fill-muted-foreground text-[11px] tabular-nums"
+                      className="fill-muted-foreground text-[11px]"
                     >
                       {formatCompact(tick)}
                     </text>
@@ -225,22 +226,35 @@ export function KeyTrends({
                           ? "end"
                           : "middle"
                     }
-                    className="fill-muted-foreground text-[11px] tabular-nums"
+                    className="fill-muted-foreground text-[11px]"
                   >
                     {bucketLabel(starts[index], bucket, tz)}
                   </text>
                 ))}
-                {drawOrder.map((line) => (
-                  <path
-                    key={line.key}
-                    d={linePath(xs, line.values.map(y))}
-                    fill="none"
-                    strokeWidth={2}
-                    strokeLinejoin="round"
-                    strokeLinecap="round"
-                    className={STROKE[line.tone]}
-                  />
-                ))}
+                <g key={bucketsKey(series[0].points)} className="chart-reveal">
+                  {drawOrder.map((line) => (
+                    <path
+                      key={line.key}
+                      d={linePath(xs, line.values.map(y))}
+                      fill="none"
+                      strokeWidth={2}
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                      className={STROKE[line.tone]}
+                    />
+                  ))}
+                  {count > 0 &&
+                    drawOrder.map((line) => (
+                      <circle
+                        key={`end-${line.key}`}
+                        cx={xs[count - 1]}
+                        cy={y(line.values[count - 1])}
+                        r={END_DOT_RADIUS_PX}
+                        strokeWidth={2}
+                        className={cn(FILL[line.tone], "stroke-card")}
+                      />
+                    ))}
+                </g>
                 {active !== null && (
                   <line
                     x1={xs[active]}
@@ -252,19 +266,7 @@ export function KeyTrends({
                     shapeRendering="crispEdges"
                   />
                 )}
-                {count > 0 &&
-                  drawOrder.map((line) => (
-                    <circle
-                      key={`end-${line.key}`}
-                      cx={xs[count - 1]}
-                      cy={y(line.values[count - 1])}
-                      r={END_DOT_RADIUS_PX}
-                      strokeWidth={2}
-                      className={cn(FILL[line.tone], "stroke-card")}
-                    />
-                  ))}
                 {active !== null &&
-                  active !== count - 1 &&
                   drawOrder.map((line) => (
                     <circle
                       key={`at-${line.key}`}
@@ -339,7 +341,7 @@ const KeyTrendTable = React.memo(function KeyTrendTable({
         role="region"
         aria-label="키별 요청 표"
         tabIndex={0}
-        className="mt-2 max-h-72 overflow-auto rounded-md border"
+        className="mt-2 max-h-72 overflow-auto rounded-md border [details[open]>&]:appear"
       >
         <table className="w-full text-xs">
           <thead className="sticky top-0 bg-muted text-muted-foreground">

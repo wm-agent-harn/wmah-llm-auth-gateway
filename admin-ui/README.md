@@ -69,7 +69,8 @@ artifacts, and Playwright's `.last-run.json` is left in it.)
 `motion.spec.ts` (both lanes, #90) runs each check twice, with the OS motion setting off and with
 `page.emulateMedia({ reducedMotion: 'reduce' })`, and reads what the page computes: the console
 pauses its dialog and secret panel half way through their entrance, the admin app reads its
-dialog's zoom, a toast's first frame and the button's transition list.
+dialog's zoom, a toast's first frame, the button's transition list, and what a screen, the
+period buttons' fill and the charts' marks run.
 `session-restore.spec.ts` launches the full Chromium build itself, with a profile in a temp
 dir it deletes afterwards, kills it with SIGKILL and searches the profile for a password that
 was shown as text.

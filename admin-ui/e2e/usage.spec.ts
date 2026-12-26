@@ -31,11 +31,10 @@ const SEEDED_HOURS = 31 * HOURS_PER_DAY
 // Every eighth call failed: 12.5%, a high error rate.
 const FAILS_EVERY = 8
 const TOKENS = 98_765
-// The preset lengths, drawn as bars: 1 day by the hour, 7 and 30 days by the day.
-const BAR_PERIODS_DAYS = [1, 7, 30] as const
+// The preset lengths — 1 day by the hour, 7 and 30 days by the day — and one with far more days
+// than labels fit.
+const PERIODS_DAYS = [1, 7, 30, 200] as const
 const WIDTHS = [1280, 1440] as const
-// Longer than a bar per day fits: drawn as a line.
-const LINE_PERIOD_DAYS = 200
 // Sub-pixel layout: boxes closer than this are not touching.
 const EPSILON_PX = 0.5
 
@@ -56,8 +55,8 @@ async function readPeriod(page: Page, days: number): Promise<UsageTimeseries> {
   const until = new Date(Date.now() - PERIOD_END_HOURS_AGO * MS_PER_HOUR)
   const since = new Date(until.getTime() - days * HOURS_PER_DAY * MS_PER_HOUR)
   await page.getByRole("button", { name: "직접 지정" }).click()
-  await page.getByLabel("since (이후, 포함)").fill(localInput(since))
-  await page.getByLabel("until (이전, 제외)").fill(localInput(until))
+  await page.getByLabel("시작").fill(localInput(since))
+  await page.getByLabel("종료").fill(localInput(until))
   const read = page.waitForResponse((response) => {
     const url = new URL(response.url())
     return (
@@ -87,8 +86,8 @@ async function drawn(page: Page, measure: string) {
       [...svg.querySelectorAll(selector)].map(box)
     return {
       plot: box(svg),
-      bars: all("[data-bar]"),
-      values: all("[data-bar-label]"),
+      lines: all('path[fill="none"]'),
+      paths: svg.querySelectorAll("path").length,
       // The x axis: the texts along the bottom edge.
       labels: all("text").filter(
         (text) => text.top > svg.getBoundingClientRect().bottom - 24
@@ -181,34 +180,24 @@ test.describe("over a period of its own", () => {
   })
 
   for (const width of WIDTHS) {
-    test(`bars and their labels stay apart and inside the plot at ${width}px`, async ({
+    test(`every period is drawn as a line inside its plot, its x labels apart, at ${width}px`, async ({
       page,
       lane,
     }) => {
       await page.setViewportSize({ width, height: 900 })
       await signIn(page, lane, "alice", "#/usage")
-      for (const days of BAR_PERIODS_DAYS) {
-        const { points } = await readPeriod(page, days)
-        const used = points.filter((point) => point.requests > 0).length
+      for (const days of PERIODS_DAYS) {
+        await readPeriod(page, days)
         for (const measure of ["requests", "error-rate", "tokens"]) {
           const what = `${days}d ${measure}`
-          const { plot, bars, values, labels } = await drawn(page, measure)
-          if (measure !== "error-rate") expect(bars, what).toHaveLength(used)
-          expectApart(bars, plot, `${what} bar`)
-          expectApart(values, plot, `${what} value`)
+          const { plot, lines, paths, labels } = await drawn(page, measure)
+          expect(lines, `${what} line`).toHaveLength(1)
+          expectApart(lines, plot, `${what} line`)
+          // An amount has a light area under its line; a rate has none.
+          expect(paths, `${what} paths`).toBe(measure === "error-rate" ? 1 : 2)
           expect(labels.length, `${what} x labels`).toBeGreaterThan(1)
           expectApart(labels, plot, `${what} x label`)
         }
-      }
-      // So long that a bar would be thinner than its gap: no bars, a line.
-      await readPeriod(page, LINE_PERIOD_DAYS)
-      for (const measure of ["requests", "error-rate", "tokens"]) {
-        const { plot, bars, labels } = await drawn(page, measure)
-        expect(bars, measure).toHaveLength(0)
-        expectApart(labels, plot, `${measure} x label`)
-        await expect(
-          page.locator(`[data-plot="${measure}"] path[fill="none"]`)
-        ).toHaveCount(1)
       }
     })
   }
@@ -268,7 +257,6 @@ test("the ranking names whose key a kid is from the list the menu already read",
 
   // By owner, the row is the owner already.
   await page.getByRole("radio", { name: "소유자별" }).check()
-  await page.getByRole("button", { name: "집계" }).click()
   await expect(row(listed.owner)).toBeVisible()
   await expect(page.locator('[data-column="holder"]')).toHaveCount(0)
 })

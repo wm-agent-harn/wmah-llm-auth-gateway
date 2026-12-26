@@ -13,7 +13,7 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
     setCopyError(null)
     try {
       await navigator.clipboard.writeText(value)
-      toast.add({ title: "클립보드에 복사했습니다", type: "success" })
+      toast.add({ title: "복사됨", type: "success" })
     } catch (caught) {
       setCopyError(caught instanceof Error ? caught.message : String(caught))
     }
@@ -27,7 +27,7 @@ export function CopyButton({ value, label }: { value: string; label: string }) {
       </Button>
       {copyError !== null && (
         <p role="alert" className="basis-full text-xs text-destructive">
-          복사하지 못했습니다: {copyError}
+          복사 실패: {copyError}
         </p>
       )}
     </>

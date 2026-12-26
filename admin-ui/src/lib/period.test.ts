@@ -10,7 +10,6 @@ import {
   periodLabel,
   presetChoice,
   presetLabel,
-  searchPeriod,
   timeZoneLabel,
 } from "@/lib/period"
 
@@ -44,10 +43,10 @@ describe("periodLabel", () => {
   it("is one line to the minute; the end repeats the year only when it differs", () => {
     expect(
       periodLabel({ since: "2026-12-09T18:40", until: "2026-12-16T00:05" })
-    ).toMatch(/^2026\. 12\. 09\. 18:40부터 12\. 16\. 00:05 전까지 · \S+$/)
+    ).toMatch(/^2026\.12\.09 18:40 – 12\.16 00:05 · \S+$/)
     expect(
       periodLabel({ since: "2025-12-30T00:00", until: "2026-01-02T00:00" })
-    ).toContain("2025. 12. 30. 00:00부터 2026. 01. 02. 00:00 전까지")
+    ).toContain("2025.12.30 00:00 – 2026.01.02 00:00 · ")
   })
 })
 
@@ -66,21 +65,5 @@ describe("presetChoice", () => {
     expect(presetLabel(USAGE_OPENING_PERIOD_HOURS)).toBe("최근 7일")
     expect(PERIOD_PRESETS_HOURS).toContain(AUDIT_OPENING_PERIOD_HOURS)
     expect(PERIOD_PRESETS_HOURS).toContain(USAGE_OPENING_PERIOD_HOURS)
-  })
-})
-
-describe("searchPeriod", () => {
-  const picked = new Date(2026, 11, 3, 9, 0)
-  const submitted = new Date(2026, 11, 3, 9, 40)
-
-  it("a preset runs up to the moment of the search, not of the pick", () => {
-    const choice = { period: lastHours(24, picked), preset: 24 }
-    expect(searchPeriod(choice, submitted)).toEqual(lastHours(24, submitted))
-    expect(searchPeriod(choice, submitted)).not.toEqual(choice.period)
-  })
-
-  it("a range typed by hand is searched as typed", () => {
-    const period = { since: "2026-12-01T00:00", until: "2026-12-02T00:00" }
-    expect(searchPeriod({ period, preset: null }, submitted)).toBe(period)
   })
 })

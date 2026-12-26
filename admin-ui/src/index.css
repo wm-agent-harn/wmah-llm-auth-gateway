@@ -1,9 +1,7 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "@fontsource/ibm-plex-sans-kr/400.css";
-@import "@fontsource/ibm-plex-sans-kr/500.css";
-@import "@fontsource/ibm-plex-sans-kr/600.css";
+@import "pretendard/dist/web/variable/pretendardvariable-dynamic-subset.css";
 @import "@fontsource/ibm-plex-mono/400.css";
 @import "@fontsource/ibm-plex-mono/500.css";
 
@@ -11,9 +9,9 @@
 
 @theme inline {
     --font-heading: var(--font-sans);
-    --font-sans: "IBM Plex Sans KR", system-ui, sans-serif;
+    --font-sans: "Pretendard Variable", system-ui, sans-serif;
     /* Plex Mono holds no Hangul: a Korean label in a monospace field falls to the sans. */
-    --font-mono: "IBM Plex Mono", "IBM Plex Sans KR", ui-monospace, monospace;
+    --font-mono: "IBM Plex Mono", "Pretendard Variable", ui-monospace, monospace;
     --color-status-ok: var(--status-ok);
     --color-status-warn: var(--status-warn);
     --color-status-off: var(--status-off);
@@ -78,6 +76,57 @@
     --motion-ease-entrance: cubic-bezier(0, 0, 0.38, 0.9);
     --motion-fast: 110ms;
     --motion-moderate: 200ms;
+}
+
+/* What arrives on screen after a press. `appear` is a block: a screen, a section opened, a value.
+   A chart's marks come in from the first bucket to the last: bars rise from the base line, each
+   later by `--at`, how far along (0 to 1) it is, and lines are uncovered. Reduced motion keeps
+   the fade and drops the movement, as the dialogs do. */
+@keyframes fade {
+    from {
+        opacity: 0;
+    }
+}
+@keyframes appear {
+    from {
+        opacity: 0;
+        translate: 0 4px;
+    }
+}
+@keyframes chart-rise {
+    from {
+        scale: 1 0;
+    }
+}
+/* The insets below zero leave room for the stroke and the end dots around the lines' box. */
+@keyframes chart-reveal {
+    from {
+        clip-path: inset(-8px 100% -8px -8px);
+    }
+    to {
+        clip-path: inset(-8px);
+    }
+}
+@utility appear {
+    animation: appear var(--motion-moderate) var(--motion-ease-entrance);
+    @media (prefers-reduced-motion: reduce) {
+        animation-name: fade;
+    }
+}
+@utility chart-rise {
+    transform-origin: bottom;
+    animation: chart-rise var(--motion-moderate) var(--motion-ease-entrance)
+        backwards;
+    animation-delay: calc(var(--motion-fast) * var(--at, 0));
+    @media (prefers-reduced-motion: reduce) {
+        animation-name: fade;
+    }
+}
+@utility chart-reveal {
+    animation: chart-reveal var(--motion-moderate) var(--motion-ease-entrance);
+    @media (prefers-reduced-motion: reduce) {
+        animation-name: fade;
+    }
 }
 
 /* Theme "RentalBooking Blue" (#98), light and dark. The Vault admin app uses the same values:

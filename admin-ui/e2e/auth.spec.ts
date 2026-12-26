@@ -59,7 +59,7 @@ test("an expired session sends a read back to sign-in, and says why", async ({
   await page.getByRole("button", { name: "새로고침" }).click()
   await expect(page.getByRole("button", { name: "로그인" })).toBeVisible()
   await expect(page.getByTestId("signed-out-notice")).toHaveText(
-    "세션이 만료되었거나 거부되었습니다. 다시 로그인하세요."
+    "세션이 만료되었습니다. 다시 로그인하세요."
   )
 
   // Signing in again returns to the screen the operator was on.

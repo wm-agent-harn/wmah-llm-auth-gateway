@@ -92,7 +92,7 @@ describe("describeApiError", () => {
     )
     expect(description.title).toBe("감사 DB 를 읽을 수 없습니다")
     expect(description.detail).toBe(
-      "연결 실패, 관리 앱 DB role 의 읽기 권한 없음, 테이블 없음 등으로 PostgreSQL lag_audit 을 읽지 못했습니다. 관리 앱 로그에서 원인을 확인하세요."
+      "DB 연결, 읽기 권한, 테이블을 확인하세요. 원인은 관리 앱 로그에 있습니다."
     )
   })
 
@@ -100,7 +100,7 @@ describe("describeApiError", () => {
     const description = describeApiError(
       new ApiError(504, "audit_query_timeout")
     )
-    expect(description.title).toContain("시간 안에")
+    expect(description.title).toContain("시간이 초과")
     expect(description.detail).toContain("기간을 줄여")
     // Not the database-outage notice: the database answered.
     expect(description.title).not.toBe(
@@ -110,8 +110,8 @@ describe("describeApiError", () => {
 
   it("a chart read refused past the concurrency cap says to retry shortly", () => {
     const description = describeApiError(new ApiError(503, "audit_reads_busy"))
-    expect(description.title).toContain("조회가 몰려")
-    expect(description.detail).toContain("잠시 후 다시")
+    expect(description.title).toContain("그래프 조회")
+    expect(description.detail).toContain("잠시 후 새로고침")
     // Not the password-hashing notice the other 503 busy gets.
     expect(description.title).not.toBe(
       describeApiError(new ApiError(503, "busy")).title

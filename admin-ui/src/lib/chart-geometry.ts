@@ -18,19 +18,19 @@ export const MARKER_RADIUS_PX = 3.5
 const LABEL_GAP_PX = 4
 // Chart text is drawn at this size (text-[11px]).
 const LABEL_FONT_PX = 11
-// How far IBM Plex Sans KR (400) moves on per character, in em: what a digit, the marks of a
-// number or a date, and a Hangul syllable take.
-const DIGIT_EM = 0.6
-const HANGUL_EM = 0.9
+// How far Pretendard (400) moves on per character, in em: what the widest digit, the marks of
+// a number or a date, and a Hangul syllable take.
+const DIGIT_EM = 0.62
+const HANGUL_EM = 0.86
 const MARK_EM: Record<string, number> = {
-  ".": 0.28,
-  ",": 0.28,
-  "/": 0.39,
-  "%": 0.93,
-  " ": 0.24,
+  ".": 0.25,
+  ",": 0.26,
+  "/": 0.33,
+  "%": 0.85,
+  " ": 0.25,
 }
 
-/** The width of a chart label, from the font's own advances: known before the font has
+/** The width of a chart label at most, from the font's own advances: known before the font has
  * loaded, so a layout decided by it does not change when the font arrives. */
 export function labelWidth(text: string): number {
   let em = 0
