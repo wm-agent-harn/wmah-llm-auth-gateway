@@ -229,8 +229,8 @@ export function UsageView() {
         <PeriodPicker idPrefix="usage" value={choice} onChange={pickPeriod}>
           {/* How the rows are grouped, not which rows: a group of its own. */}
           <fieldset className={SEGMENT_TRACK}>
-            <SegmentThumb chosen={applied.by} />
             <legend className="sr-only">집계 기준</legend>
+            <SegmentThumb chosen={applied.by} />
             {BY_CHOICES.map((item) => (
               <label
                 key={item.value}

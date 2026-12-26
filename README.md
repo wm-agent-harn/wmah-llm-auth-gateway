@@ -547,7 +547,7 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 
 | 필수 항목 | 값 |
 |---|---|
-| 선언 일자 | 2026-12-16 |
+| 선언 일자 | 2026-12-16(그 뒤 바뀐 항목은 2026-12-23과 2026-12-26에 다시 측정) |
 | 지침 제목·버전·URI | Web Content Accessibility Guidelines (WCAG) 2.2, W3C Recommendation — https://www.w3.org/TR/WCAG22/ |
 | 충족 등급 | Level AA |
 | 대상 웹 페이지 | `GET /console` — 개발자 셀프서비스 콘솔 단일 페이지 |

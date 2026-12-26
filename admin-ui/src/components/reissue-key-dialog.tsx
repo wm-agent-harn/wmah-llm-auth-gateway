@@ -126,7 +126,9 @@ export function ReissueKeyDialog({
                 placeholder="기존 발급 기간"
                 onChange={(event) => setTtlDays(event.target.value)}
               />
-              <FieldDescription>기본값: 기존 발급 기간</FieldDescription>
+              <FieldDescription>
+                기본값: 기존 발급 기간 · 지금부터 적용
+              </FieldDescription>
             </Field>
             <DialogFooter>
               <Button
