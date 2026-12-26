@@ -23,10 +23,10 @@ export const SEGMENT_TRACK =
 export const SEGMENT =
   "relative h-[1.875rem] rounded-sm px-3 text-[0.8rem] whitespace-nowrap text-muted-foreground transition-[color,scale] duration-(--motion-fast) ease-(--motion-ease-standard) active:scale-[0.96] motion-reduce:active:scale-100 pointer-coarse:h-10"
 
-/** The fill behind a track's chosen segment, which slides to the next one chosen. The track's
- * first child; the chosen segment is the one marked `data-chosen`. Only a choice slides it: it
- * is there from the first paint, and follows at once when the track's size changes (a font
- * arriving, a line wrapping). */
+/** The fill behind a track's chosen segment, which slides to the next one chosen. It stands
+ * before the segments, so they are drawn over it; the chosen one is marked `data-chosen`. Only
+ * a choice slides it: it is there from the first paint, and follows at once when the track's
+ * size changes (a font arriving, a line wrapping). */
 export function SegmentThumb({ chosen }: { chosen: React.Key | null }) {
   const ref = React.useRef<HTMLSpanElement>(null)
   const shown = React.useRef(false)

@@ -166,7 +166,8 @@ export function KeysView() {
               className="flex items-center gap-1.5 text-sm text-status-warn"
             >
               <TriangleAlertIcon aria-hidden="true" className="size-4" />
-              마지막 사용 조회 실패 · 감사 DB 확인 필요
+              마지막 사용 조회 실패(감사 DB) · 키 목록은 정상 · 원인은 관리 앱
+              로그
             </p>
           )}
           {keys.length === 0 ? (

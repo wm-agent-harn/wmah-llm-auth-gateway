@@ -30,7 +30,8 @@ const LAST_USED_LIMITS =
   "마지막 사용: 수 분 지연 · 감사 DB 도입 전 사용은 기록 없음"
 // The line over the key table when last use could not be read, and the audit screen's notice
 // for the same database, word for word: neither says only that it was unreachable.
-const LAST_USED_UNAVAILABLE = "마지막 사용 조회 실패 · 감사 DB 확인 필요"
+const LAST_USED_UNAVAILABLE =
+  "마지막 사용 조회 실패(감사 DB) · 키 목록은 정상 · 원인은 관리 앱 로그"
 const AUDIT_UNREADABLE_TITLE = "감사 DB 를 읽을 수 없습니다"
 const AUDIT_UNREADABLE_DETAIL =
   "DB 연결, 읽기 권한, 테이블을 확인하세요. 원인은 관리 앱 로그에 있습니다."
