@@ -3,11 +3,11 @@ import { describe, expect, it } from "vitest"
 import { fittingLabels, labelWidth } from "@/lib/chart-geometry"
 
 describe("labelWidth", () => {
-  it("adds up the font's own advances at 11px", () => {
+  it("adds up the font's own advances at 11px, every digit as the widest", () => {
     expect(labelWidth("")).toBe(0)
-    expect(labelWidth("182")).toBeCloseTo(3 * 0.6 * 11)
-    expect(labelWidth("41만")).toBeCloseTo((2 * 0.6 + 0.9) * 11)
-    expect(labelWidth("2.2%")).toBeCloseTo((2 * 0.6 + 0.28 + 0.93) * 11)
+    expect(labelWidth("182")).toBeCloseTo(3 * 0.62 * 11)
+    expect(labelWidth("41만")).toBeCloseTo((2 * 0.62 + 0.86) * 11)
+    expect(labelWidth("2.2%")).toBeCloseTo((2 * 0.62 + 0.25 + 0.85) * 11)
   })
 })
 

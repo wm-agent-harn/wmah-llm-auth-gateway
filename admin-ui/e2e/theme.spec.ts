@@ -12,11 +12,11 @@ import {
   uniqueName,
 } from "./fixtures.ts"
 
-const SANS = /^IBM Plex Sans KR/
+const SANS = /^Pretendard/
 const MONO = /^IBM Plex Mono/
 const FONT_FILE = /\.woff2$/
 
-test("Hangul and Latin are drawn in IBM Plex Sans KR and a kid in IBM Plex Mono, all from the app's own origin", async ({
+test("Hangul and Latin are drawn in Pretendard and a kid in IBM Plex Mono, all from the app's own origin", async ({
   page,
   lane,
   traffic,
