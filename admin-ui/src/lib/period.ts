@@ -18,44 +18,16 @@ export function presetChoice(
   return { period: lastHours(hours, now), preset: hours }
 }
 
-/** The period a search runs over: a preset counted back from `now` — the moment the search
- * is submitted, not the moment the preset was picked — or the range typed by hand. */
-export function searchPeriod(
-  choice: { period: Period; preset: number | null },
-  now: Date
-): Period {
-  return choice.preset === null ? choice.period : lastHours(choice.preset, now)
-}
-
-const RANGE_START_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-})
-// The end of a range inside one year: the start has said which.
-const RANGE_END_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-  hourCycle: "h23",
-})
-
-/** A period in one line, to the minute the fields hold, and the zone it is read in: "2026. 12.
- * 09. 18:40부터 12. 16. 18:40 전까지 · Asia/Seoul". */
+/** A period in one line, as the fields hold it, and the zone it is read in: "2026.12.09 18:40 –
+ * 12.16 18:40 · Asia/Seoul". The end names its year only when it is another one. */
 export function periodLabel(period: Period): string {
-  const since = new Date(period.since)
-  const until = new Date(period.until)
-  const end =
-    since.getFullYear() === until.getFullYear()
-      ? RANGE_END_FORMAT
-      : RANGE_START_FORMAT
-  const zone = end.resolvedOptions().timeZone
+  const point = (local: string) => local.replaceAll("-", ".").replace("T", " ")
+  const since = point(period.since)
+  const until = point(period.until)
+  const year = since.slice(0, 5)
+  const zone = new Intl.DateTimeFormat(UI_LOCALE).resolvedOptions().timeZone
   // The zone by the name the charts give it.
-  return `${RANGE_START_FORMAT.format(since)}부터 ${end.format(until)} 전까지 · ${ianaTimeZone(zone) ?? zone}`
+  return `${since} – ${until.startsWith(year) ? until.slice(5) : until} · ${ianaTimeZone(zone) ?? zone}`
 }
 
 /** The zone the period fields are read in — the browser's own, never assumed: its name in

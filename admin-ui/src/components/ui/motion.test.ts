@@ -115,7 +115,7 @@ describe("what moves in components/ui", () => {
     const lists = [...button.matchAll(/\btransition-\[([^\]]+)\]/g)].map(
       (match) => match[1]
     )
-    expect(lists).toEqual(["color,background-color,transform"])
+    expect(lists).toEqual(["color,background-color,scale"])
     for (const forbidden of ["box-shadow", "border-color", "outline", "ring"]) {
       expect(lists[0]).not.toContain(forbidden)
     }
@@ -125,11 +125,11 @@ describe("what moves in components/ui", () => {
     )
   })
 
-  it("the button's press nudge is switched off under reduced motion", () => {
+  it("the button's press is a scale, switched off under reduced motion", () => {
     const button = sources["/src/components/ui/button.tsx"]
-    expect(button).toContain("active:not-aria-[haspopup]:translate-y-px")
+    expect(button).toContain("active:not-aria-[haspopup]:scale-[0.96]")
     expect(button).toContain(
-      "motion-reduce:active:not-aria-[haspopup]:translate-y-0"
+      "motion-reduce:active:not-aria-[haspopup]:scale-100"
     )
   })
 })

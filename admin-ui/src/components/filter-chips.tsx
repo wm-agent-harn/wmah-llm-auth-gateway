@@ -99,7 +99,7 @@ function FilterChip<Name extends string>({
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger
           ref={triggerRef}
-          className="inline-flex min-h-8 max-w-full min-w-0 items-center gap-1 rounded-full px-3 outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+          className="inline-flex min-h-8 max-w-full min-w-0 items-center gap-1 rounded-full px-3 transition-[color,scale] duration-(--motion-fast) ease-(--motion-ease-standard) outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.96] motion-reduce:active:scale-100"
         >
           {applied ? (
             <>
@@ -125,7 +125,7 @@ function FilterChip<Name extends string>({
                   type="button"
                   aria-pressed={choice === value}
                   onClick={() => apply(choice)}
-                  className="flex min-h-9 items-center gap-2 rounded-md px-2 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring aria-pressed:font-medium"
+                  className="flex min-h-9 items-center gap-2 rounded-md px-2 text-left transition-[background-color,scale] duration-(--motion-fast) ease-(--motion-ease-standard) outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.98] aria-pressed:font-medium motion-reduce:active:scale-100"
                 >
                   <CheckIcon
                     aria-hidden="true"
@@ -151,7 +151,7 @@ function FilterChip<Name extends string>({
           type="button"
           aria-label={`${field.label} 필터 제거`}
           onClick={remove}
-          className="mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring"
+          className="mr-1 inline-flex size-6 shrink-0 items-center justify-center rounded-full transition-[background-color,scale] duration-(--motion-fast) ease-(--motion-ease-standard) outline-none hover:bg-secondary focus-visible:ring-2 focus-visible:ring-ring active:scale-[0.9] motion-reduce:active:scale-100"
         >
           <XIcon aria-hidden="true" className="size-3.5" />
         </button>
@@ -188,13 +188,11 @@ function TextFilterForm({
       <Input
         id={id}
         value={draft}
+        placeholder="정확히 일치하는 값"
         autoComplete="off"
         spellCheck={false}
         onChange={(event) => setDraft(event.target.value)}
       />
-      <p className="text-xs text-muted-foreground">
-        정확히 같은 값만 찾습니다.
-      </p>
       <Button type="submit" size="sm" disabled={draft.trim() === ""}>
         적용
       </Button>

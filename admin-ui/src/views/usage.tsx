@@ -10,6 +10,7 @@ import {
   PeriodPicker,
   SEGMENT,
   SEGMENT_TRACK,
+  SegmentThumb,
   type PeriodChoice,
 } from "@/components/period-fields"
 import { KeyTrends } from "@/components/key-trends"
@@ -37,7 +38,7 @@ import {
   USAGE_OPENING_PERIOD_HOURS,
 } from "@/lib/constants"
 import { formatCount } from "@/lib/format"
-import { presetChoice, searchPeriod } from "@/lib/period"
+import { presetChoice } from "@/lib/period"
 import { keyListQuery, queryKeys } from "@/lib/query"
 import { barPercent } from "@/lib/usage"
 import { cn } from "@/lib/utils"
@@ -73,7 +74,7 @@ function BarCell({
           className="h-2 w-36 shrink-0 overflow-hidden rounded-full bg-secondary"
         >
           <div
-            className="h-full rounded-full bg-chart-series"
+            className="h-full rounded-full bg-chart-series transition-[width] duration-(--motion-moderate) ease-(--motion-ease-standard) motion-reduce:transition-none"
             style={{ width: `${percent}%`, minWidth: value > 0 ? 2 : 0 }}
           />
         </div>
@@ -120,19 +121,21 @@ export function UsageView() {
   const [choice, setChoice] = React.useState<PeriodChoice>(() =>
     presetChoice(USAGE_OPENING_PERIOD_HOURS, new Date())
   )
-  const [by, setBy] = React.useState<SummaryBy>("kid")
   // The screen opens on the last week, already read (#94): the reads start out applied, so
-  // each goes out once, with the first render, and no effect sends it again. A new period or
-  // grouping needs 집계.
+  // each goes out once, with the first render, and no effect sends it again. A preset or a
+  // grouping is read as soon as it is picked; a period typed by hand needs 집계.
   const [applied, setApplied] = React.useState<Search>(() => ({
     period: choice.period,
-    by,
+    by: "kid",
   }))
   // The zone the trend's buckets are aligned in: the browser's own, as the period is.
   const [timeZone] = React.useState(browserTimeZone)
   const summary = useQuery({
     queryKey: queryKeys.usage(applied.period, applied.by),
     queryFn: () => api.usageSummary(applied.period, applied.by),
+    // A new period or grouping redraws over the last one, dimmed, instead of flashing a
+    // skeleton; the charts below do the same.
+    placeholderData: keepPreviousData,
   })
   // Null when the period is too long for any bucket, or the browser's zone has no IANA
   // name: then there is no trend to ask for.
@@ -148,7 +151,6 @@ export function UsageView() {
       period: applied.period,
     }),
     enabled: bucket !== null,
-    // A new period redraws over the last one, dimmed, instead of flashing a skeleton.
     placeholderData: keepPreviousData,
   })
   const keyTrend = useQuery({
@@ -171,13 +173,30 @@ export function UsageView() {
     enabled: false,
   })
 
+  function pickPeriod(next: PeriodChoice) {
+    setChoice(next)
+    if (next.preset !== null) setApplied({ ...applied, period: next.period })
+  }
+
   function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    if (!isPeriodComplete(choice.period)) return
-    // A preset runs up to now, not up to when it was picked.
-    const period = searchPeriod(choice, new Date())
-    setChoice({ ...choice, period })
-    setApplied({ period, by })
+    if (isPeriodComplete(choice.period))
+      setApplied({ ...applied, period: choice.period })
+  }
+
+  function refresh() {
+    // A preset runs up to now, not up to when it was picked: a new period is a new read.
+    if (choice.preset !== null) {
+      const now = presetChoice(choice.preset, new Date())
+      if (now.period.until !== applied.period.until) {
+        pickPeriod(now)
+        return
+      }
+    }
+    void summary.refetch()
+    if (bucket === null) return
+    void trend.refetch()
+    void keyTrend.refetch()
   }
 
   const rows = summary.data?.rows ?? []
@@ -192,17 +211,9 @@ export function UsageView() {
   const shownBy = BY_CHOICES.find((item) => item.value === summary.data?.by)
   return (
     <div className="flex flex-col gap-5">
-      <PageHeader
-        title="사용량"
-        description="요청 결과를 키별 또는 소유자별로 셉니다."
-      >
+      <PageHeader title="사용량">
         <RefreshButton
-          onRefresh={() => {
-            void summary.refetch()
-            if (bucket === null) return
-            void trend.refetch()
-            void keyTrend.refetch()
-          }}
+          onRefresh={refresh}
           fetching={
             summary.isFetching || trend.isFetching || keyTrend.isFetching
           }
@@ -215,24 +226,26 @@ export function UsageView() {
         aria-label="사용량 집계"
         className="flex flex-wrap items-center gap-3"
       >
-        <PeriodPicker idPrefix="usage" value={choice} onChange={setChoice}>
+        <PeriodPicker idPrefix="usage" value={choice} onChange={pickPeriod}>
           {/* How the rows are grouped, not which rows: a group of its own. */}
           <fieldset className={SEGMENT_TRACK}>
+            <SegmentThumb chosen={applied.by} />
             <legend className="sr-only">집계 기준</legend>
             {BY_CHOICES.map((item) => (
               <label
                 key={item.value}
+                data-chosen={applied.by === item.value || undefined}
                 className={cn(
                   SEGMENT,
-                  "relative inline-flex items-center has-checked:bg-accent has-checked:font-medium has-checked:text-accent-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring"
+                  "inline-flex items-center has-checked:font-medium has-checked:text-accent-foreground has-focus-visible:ring-2 has-focus-visible:ring-ring"
                 )}
               >
                 <input
                   type="radio"
                   name="usage-by"
                   value={item.value}
-                  checked={by === item.value}
-                  onChange={() => setBy(item.value)}
+                  checked={applied.by === item.value}
+                  onChange={() => setApplied({ ...applied, by: item.value })}
                   className="absolute inset-0 cursor-pointer appearance-none rounded-sm opacity-0"
                 />
                 {item.label}
@@ -240,14 +253,16 @@ export function UsageView() {
             ))}
           </fieldset>
         </PeriodPicker>
-        <Button
-          type="submit"
-          disabled={!isPeriodComplete(choice.period)}
-          className="ml-auto self-end pointer-coarse:h-11"
-        >
-          <SearchIcon data-icon="inline-start" />
-          집계
-        </Button>
+        {choice.preset === null && (
+          <Button
+            type="submit"
+            disabled={!isPeriodComplete(choice.period)}
+            className="ml-auto self-end pointer-coarse:h-11"
+          >
+            <SearchIcon data-icon="inline-start" />
+            집계
+          </Button>
+        )}
       </form>
       {bucket === null && <NoChartNotice timeZone={timeZone} />}
       {trend.isError && <ErrorAlert error={trend.error} />}
@@ -273,18 +288,28 @@ export function UsageView() {
         <>
           <p role="status" className="text-sm text-muted-foreground">
             {shownBy?.label ?? summary.data.by}{" "}
-            <span data-testid="usage-row-count">{rows.length}</span>개 · 요청
-            많은 순 · 성공률 {LOW_SUCCESS_RATE_PERCENT}% 미만은 낮음
+            <span data-testid="usage-row-count">{rows.length}</span>개 · 요청순
           </p>
           {rows.length > 0 && (
-            <div className="card-surface">
+            <div
+              className={cn(
+                "card-surface transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) motion-reduce:transition-none",
+                (summary.isFetching || summary.isPlaceholderData) &&
+                  "opacity-50"
+              )}
+            >
               <Table scrollLabel="사용량 순위 표">
                 <TableHeader>
                   <TableRow>
                     <TableHead>{shownBy?.column ?? summary.data.by}</TableHead>
                     <TableHead>요청</TableHead>
-                    <TableHead>토큰 (total_tokens)</TableHead>
-                    <TableHead>성공률</TableHead>
+                    <TableHead>토큰</TableHead>
+                    <TableHead>
+                      성공률{" "}
+                      <span className="text-xs font-normal">
+                        기준 {LOW_SUCCESS_RATE_PERCENT}%
+                      </span>
+                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>

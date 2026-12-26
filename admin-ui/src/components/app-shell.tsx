@@ -58,7 +58,7 @@ function NavLink({
       href={routeHref(item.route)}
       aria-current={active ? "page" : undefined}
       className={cn(
-        "flex min-h-10 items-center gap-2.5 rounded-md px-2.5 text-sm outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring",
+        "flex min-h-10 items-center gap-2.5 rounded-md px-2.5 text-sm transition-[color,background-color,scale] duration-(--motion-fast) ease-(--motion-ease-standard) outline-none focus-visible:ring-2 focus-visible:ring-sidebar-ring active:scale-[0.98] motion-reduce:active:scale-100",
         active
           ? "bg-sidebar-accent font-semibold text-sidebar-accent-foreground"
           : "hover:bg-secondary"

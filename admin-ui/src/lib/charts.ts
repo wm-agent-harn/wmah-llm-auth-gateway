@@ -10,7 +10,6 @@ import type {
 } from "@/lib/api-types"
 import {
   HOURLY_BUCKET_MAX_HOURS,
-  LOW_SUCCESS_RATE_PERCENT,
   MAX_CHART_BUCKETS,
   SIX_HOUR_BUCKET_MAX_DAYS,
   UI_LOCALE,
@@ -28,7 +27,7 @@ export const BUCKET_HOURS: Record<HistogramBucket, number> = {
 export const BUCKET_LABELS: Record<HistogramBucket, string> = {
   hour: "1시간",
   "6h": "6시간",
-  day: "하루",
+  day: "1일",
 }
 
 /** The length of a period, in hours. */
@@ -126,12 +125,6 @@ export function successRatePercent(row: {
   return (row.successes / row.requests) * 100
 }
 
-/** Whether an error rate is as bad as a ranking row marked 낮음: the success rate it leaves
- * is below LOW_SUCCESS_RATE_PERCENT. */
-export function isHighErrorRate(rate: number): boolean {
-  return 100 - rate < LOW_SUCCESS_RATE_PERCENT
-}
-
 /** Every bucket added up. The period's error rate is errorRatePercent of this — failures over
  * requests — and not the mean of the buckets' rates, which would weigh a bucket of one
  * request like one of a thousand. */
@@ -223,6 +216,12 @@ export function requestsByStart(
     series.points.map((point) => [Date.parse(point.start), point.requests])
   )
   return starts.map((start) => byStart.get(start.getTime()) ?? 0)
+}
+
+/** Names a chart's buckets. Marks keyed by it are drawn in anew when the period on screen
+ * changes, and stay as they are when a refresh only changes a value. */
+export function bucketsKey(points: readonly { start: string }[]): string {
+  return `${points[0]?.start}/${points.at(-1)?.start}/${points.length}`
 }
 
 /** An SVG polyline through the points that lifts its pen over the gaps (null values). */

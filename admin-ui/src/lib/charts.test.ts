@@ -9,9 +9,9 @@ import {
   bucketEnd,
   bucketLabel,
   bucketRangeLabel,
+  bucketsKey,
   errorRatePercent,
   histogramBucket,
-  isHighErrorRate,
   KEY_SERIES_TONES,
   labelledIndexes,
   lastValueIndex,
@@ -30,7 +30,6 @@ import {
 import {
   HOURLY_BUCKET_MAX_HOURS,
   KEY_TREND_TOP,
-  LOW_SUCCESS_RATE_PERCENT,
   MAX_CHART_BUCKETS,
   SIX_HOUR_BUCKET_MAX_DAYS,
 } from "@/lib/constants"
@@ -192,11 +191,26 @@ describe("peakIndex", () => {
   })
 })
 
-describe("isHighErrorRate", () => {
-  it("begins where a ranking row's success rate reads 낮음", () => {
-    const limit = 100 - LOW_SUCCESS_RATE_PERCENT
-    expect(isHighErrorRate(limit)).toBe(false)
-    expect(isHighErrorRate(limit + 0.1)).toBe(true)
+describe("bucketsKey", () => {
+  const hours = (from: number, count: number, requests: number) =>
+    Array.from({ length: count }, (_, index) => ({
+      start: new Date(Date.UTC(2026, 11, 3, from + index)).toISOString(),
+      requests,
+    }))
+
+  it("is another one for other buckets, whichever end they differ at", () => {
+    const keys = [
+      hours(0, 24, 1),
+      hours(1, 24, 1),
+      hours(0, 25, 1),
+      hours(1, 23, 1),
+      [],
+    ].map(bucketsKey)
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  it("stays the same when a refresh only changes the values", () => {
+    expect(bucketsKey(hours(0, 24, 7))).toBe(bucketsKey(hours(0, 24, 1)))
   })
 })
 

@@ -9,8 +9,8 @@ import {
   axisTicks,
   bucketLabel,
   bucketRangeLabel,
+  bucketsKey,
   errorRatePercent,
-  isHighErrorRate,
   lastValueIndex,
   linePath,
   niceCeiling,
@@ -35,15 +35,9 @@ import { cn } from "@/lib/utils"
 
 // Drawing geometry of these charts only, in CSS pixels.
 const PLOT_HEIGHT = 140
-const PAD_TOP = 16 // a line of text: the value above the tallest bar
+const PAD_TOP = 10
 const BASE = PLOT_HEIGHT - X_AXIS_HEIGHT_PX
 const TICK_GAP = 6
-const BAR_SHARE = 0.62 // of a bucket's width; the rest is the gap to the next bar
-const BAR_WIDTH_MAX = 40
-const BAR_RADIUS = 3
-const BAR_HEIGHT_MIN = 2 // a value above zero is never drawn as nothing
-// Thinner than this, a bar and its gap run together: the values are drawn as a line.
-const BAR_WIDTH_MIN = 3
 const ISOLATED_RADIUS = 2.5
 
 /** A trend as it was read, with the period it was read for: the last period's trend stays on
@@ -56,12 +50,9 @@ type Measure = {
   total: string
   note: string
   values: (number | null)[]
-  // A bar's own text above it, and the whole reading for the tooltip.
-  label: (value: number) => string
+  // The whole reading of a bucket, for the tooltip.
   reading: (index: number) => string
-  // A bar this is true of is drawn in the warn colour; a line has one colour throughout.
-  high?: (value: number) => boolean
-  lineTone: Tone
+  tone: Tone
   area: boolean
   axisMax: number
   // A count axis: whole-number ticks only.
@@ -100,11 +91,10 @@ function usageMeasures({ points, bucket, tz, period }: UsageTrend): Measure[] {
       id: "requests",
       title: "요청 수",
       total: formatCount(total.requests),
-      note: `${bucket === "hour" ? "시간당" : "하루"} 평균 ${formatAverage(average)}건`,
+      note: `${bucket === "hour" ? "시간" : "일"}평균 ${formatAverage(average)}건`,
       values: requests,
-      label: formatCount,
       reading: (index) => `${formatCount(requests[index])}건`,
-      lineTone: "series",
+      tone: "series",
       area: true,
       axisMax: niceCeiling(Math.max(0, ...requests)),
       integer: true,
@@ -121,13 +111,11 @@ function usageMeasures({ points, bucket, tz, period }: UsageTrend): Measure[] {
             ? "실패 없음"
             : `실패 ${formatCount(failures)}건 · 최고 ${rateText(errorRates[worst], "—")} (${bucketLabel(new Date(points[worst].start), bucket, tz)})`,
       values: errorRates,
-      label: formatPercent,
       reading: (index) =>
         errorRates[index] === null
           ? `— (${noRequests})`
           : `${rateText(errorRates[index], "—")} · 실패 ${formatCount(points[index].requests - points[index].successes)}건`,
-      high: isHighErrorRate,
-      lineTone: "alert",
+      tone: "alert",
       area: false,
       axisMax: Math.min(
         100,
@@ -138,16 +126,15 @@ function usageMeasures({ points, bucket, tz, period }: UsageTrend): Measure[] {
     },
     {
       id: "tokens",
-      title: "토큰 (total_tokens)",
+      title: "토큰",
       total: formatShort(total.total_tokens),
       note:
         total.requests === 0
           ? noRequests
-          : `요청당 약 ${formatAverage(total.total_tokens / total.requests)}`,
+          : `요청당 ${formatAverage(total.total_tokens / total.requests)}`,
       values: tokens,
-      label: formatShort,
       reading: (index) => formatCount(tokens[index]),
-      lineTone: "series",
+      tone: "series",
       area: true,
       axisMax: niceCeiling(Math.max(0, ...tokens)),
       integer: true,
@@ -156,44 +143,17 @@ function usageMeasures({ points, bucket, tz, period }: UsageTrend): Measure[] {
   ]
 }
 
-/** How the three plots are drawn at a width, alike in all three: where each bucket is, and
- * whether as bars with their values, as bars on an axis, or as lines on an axis. */
-type Layout = {
-  width: number
-  left: number
-  xs: number[]
-  // A bucket's share of the plot; null when the values are drawn as lines.
-  step: number | null
-  labelled: boolean
-}
+/** Where the buckets are at a width, alike in all three plots: `left` is the room for the
+ * widest y tick label, and the last bucket keeps room for its x label. */
+type Layout = { width: number; left: number; xs: number[]; xLabelWidth: number }
 
 function plotLayout(
   measures: readonly Measure[],
-  count: number,
+  xLabels: readonly string[],
   width: number
 ): Layout {
-  const centres = (left: number) => {
-    const step = (width - left) / count
-    return Array.from(
-      { length: count },
-      (_, index) => left + step * (index + 0.5)
-    )
-  }
-  const widest = Math.max(
-    ...measures.flatMap(({ values, label }) =>
-      values.map((value) => (value === null ? 0 : labelWidth(label(value))))
-    )
-  )
-  if (fittingLabels(centres(0), widest, width).length === count)
-    return {
-      width,
-      left: 0,
-      xs: centres(0),
-      step: width / count,
-      labelled: true,
-    }
-
-  // No room for a value on every bar in some plot: an axis on each, all equally wide.
+  const count = xLabels.length
+  const xLabelWidth = Math.max(0, ...xLabels.map(labelWidth))
   const left =
     TICK_GAP +
     Math.ceil(
@@ -203,20 +163,13 @@ function plotLayout(
         )
       )
     )
-  const step = (width - left) / count
-  if (step * BAR_SHARE >= BAR_WIDTH_MIN)
-    return { width, left, xs: centres(left), step, labelled: false }
-  const right = width - END_DOT_RADIUS_PX
-  return {
-    width,
-    left,
-    xs: Array.from(
-      { length: count },
-      (_, index) => left + ((right - left) * index) / (count - 1)
-    ),
-    step: null,
-    labelled: false,
-  }
+  const right = width - Math.max(END_DOT_RADIUS_PX, xLabelWidth / 2)
+  const xs = Array.from({ length: count }, (_, index) =>
+    count === 1
+      ? (left + right) / 2
+      : left + ((right - left) * index) / (count - 1)
+  )
+  return { width, left, xs, xLabelWidth }
 }
 
 /**
@@ -239,12 +192,8 @@ export function UsageTrends({
   const count = points.length
   const starts = points.map((point) => new Date(point.start))
   const xLabels = starts.map((start) => bucketLabel(start, bucket, tz))
-  // Kept across the crosshair's moves, which re-render this for every bucket passed.
-  const measures = React.useMemo(() => usageMeasures(data), [data])
-  const layout = React.useMemo(
-    () => (width > 0 ? plotLayout(measures, count, width) : null),
-    [measures, count, width]
-  )
+  const measures = usageMeasures(data)
+  const layout = width > 0 ? plotLayout(measures, xLabels, width) : null
   const first = layout?.xs[0] ?? 0
   const { active, fromKeyboard, handlers } = useCrosshair(count, {
     left: first,
@@ -277,7 +226,7 @@ export function UsageTrends({
         {...groupHandlers}
         className={cn(
           "grid gap-4 rounded-lg outline-none focus-visible:ring-2 focus-visible:ring-ring lg:grid-cols-3",
-          "transition-opacity motion-reduce:transition-none",
+          "transition-opacity duration-(--motion-fast) ease-(--motion-ease-standard) motion-reduce:transition-none",
           fetching && "opacity-50"
         )}
       >
@@ -291,13 +240,11 @@ export function UsageTrends({
             </h2>
             <p
               data-testid={`trend-${measure.id}-total`}
-              className="text-[1.75rem] leading-[2.125rem] font-semibold tabular-nums"
+              className="text-[1.75rem] leading-[2.125rem] font-semibold"
             >
               {measure.total}
             </p>
-            <p className="text-xs text-muted-foreground tabular-nums">
-              {measure.note}
-            </p>
+            <p className="text-xs text-muted-foreground">{measure.note}</p>
             <div
               ref={index === 0 ? plotRef : undefined}
               data-plot={measure.id}
@@ -310,6 +257,7 @@ export function UsageTrends({
                 <MeasurePlot
                   measure={measure}
                   layout={layout}
+                  drawKey={bucketsKey(points)}
                   xLabels={xLabels}
                   active={active}
                 />
@@ -363,7 +311,7 @@ const TrendTable = React.memo(function TrendTable({
         role="region"
         aria-label="추이 표"
         tabIndex={0}
-        className="mt-2 max-h-72 overflow-auto card-surface"
+        className="mt-2 max-h-72 overflow-auto card-surface [details[open]>&]:appear"
       >
         <table className="w-full text-xs">
           <thead className="sticky top-0 bg-muted text-muted-foreground">
@@ -406,71 +354,57 @@ const TrendTable = React.memo(function TrendTable({
 function MeasurePlot({
   measure,
   layout,
+  drawKey,
   xLabels,
   active,
 }: {
   measure: Measure
   layout: Layout
+  drawKey: string
   xLabels: string[]
   active: number | null
 }) {
-  const { width, left, xs, step, labelled } = layout
-  const { values } = measure
-  // With its value on every bar the tallest one fills the plot; an axis ends on a round number.
-  const max = labelled
-    ? Math.max(0, ...values.filter((value) => value !== null))
-    : measure.axisMax
+  const { width, left, xs, xLabelWidth } = layout
   const y = (value: number) =>
-    max > 0 ? BASE - ((BASE - PAD_TOP) * value) / max : BASE
-  const ticks = labelled ? [0, 0.5, 1] : axisTicks(max, measure.integer)
-  const tickY = (tick: number) =>
-    labelled ? BASE - (BASE - PAD_TOP) * tick : y(tick)
-  const widestX = Math.max(...xLabels.map(labelWidth))
+    BASE - ((BASE - PAD_TOP) * value) / measure.axisMax
 
   return (
     <svg width={width} height={PLOT_HEIGHT} aria-hidden="true">
-      {ticks.map((tick) => (
+      {axisTicks(measure.axisMax, measure.integer).map((tick) => (
         <g key={tick}>
           <line
             x1={left}
             x2={width}
-            y1={tickY(tick)}
-            y2={tickY(tick)}
+            y1={y(tick)}
+            y2={y(tick)}
             className="stroke-chart-grid"
             strokeWidth={1}
             shapeRendering="crispEdges"
           />
-          {!labelled && (
-            <text
-              x={left - TICK_GAP}
-              y={tickY(tick) + 4}
-              textAnchor="end"
-              className="fill-muted-foreground text-[11px] tabular-nums"
-            >
-              {measure.tick(tick)}
-            </text>
-          )}
+          <text
+            x={left - TICK_GAP}
+            y={y(tick) + 4}
+            textAnchor="end"
+            className="fill-muted-foreground text-[11px]"
+          >
+            {measure.tick(tick)}
+          </text>
         </g>
       ))}
-      {step === null ? (
-        <LineMarks measure={measure} xs={xs} y={y} active={active} />
-      ) : (
-        <BarMarks
-          measure={measure}
-          xs={xs}
-          y={y}
-          step={step}
-          labelled={labelled}
-          active={active}
-        />
-      )}
-      {fittingLabels(xs, widestX, width).map((index) => (
+      <LineMarks
+        key={drawKey}
+        measure={measure}
+        xs={xs}
+        y={y}
+        active={active}
+      />
+      {fittingLabels(xs, xLabelWidth, width).map((index) => (
         <text
           key={index}
           x={xs[index]}
           y={PLOT_HEIGHT - 6}
           textAnchor="middle"
-          className="fill-muted-foreground text-[11px] tabular-nums"
+          className="fill-muted-foreground text-[11px]"
         >
           {xLabels[index]}
         </text>
@@ -479,75 +413,8 @@ function MeasurePlot({
   )
 }
 
-/** A bar standing on the base line, rounded at its data end only. */
-function barPath(x: number, width: number, top: number): string {
-  const radius = Math.min(BAR_RADIUS, width / 2, BASE - top)
-  return (
-    `M${x - width / 2},${BASE}V${top + radius}q0,${-radius} ${radius},${-radius}` +
-    `h${width - 2 * radius}q${radius},0 ${radius},${radius}V${BASE}Z`
-  )
-}
-
-function BarMarks({
-  measure,
-  xs,
-  y,
-  step,
-  labelled,
-  active,
-}: {
-  measure: Measure
-  xs: number[]
-  y: (value: number) => number
-  step: number
-  labelled: boolean
-  active: number | null
-}) {
-  const barWidth = Math.min(step * BAR_SHARE, BAR_WIDTH_MAX)
-  return (
-    <>
-      {active !== null && (
-        <rect
-          x={xs[active] - step / 2}
-          y={0}
-          width={step}
-          height={BASE}
-          className="fill-foreground/8"
-        />
-      )}
-      {/* A bucket without a value has no bar and no text: not the same as a zero. */}
-      {measure.values.map((value, index) => {
-        if (value === null) return null
-        const top = value > 0 ? Math.min(y(value), BASE - BAR_HEIGHT_MIN) : BASE
-        return (
-          <g key={index}>
-            {value > 0 && (
-              <path
-                data-bar={index}
-                d={barPath(xs[index], barWidth, top)}
-                className={measure.high?.(value) ? FILL.alert : FILL.series}
-              />
-            )}
-            {labelled && (
-              <text
-                data-bar-label={index}
-                x={xs[index]}
-                y={top - 4}
-                textAnchor="middle"
-                className="fill-foreground text-[11px] tabular-nums"
-              >
-                {measure.label(value)}
-              </text>
-            )}
-          </g>
-        )
-      })}
-    </>
-  )
-}
-
 function LineMarks({
-  measure: { values, lineTone, area },
+  measure: { values, tone, area },
   xs,
   y,
   active,
@@ -559,7 +426,7 @@ function LineMarks({
 }) {
   const ys = values.map((value) => (value === null ? null : y(value)))
   const last = lastValueIndex(values)
-  const fill = FILL[lineTone]
+  const fill = FILL[tone]
   const line = linePath(xs, ys)
   const dot = (index: number | null, radius: number) => {
     const cy = index === null ? null : (ys[index] ?? null)
@@ -575,20 +442,38 @@ function LineMarks({
   }
   return (
     <>
-      {area && last >= 0 && (
+      <g className="chart-reveal">
+        {area && last >= 0 && (
+          <path
+            d={`M${xs[0]},${BASE}${line.replace(/^M/, "L")}L${xs[last]},${BASE}Z`}
+            className={cn(fill, "opacity-10")}
+          />
+        )}
         <path
-          d={`M${xs[0]},${BASE}${line.replace(/^M/, "L")}L${xs[last]},${BASE}Z`}
-          className={cn(fill, "opacity-10")}
+          d={line}
+          fill="none"
+          strokeWidth={2}
+          strokeLinejoin="round"
+          strokeLinecap="round"
+          className={STROKE[tone]}
         />
-      )}
-      <path
-        d={line}
-        fill="none"
-        strokeWidth={2}
-        strokeLinejoin="round"
-        strokeLinecap="round"
-        className={STROKE[lineTone]}
-      />
+        {/* A value with gaps on both sides draws no line: it gets a dot instead. */}
+        {ys.map((cy, index) =>
+          cy !== null &&
+          index !== last &&
+          (ys[index - 1] ?? null) === null &&
+          (ys[index + 1] ?? null) === null ? (
+            <circle
+              key={index}
+              cx={xs[index]}
+              cy={cy}
+              r={ISOLATED_RADIUS}
+              className={fill}
+            />
+          ) : null
+        )}
+        {dot(last, END_DOT_RADIUS_PX)}
+      </g>
       {active !== null && (
         <line
           x1={xs[active]}
@@ -600,22 +485,6 @@ function LineMarks({
           shapeRendering="crispEdges"
         />
       )}
-      {/* A value with gaps on both sides draws no line: it gets a dot instead. */}
-      {ys.map((cy, index) =>
-        cy !== null &&
-        index !== last &&
-        (ys[index - 1] ?? null) === null &&
-        (ys[index + 1] ?? null) === null ? (
-          <circle
-            key={index}
-            cx={xs[index]}
-            cy={cy}
-            r={ISOLATED_RADIUS}
-            className={fill}
-          />
-        ) : null
-      )}
-      {dot(last, END_DOT_RADIUS_PX)}
       {dot(active, MARKER_RADIUS_PX)}
     </>
   )
