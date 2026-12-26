@@ -43,21 +43,15 @@ EXPECTED_CSP = {
 # response header can carry (#83: the header is the meta policy plus this).
 META_CSP = re.compile(r'<meta http-equiv="Content-Security-Policy"\s+content="([^"]*)"')
 FRAME_ANCESTORS = "frame-ancestors 'none'"
-# The bundled font's faces, as file -> (weight, unicode-range). Latin, digits and punctuation
-# come from the small files and Hangul from the large ones, which hold the Latin glyphs too:
-# only the ranges keep the two from overlapping.
-FONT_FAMILY = "IBM Plex Sans KR"
-LATIN_RANGE = (
-    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, "
-    "U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"
-)
-HANGUL_RANGE = "U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3"
+# The bundled font's faces, as file -> weight.
+FONT_FAMILY = "Pretendard"
 FONT_FACES = {
-    "ibm-plex-sans-kr-latin-400-normal.woff2": ("400", LATIN_RANGE),
-    "ibm-plex-sans-kr-latin-600-normal.woff2": ("600", LATIN_RANGE),
-    "ibm-plex-sans-kr-korean-400-normal.woff2": ("400", HANGUL_RANGE),
-    "ibm-plex-sans-kr-korean-600-normal.woff2": ("600", HANGUL_RANGE),
+    "Pretendard-Regular.subset.woff2": "400",
+    "Pretendard-SemiBold.subset.woff2": "600",
 }
+# The families that need no file: the generic ones the page falls back to. Never quoted: a
+# quoted "monospace" is a font of that name.
+GENERIC_FAMILIES = {"system-ui", "sans-serif", "ui-monospace", "monospace"}
 # What a browser's own stylesheet makes bold (700), a weight the bundled font does not have.
 BOLD_BY_DEFAULT = ("b", "h1", "h2", "h3", "h4", "h5", "h6", "strong", "th")
 # The rule every card shares, and the parts of the top bar, which is the same surface.
@@ -267,6 +261,21 @@ def test_korean_text_wraps_by_word_and_identifiers_anywhere() -> None:
     assert ("overflow-wrap", "anywhere") in _rules_for("code")[0]
 
 
+def test_every_font_family_the_stylesheet_names_is_the_bundled_one() -> None:
+    """A family with no file behind it falls back to the system font without an error."""
+    lists = [
+        # The shorthand's list follows the size, and the line height if there is one.
+        (selector, re.sub(r"^.*?[\d.]+(?:rem|em|%)(?:/[\d.]+)?\s+", "", value))
+        for _, selector, declarations in _css_rules()
+        for name, value in declarations
+        if name in ("font", "font-family") and value != "inherit"
+    ]
+    assert len(lists) > len(FONT_FACES), "no rule but the @font-face names a font"
+    for selector, value in lists:
+        named = {family.strip() for family in value.split(",")}
+        assert named <= {f'"{FONT_FAMILY}"', *GENERIC_FAMILIES}, f"{selector}: {value}"
+
+
 def test_two_columns_from_1280px_in_reading_order() -> None:
     """SC 1.4.10 / 2.4.3 / 1.3.2: the columns can shrink, and only the DOM sets the order.
 
@@ -467,9 +476,8 @@ def test_the_only_things_the_stylesheet_loads_are_the_bundled_fonts() -> None:
             "src": f'url("{CONSOLE_FONT_PATHS[name]}") format("woff2")',
             "font-weight": weight,
             "font-display": "swap",
-            "unicode-range": unicode_range,
         }
-        for name, (weight, unicode_range) in FONT_FACES.items()
+        for name, weight in FONT_FACES.items()
     ]
     assert faces == expected
 
@@ -478,7 +486,7 @@ def test_every_weight_the_page_asks_for_is_one_the_bundled_font_has() -> None:
     """A weight with no file is drawn with another, and a bold one can be smeared out of the
     regular (font-synthesis). So the stylesheet names only the bundled weights, and what the
     browser would make bold on its own is given one of them."""
-    bundled = {weight for weight, _ in FONT_FACES.values()}
+    bundled = set(FONT_FACES.values())
     asked = [
         (selector, value)
         for _, selector, declarations in _css_rules()

@@ -10,18 +10,16 @@ from llm_auth_gateway.schemas import (
 )
 
 
-# The bundled IBM Plex Sans KR files, served by routers/console.py. The version is part of the
+# The bundled Pretendard files, served by routers/console.py. The version is part of the
 # path because the responses are cached as immutable: new files need a new path, new rows in
-# data/fonts/IBMPlexSansKR.NOTICE.md and new hashes, all in one change.
-CONSOLE_FONT_BASE_PATH: Final = "/console/fonts/ibm-plex-sans-kr-5.3.0"
+# data/fonts/Pretendard.NOTICE.md and new hashes, all in one change.
+CONSOLE_FONT_BASE_PATH: Final = "/console/fonts/pretendard-1.3.9"
 # Each file, under the name it has in the package, and the path it is served at.
 CONSOLE_FONT_PATHS: Final = {
     name: f"{CONSOLE_FONT_BASE_PATH}/{name}"
     for name in (
-        "ibm-plex-sans-kr-korean-400-normal.woff2",
-        "ibm-plex-sans-kr-korean-600-normal.woff2",
-        "ibm-plex-sans-kr-latin-400-normal.woff2",
-        "ibm-plex-sans-kr-latin-600-normal.woff2",
+        "Pretendard-Regular.subset.woff2",
+        "Pretendard-SemiBold.subset.woff2",
     )
 }
 
@@ -55,13 +53,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
       content="__CONSOLE_CSP__">
 <title>LAG 개발자 콘솔</title>
 <style>
-  /* The ranges say which file draws what. The Latin one is the package's own (its
-     unicode.json); the Korean files hold the same Latin glyphs again, so theirs names only what
-     they hold beyond it. A character outside both falls back to the system font. */
-  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-latin-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-latin-600-normal.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
-  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-korean-400-normal.woff2") format("woff2"); font-weight: 400; font-display: swap; unicode-range: U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3; }
-  @font-face { font-family: "IBM Plex Sans KR"; src: url("__CONSOLE_FONT_BASE_PATH__/ibm-plex-sans-kr-korean-600-normal.woff2") format("woff2"); font-weight: 600; font-display: swap; unicode-range: U+3131-318E, U+3200-321C, U+3260-327B, U+AC00-D7A3; }
+  /* A character neither file holds falls back to the system font, for that glyph alone. */
+  @font-face { font-family: "Pretendard"; src: url("__CONSOLE_FONT_BASE_PATH__/Pretendard-Regular.subset.woff2") format("woff2"); font-weight: 400; font-display: swap; }
+  @font-face { font-family: "Pretendard"; src: url("__CONSOLE_FONT_BASE_PATH__/Pretendard-SemiBold.subset.woff2") format("woff2"); font-weight: 600; font-display: swap; }
   /* RentalBooking Blue (#99), the admin app's theme: the values are its tokens' (the table in
      #98), and the green and amber badges' tints are their status colours mixed into the card.
      Every themed colour is declared twice: a plain light value first, then light-dark(). A
@@ -86,7 +80,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   /* Font sizes are in rem, never px: a reader who sets a larger default text size (1.4.4,
      text only, no zoom) gets every line larger, not only the rem-sized ones. 15px by default. */
   body {
-    margin: 0; font: .9375rem/1.5 "IBM Plex Sans KR", system-ui, sans-serif;
+    margin: 0; font: .9375rem/1.5 "Pretendard", system-ui, sans-serif;
     word-break: keep-all; overflow-wrap: break-word;
     background: #EDF1F5; background: light-dark(#EDF1F5, #0F1418);
     color: #131314; color: light-dark(#131314, #E8EDF1);
@@ -157,7 +151,9 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   .badge-superseded .glyph::before { clip-path: polygon(0 50%, 35% 8%, 35% 35%, 65% 35%, 65% 8%, 100% 50%, 65% 92%, 65% 65%, 35% 65%, 35% 92%); }
   .badge-revoked .glyph::before { border: 2px solid; border-radius: 50%; background: linear-gradient(45deg, transparent 40%, currentColor 40%, currentColor 60%, transparent 60%); }
   .badge-expired .glyph::before { border: 2px solid; border-radius: 50%; background: transparent; }
-  code { font-family: ui-monospace, monospace; overflow-wrap: anywhere; }
+  /* Pretendard after the generic family: where the host's monospace font holds no Hangul, the
+     Hangul in a code sample is drawn in the page's own font, not in one the host picks. */
+  code { font-family: ui-monospace, monospace, "Pretendard"; overflow-wrap: anywhere; }
   .note { font-size: .85rem; color: #415158; color: light-dark(#415158, #9AA9B0); }
   .error { margin: .5rem 0 0; font-size: .85rem; font-weight: 600; }
   .status-line { margin: 0 0 1rem; font-weight: 600; }
@@ -233,7 +229,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     .table-scroll thead { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
     #key-rows tr { padding: .4rem 0; border-bottom: 1px solid; border-color: #D6D9DB; border-color: light-dark(#D6D9DB, #2A3238); }
     #key-rows td { position: relative; padding: .2rem .5rem .2rem 5.5rem; border-bottom: 0; }
-    #key-rows td::before { position: absolute; left: .5rem; font-family: "IBM Plex Sans KR", system-ui, sans-serif; font-size: .8rem; font-weight: 600; white-space: nowrap; color: #415158; color: light-dark(#415158, #9AA9B0); }
+    #key-rows td::before { position: absolute; left: .5rem; font-family: "Pretendard", system-ui, sans-serif; font-size: .8rem; font-weight: 600; white-space: nowrap; color: #415158; color: light-dark(#415158, #9AA9B0); }
     #key-rows td:nth-child(1)::before { content: "kid"; content: "kid" / ""; }
     #key-rows td:nth-child(2)::before { content: "project"; content: "project" / ""; }
     #key-rows td:nth-child(3)::before { content: "label"; content: "label" / ""; }

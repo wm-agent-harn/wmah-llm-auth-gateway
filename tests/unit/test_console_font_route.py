@@ -1,6 +1,6 @@
 """The console's bundled font route, and the framing refusal on the page that uses them.
 
-The page's CSP allows nothing off-host, so the gateway serves IBM Plex Sans KR itself, under
+The page's CSP allows nothing off-host, so the gateway serves Pretendard itself, under
 `/console`. That path is inside the session cookie's path, so the browser sends the cookie
 with every font request: the route must never read it, set one, or say anything in the logs.
 
@@ -42,32 +42,26 @@ from tests.conftest import (
 )
 
 
-# What data/fonts/IBMPlexSansKR.NOTICE.md records for each redistributed file: its sha256 and
+# What data/fonts/Pretendard.NOTICE.md records for each redistributed file: its sha256 and
 # its length. A different file behind the same immutable URL is exactly what the versioned path
-# exists to prevent, and "Plex" is a Reserved Font Name, so a file that is not upstream's own
+# exists to prevent, and "Pretendard" is a Reserved Font Name, so a file that is not upstream's own
 # bytes may not be shipped under these names at all.
 FONT_FILES = {
-    "ibm-plex-sans-kr-korean-400-normal.woff2": (
-        "e314e0181981858de181984148755444b0bc032874a1096d107a777ad105de5c",
-        517_652,
+    "Pretendard-Regular.subset.woff2": (
+        "01dd73155fdfab7ce9b25224523e85a96927e21aef97f21957d41f1bfa7e3878",
+        267_096,
     ),
-    "ibm-plex-sans-kr-korean-600-normal.woff2": (
-        "e4a83c9c3f101504f9697239fb62b8d29155f6ea151430b32d5d77b6ad0d98ba",
-        557_972,
-    ),
-    "ibm-plex-sans-kr-latin-400-normal.woff2": (
-        "071c7c06a3fe2346fd2f4034c762cd0dc79a5021da100ef14401fc07814b279e",
-        15_112,
-    ),
-    "ibm-plex-sans-kr-latin-600-normal.woff2": (
-        "b1d9cc1fdc311431a624220aa1d3be36193a2c5165bc658d8467180d2a051455",
-        16_592,
+    "Pretendard-SemiBold.subset.woff2": (
+        "4247dc5e260b92640c2cbd0e75091154647b71e1d5884116655e2903468c54cc",
+        268_752,
     ),
 }
-NOTICE_RESOURCE = "data/fonts/IBMPlexSansKR.NOTICE.md"
+# The files' folder in the package, as the NOTICE's File rows name them.
+PACKAGE_DIR = "dist/web/static/woff2-subset"
+NOTICE_RESOURCE = "data/fonts/Pretendard.NOTICE.md"
 # Issue #78: the wheel carries the fonts with their licence and notice, beside the fonts.
-LICENSE_RESOURCE = "data/fonts/IBMPlexSansKR.LICENSE.txt"
-LICENSE_SHA256 = "ac79862d95040358b197a7326fb0f94cbe1104fbdd3a65c735e29a7cfd3eabcb"
+LICENSE_RESOURCE = "data/fonts/Pretendard.LICENSE.txt"
+LICENSE_SHA256 = "b04538c9abec39a3db75108cf0af0fd9c77032fe8aa2cf38345b4d250e98e38e"
 # The licence the NOTICE and the README name, as the LICENSE file's own heading states it.
 OFL_HEADING = "SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007"
 
@@ -84,15 +78,13 @@ EXPECTED_FRAME_HEADERS = {
     "x-frame-options": "DENY",
 }
 
-PATH_VERSION = re.compile(r"/ibm-plex-sans-kr-(\d+\.\d+\.\d+)$")
-NOTICE_PACKAGE_VERSION = re.compile(
-    r"\| Package \| npm `@fontsource/ibm-plex-sans-kr` \*\*(\d+\.\d+\.\d+)\*\*"
-)
+PATH_VERSION = re.compile(r"/pretendard-(\d+\.\d+\.\d+)$")
+NOTICE_PACKAGE_VERSION = re.compile(r"\| Package \| npm `pretendard` \*\*(\d+\.\d+\.\d+)\*\*")
 # Names the gateway does not serve: one the package has and the gateway does not bundle, the
 # licence and notice beside the fonts, and ways of asking for a file outside their directory.
 UNSERVED_NAMES = (
-    "ibm-plex-sans-kr-korean-500-normal.woff2",
-    "IBMPlexSansKR.NOTICE.md",
+    "Pretendard-Medium.subset.woff2",
+    "Pretendard.NOTICE.md",
     "..%2Fcommon_passwords.txt",
     "%2E%2E/common_passwords.txt",
     "%2Fetc%2Fpasswd",
@@ -114,7 +106,7 @@ def _client() -> TestClient:
 
 def test_the_page_names_the_paths_the_router_serves() -> None:
     # AC-17. The @font-face URLs, the paths exempt from no-store, the fonts the router holds and
-    # the files the NOTICE describes are the same four, so none can drift from the others.
+    # the files the NOTICE describes are the same two, so none can drift from the others.
     assert "__CONSOLE_FONT_BASE_PATH__" not in CONSOLE_PAGE_HTML
     named = re.findall(r'url\("([^"]+)"\)', CONSOLE_PAGE_HTML)
     expected = {f"{CONSOLE_FONT_BASE_PATH}/{name}" for name in FONT_FILES}
@@ -136,7 +128,7 @@ def test_the_served_bytes_are_the_file_the_notice_describes(name: str) -> None:
     assert hashlib.sha256(body).hexdigest() == sha256
     # The row for this file, so a hash recorded against another file does not pass.
     notice = package.joinpath(NOTICE_RESOURCE).read_text(encoding="utf-8")
-    assert f"| File | `files/{name}`, sha256 `{sha256}`, {length:,} bytes |" in notice
+    assert f"| File | `{PACKAGE_DIR}/{name}`, sha256 `{sha256}`, {length:,} bytes |" in notice
 
 
 def test_the_fonts_ship_with_their_licence_and_notice_as_package_resources() -> None:
@@ -156,7 +148,7 @@ def test_the_fonts_ship_with_their_licence_and_notice_as_package_resources() -> 
 def test_a_font_missing_from_the_package_stops_the_gateway_at_import(tmp_path) -> None:
     # The packaging mistake itself: a copy of the package without one font, imported by a new
     # interpreter. The gateway must not start and then answer 500 for a font.
-    missing = "ibm-plex-sans-kr-latin-600-normal.woff2"
+    missing = "Pretendard-SemiBold.subset.woff2"
     package = Path(str(files("llm_auth_gateway")))
     shutil.copytree(
         package, tmp_path / package.name, ignore=shutil.ignore_patterns(missing, "__pycache__")
@@ -242,5 +234,5 @@ def test_the_path_carries_the_version_the_notice_records() -> None:
     notice_version = NOTICE_PACKAGE_VERSION.search(notice)
 
     assert path_version is not None, CONSOLE_FONT_BASE_PATH
-    assert notice_version is not None, "NOTICE has no `@fontsource/ibm-plex-sans-kr` Package row"
+    assert notice_version is not None, "NOTICE has no `pretendard` Package row"
     assert path_version.group(1) == notice_version.group(1)
