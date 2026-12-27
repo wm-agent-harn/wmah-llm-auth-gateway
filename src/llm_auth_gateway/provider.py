@@ -8,7 +8,7 @@ from typing import Any
 import httpx
 
 from llm_auth_gateway.config import Settings
-from llm_auth_gateway.logging import redact_text
+from llm_auth_gateway.logging import redact_gateway_secrets
 from llm_auth_gateway.openai_errors import (
     INVALID_PROVIDER_JSON,
     UPSTREAM_NETWORK_ERROR,
@@ -59,7 +59,7 @@ def sanitize_provider_json(value: Any, *, settings: Settings) -> Any:
         settings.secret_pepper,
     ]
     if isinstance(value, str):
-        return redact_text(value, secrets=secrets)
+        return redact_gateway_secrets(value, secrets=secrets)
     if isinstance(value, list):
         return [sanitize_provider_json(item, settings=settings) for item in value]
     if isinstance(value, dict):

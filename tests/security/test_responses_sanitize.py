@@ -2,9 +2,30 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from llm_auth_gateway.config import Settings
+from llm_auth_gateway.logging import redact_text
 from llm_auth_gateway.provider import sanitize_provider_json
 from tests.conftest import SENTINEL_ADMIN_TOKEN, SENTINEL_PEPPER, SENTINEL_PROVIDER_KEY
+
+# What a model may write that has the shape of a credential and is none (#126). The log rules
+# match every one of these; an answer has to arrive as the model wrote it.
+CREDENTIAL_SHAPED_ANSWERS = [
+    "def login(user: str, password: str) -> bool:",
+    'password = os.environ["DB_PASSWORD"]',
+    "Set-Cookie: theme=dark; Path=/",
+    "curl -H 'Authorization: Bearer YOUR_TOKEN'",
+    "Bearer YOUR_TOKEN",
+]
+# The same inside a string that is itself JSON, as tool-call arguments and JSON answers are.
+CREDENTIAL_SHAPED_JSON = [
+    '{"password": null}',
+    '{"new_password": true, "user": "a"}',
+    '{"password": "example"}',
+    '{"type": "object", "properties": {"password": {"type": "string"}}}',
+    '{"header": "Cookie: a=1", "n": 1}',
+]
 
 
 def _settings() -> Settings:
@@ -86,3 +107,44 @@ def test_sanitize_provider_json_redacts_secrets_across_responses_shaped_payload(
     assert output[2]["type"] == "function_call"
     assert output[2]["name"] == "run"
     assert output[2]["call_id"] == "call_1"
+
+
+@pytest.mark.parametrize("text", CREDENTIAL_SHAPED_ANSWERS + CREDENTIAL_SHAPED_JSON)
+def test_sanitize_provider_json_leaves_credential_shaped_answers_as_written(text: str) -> None:
+    # The contrast is the point: this text is masked in a log line and only there.
+    assert redact_text(text) != text
+
+    body = {
+        "choices": [
+            {
+                "message": {
+                    "content": text,
+                    "tool_calls": [{"function": {"name": "run", "arguments": text}}],
+                }
+            }
+        ],
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": text}]},
+            {"type": "function_call", "name": "run", "arguments": text},
+        ],
+    }
+
+    assert sanitize_provider_json(body, settings=_settings()) == body
+
+
+def test_sanitize_provider_json_still_masks_values_the_gateway_minted() -> None:
+    arguments = json.dumps(
+        {
+            "key": "lag_sk_0123abcd_SecretPart-1",
+            "session": "lag_cs_SessionPart-2",
+            "password": "lag_tp_PasswordPart-3",
+        }
+    )
+
+    sanitized = sanitize_provider_json({"arguments": arguments}, settings=_settings())
+
+    assert json.loads(sanitized["arguments"]) == {
+        "key": "lag_sk_[REDACTED]",
+        "session": "lag_cs_[REDACTED]",
+        "password": "lag_tp_[REDACTED]",
+    }
