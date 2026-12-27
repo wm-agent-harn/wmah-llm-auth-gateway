@@ -45,16 +45,33 @@ def _redact_password_field(match: re.Match[str]) -> str:
     return f"{prefix}[REDACTED]"
 
 
-def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
+def redact_gateway_secrets(value: str, *, secrets: Iterable[str] = ()) -> str:
+    """Mask the gateway's own secrets: the ones given, and any value with a prefix it mints.
+
+    Nothing here goes by the text around a value, as the rules redact_text adds do, so this is
+    the part a model's answer can go through (#126).
+    """
     redacted = value
     for secret in secrets:
         if secret:
             redacted = redacted.replace(secret, "[REDACTED]")
     redacted = GATEWAY_SECRET_PATTERN.sub("lag_sk_[REDACTED]", redacted)
-    # Prefix patterns run before COOKIE_HEADER_PATTERN so a redacted cookie line still reads
-    # sensibly instead of collapsing the whole header value first.
     redacted = CONSOLE_SESSION_PATTERN.sub("lag_cs_[REDACTED]", redacted)
-    redacted = TEMP_PASSWORD_PATTERN.sub("lag_tp_[REDACTED]", redacted)
+    return TEMP_PASSWORD_PATTERN.sub("lag_tp_[REDACTED]", redacted)
+
+
+def redact_text(value: str, *, secrets: Iterable[str] = ()) -> str:
+    """For log lines only: also masks values by the text around them.
+
+    That is the rest of the line after `Cookie:` or `Set-Cookie:`, a password field's value (an
+    unquoted one up to the next delimiter), and a bearer token after `Authorization:` or as the
+    whole string. The same values written another way, such as a bearer token elsewhere in a
+    line, are not masked. These rules match ordinary code and JSON as well, and can leave JSON
+    unparseable.
+    """
+    # The gateway's own secrets go before COOKIE_HEADER_PATTERN so a redacted cookie line still
+    # reads sensibly instead of collapsing the whole header value first.
+    redacted = redact_gateway_secrets(value, secrets=secrets)
     redacted = COOKIE_HEADER_PATTERN.sub(r"\1[REDACTED]", redacted)
     redacted = PASSWORD_FIELD_PATTERN.sub(_redact_password_field, redacted)
     redacted = AUTHORIZATION_VALUE_PATTERN.sub(r"\1[REDACTED]", redacted)

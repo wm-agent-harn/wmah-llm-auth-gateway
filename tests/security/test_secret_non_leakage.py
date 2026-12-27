@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import logging
 
+import pytest
 from fastapi.testclient import TestClient
 
 from tests.conftest import (
@@ -86,3 +88,36 @@ def test_provider_response_is_sanitized_when_upstream_echoes_sentinel_secrets(ap
     assert SENTINEL_ADMIN_TOKEN not in response.text
     assert issued["secret"] not in response.text
     assert "[REDACTED]" in response.text
+
+
+@pytest.mark.parametrize("route", ["/v1/chat/completions", "/v1/responses"])
+def test_an_answer_shaped_like_a_credential_reaches_the_caller_as_the_model_wrote_it(
+    app_client, route: str
+) -> None:
+    client, upstream, _settings = app_client
+    issued = _issue_secret(client)
+    code = "def login(user: str, password: str) -> bool:"
+    arguments = '{"password": null, "header": "Cookie: a=1"}'
+    upstream.state.response_body = {
+        "choices": [
+            {
+                "message": {
+                    "content": code,
+                    "tool_calls": [{"function": {"name": "run", "arguments": arguments}}],
+                }
+            }
+        ],
+        "output": [
+            {"type": "message", "content": [{"type": "output_text", "text": code}]},
+            {"type": "function_call", "name": "run", "arguments": arguments},
+        ],
+    }
+
+    response = client.post(
+        route, headers=gateway_headers(issued["secret"]), json=chat_payload()
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json() == upstream.state.response_body
+    returned = response.json()["choices"][0]["message"]["tool_calls"][0]["function"]["arguments"]
+    assert json.loads(returned) == {"password": None, "header": "Cookie: a=1"}
