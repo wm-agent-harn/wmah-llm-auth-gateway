@@ -10,7 +10,10 @@ from llm_auth_gateway.vault import MAX_SECRET_TTL_DAYS
 SecretStatus = Literal["active", "revoked", "expired", "superseded"]
 AdminLifecycleAction = Literal["issue", "revoke", "supersede"]
 ConsoleLifecycleAction = Literal["create", "reset", "delete", "offboard"]
-UsageEventKind = Literal["proxy_usage", "admin_lifecycle", "console_lifecycle", "ledger_gap"]
+ModelLifecycleAction = Literal["add", "update", "stop", "resume", "import"]
+UsageEventKind = Literal[
+    "proxy_usage", "admin_lifecycle", "console_lifecycle", "ledger_gap", "model_lifecycle"
+]
 
 
 class SecretCreateRequest(BaseModel):
@@ -62,7 +65,10 @@ class AuditActor(BaseModel):
     # str because the console path records a real username rather than a fixed principal.
     # `admin_ui` is the admin app's operator (#62); like `console_user` it carries a real
     # name, and downstream reads the kind as an opaque string (usage-stream-contract.md).
-    kind: Literal["bootstrap_admin_bearer", "console_user", "admin_ui"] = "bootstrap_admin_bearer"
+    # `gateway_start` is the gateway filling an empty model table from LAG_MODELS (#127).
+    kind: Literal["bootstrap_admin_bearer", "console_user", "admin_ui", "gateway_start"] = (
+        "bootstrap_admin_bearer"
+    )
     id: str = "bootstrap_admin"
 
 
@@ -91,6 +97,7 @@ class ProxyUsageEvent(UsageEventBase):
     error_category: str | None = None
     provider_status_code: int | None = None
     provider_usage: dict[str, object] | None = None
+    provider: str | None = None
 
 
 class AdminLifecycleEvent(UsageEventBase):
@@ -133,8 +140,24 @@ class LedgerGapEvent(UsageEventBase):
     lost_window_start: str
 
 
+class ModelLifecycleEvent(UsageEventBase):
+    """A change of one model of the table (model_table.py). It has no key, so no `kid`."""
+
+    event_kind: Literal["model_lifecycle"] = "model_lifecycle"
+    phase: None = None
+    event_type: None = None
+    actor: AuditActor
+    action: ModelLifecycleAction
+    model: str
+    changes: dict[str, object]
+
+
 UsageEventResponse = Annotated[
-    ProxyUsageEvent | AdminLifecycleEvent | ConsoleLifecycleEvent | LedgerGapEvent,
+    ProxyUsageEvent
+    | AdminLifecycleEvent
+    | ConsoleLifecycleEvent
+    | LedgerGapEvent
+    | ModelLifecycleEvent,
     Field(discriminator="event_kind"),
 ]
 

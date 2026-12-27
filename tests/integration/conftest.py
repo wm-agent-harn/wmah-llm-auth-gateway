@@ -4,3 +4,6 @@ from tests.integration.admin_app_harness import (  # noqa: F401
     make_admin_client,
     ui_dist,
 )
+
+# The model table's (#127).
+from tests.integration.model_api_harness import raw_redis  # noqa: F401

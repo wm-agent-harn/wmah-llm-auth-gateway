@@ -22,6 +22,7 @@ class UsageEventKind(StrEnum):
     ADMIN_LIFECYCLE = "admin_lifecycle"
     CONSOLE_LIFECYCLE = "console_lifecycle"
     LEDGER_GAP = "ledger_gap"
+    MODEL_LIFECYCLE = "model_lifecycle"
 
 
 class UsageEventType(StrEnum):
@@ -43,6 +44,14 @@ class AdminLifecycleAction(StrEnum):
     ISSUE = "issue"
     REVOKE = "revoke"
     SUPERSEDE = "supersede"
+
+
+class ModelLifecycleAction(StrEnum):
+    ADD = "add"
+    UPDATE = "update"
+    STOP = "stop"
+    RESUME = "resume"
+    IMPORT = "import"
 
 
 @dataclass(frozen=True)
@@ -76,6 +85,10 @@ class UsageEvent:
     # ledger_gap only: how many events the stream refused, and when the gap opened.
     lost_event_count: int | None = None
     lost_window_start: str | None = None
+    # Only on the outcome of a request handed to a provider, so its presence means "sent there".
+    provider: str | None = None
+    # model_lifecycle only: {field: [before, after]} for every field that changed.
+    changes: dict[str, object] | None = None
 
     def __post_init__(self) -> None:
         owner = self.owner if self.owner is not None else self.subject_id
@@ -121,6 +134,27 @@ class UsageEvent:
                     "console lifecycle events require " + ", ".join(sorted(missing_console))
                 )
 
+        if self.event_kind == UsageEventKind.MODEL_LIFECYCLE:
+            missing_model = [
+                name
+                for name, value in {
+                    "actor": self.actor,
+                    "action": self.action,
+                    "model": self.model,
+                    "changes": self.changes,
+                }.items()
+                if not value
+            ]
+            if missing_model:
+                raise ValueError(
+                    "model lifecycle events require " + ", ".join(sorted(missing_model))
+                )
+
+        if self.provider is not None and (
+            self.event_kind != UsageEventKind.PROXY_USAGE or phase != UsageEventPhase.OUTCOME
+        ):
+            raise ValueError("only a proxy outcome names a provider")
+
         object.__setattr__(self, "owner", owner)
         object.__setattr__(self, "team", team)
         object.__setattr__(self, "project", project_or_none(self.project))
@@ -163,6 +197,8 @@ class UsageEvent:
             "replaces_kid": self.replaces_kid,
             "lost_event_count": self.lost_event_count,
             "lost_window_start": self.lost_window_start,
+            "provider": self.provider,
+            "changes": self.changes,
         }
         for key, value in optional_values.items():
             if value is None:
@@ -418,6 +454,18 @@ def _normalize_event(
                 "lost_window_start": fields.get("lost_window_start") or None,
             }
         )
+    elif event_kind == UsageEventKind.MODEL_LIFECYCLE.value:
+        # Its own branch for the same reason: a model and its changes, and no key.
+        event.update(
+            {
+                "phase": None,
+                "event_type": None,
+                "actor": _parse_json_dict(fields.get("actor")),
+                "action": fields.get("action") or None,
+                "model": fields.get("model") or None,
+                "changes": _parse_json_dict(fields.get("changes")),
+            }
+        )
     elif event_kind == UsageEventKind.PROXY_USAGE.value:
         phase = fields.get("phase") or fields.get("event_type")
         if phase is None:
@@ -434,6 +482,7 @@ def _normalize_event(
                 "error_category": fields.get("error_category") or None,
                 "provider_status_code": _parse_int(fields.get("provider_status_code")),
                 "provider_usage": _parse_json_dict(fields.get("provider_usage")),
+                "provider": fields.get("provider") or None,
             }
         )
     else:

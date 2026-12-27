@@ -2,7 +2,7 @@
 
 The Redis stream keeps seven days; wmah-data's sink copies it here, and after the trim this
 table is the only copy (wmah-data V003). Columns are the ones that migration defines and
-the sink promotes; empty values arrive as NULL.
+the sink promotes, and two it leaves in `raw` (RAW_EVENT_COLUMNS); empty values arrive as NULL.
 
 Every query is bounded by a period (`since` <= occurred_at < `until`), which the
 occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. The
@@ -51,6 +51,12 @@ SUMMARY_MAX_ROWS = 200
 # the file, and no statement reads more than a chunk -- well inside the statement timeout.
 EXPORT_CHUNK_ROWS = 1000
 
+# Fields of an event the sink gives no column. `raw` keeps them as the text the stream held, so
+# `changes` is JSON text in there, not an object.
+RAW_EVENT_COLUMNS = {
+    "provider": "raw->>'provider'",
+    "changes": "(raw->>'changes')::jsonb",
+}
 EVENT_COLUMNS = (
     "stream_entry_id",
     "event_kind",
@@ -72,9 +78,14 @@ EVENT_COLUMNS = (
     "actor",
     "status_after",
     "label",
+    *RAW_EVENT_COLUMNS,
 )
-# Of those, the ones V003 declares jsonb: an export writes them as compact JSON text.
-JSON_EVENT_COLUMNS = frozenset({"provider_usage", "actor"})
+_EVENT_SELECT_SQL = ", ".join(
+    f"{RAW_EVENT_COLUMNS[name]} as {name}" if name in RAW_EVENT_COLUMNS else name
+    for name in EVENT_COLUMNS
+)
+# Of those, the ones read as jsonb: an export writes them as compact JSON text.
+JSON_EVENT_COLUMNS = frozenset({"provider_usage", "actor", "changes"})
 
 # The grouping column is chosen from this map and never from the request text.
 SUMMARY_GROUPS = {"kid": "kid", "owner": "owner"}
@@ -420,7 +431,7 @@ class AuditReader:
             params["cursor_at"] = search.cursor.occurred_at
             params["cursor_id"] = search.cursor.entry_id
         query = (
-            f"select {', '.join(EVENT_COLUMNS)} from lag_audit.usage_events "
+            f"select {_EVENT_SELECT_SQL} from lag_audit.usage_events "
             f"where {' and '.join(clauses)} "
             "order by occurred_at desc, stream_entry_id desc limit %(limit)s"
         )

@@ -8,16 +8,16 @@
 - `redis_key_prefix`는 env `LAG_REDIS_KEY_PREFIX` (`config.py:21`, 기본값 `lag`) → 실키 **`lag:usage:stream`**
 - **prefix 구분 주의**: systemd 유닛(`wmah-lag.service`)의 `wmah-secret-run … --redis-key-prefix wmah`는 **vault 부트스트랩**(runtime_vault) 네임스페이스 인자로 이 prefix와 무관하다. `LAG_REDIS_KEY_PREFIX`는 현재 어떤 배포 표면에도 바인딩되어 있지 않아(manifest는 비밀 4종만 바인딩, 유닛 `Environment=`에도 없음) 기본값 `lag`가 적용 중이다.
 
-## 필드 전수 (27종)
+## 필드 전수 (29종)
 
-값은 전부 **문자열**로 XADD된다. dict 값(`provider_usage`, `actor`)은 `json.dumps(value, sort_keys=True, separators=(",", ":"))`로 직렬화된다(`usage.py:135-136`) — 소비자는 JSON 파싱으로 복원한다.
+값은 전부 **문자열**로 XADD된다. dict 값(`provider_usage`, `actor`, `changes`)은 `json.dumps(value, sort_keys=True, separators=(",", ":"))`로 직렬화된다(`usage.py:135-136`) — 소비자는 JSON 파싱으로 복원한다.
 
 ### base 9 — 모든 이벤트에 항상 존재 (`usage.py:101-111`)
 
 | 필드 | 설명 |
 |---|---|
-| `event_kind` | discriminator: `proxy_usage` \| `admin_lifecycle` \| `console_lifecycle` \| `ledger_gap` |
-| `correlation_id` | 요청 상관관계 id (reissue는 old/new 이벤트가 한 correlation 공유) |
+| `event_kind` | discriminator: `proxy_usage` \| `admin_lifecycle` \| `console_lifecycle` \| `ledger_gap` \| `model_lifecycle` |
+| `correlation_id` | 요청 상관관계 id (reissue는 old/new 이벤트가, 모델 import는 그 모델 전부의 이벤트가 한 correlation 공유) |
 | `route` | 호출 경로 (예: `/v1/chat/completions`) |
 | `kid` | 대상 키 id (없으면 빈 문자열) |
 | `owner` | 키 소유자 (빈 문자열 가능) |
@@ -33,17 +33,17 @@
 | `phase` | proxy 처리 단계 (proxy 이벤트는 phase 필수 — `usage.py:74-75`) |
 | `event_type` | **legacy alias** — `phase`와 동일 값 복제 |
 
-### optional 16 — 값이 있을 때만 존재
+### optional 18 — 값이 있을 때만 존재
 
 | 필드 | 주 사용 kind | 설명 |
 |---|---|---|
-| `model` | proxy | 요청 모델 |
+| `model` | proxy·model_lifecycle | 요청 모델. `model_lifecycle`에서는 바뀐 모델의 이름 |
 | `result` | proxy | 처리 결과 (`success`/`auth_failure`/…) |
 | `http_status` | proxy | gateway 응답 상태 코드 (숫자의 str) |
 | `error_category` | proxy | 실패 분류 |
 | `provider_status_code` | proxy | provider 응답 상태 코드 |
 | `provider_usage` | proxy(성공) | provider 토큰 사용량 dict의 JSON 문자열 |
-| `actor` | lifecycle | 수행 주체 dict `{kind, id}`의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`). `kind`: `bootstrap_admin_bearer`(`/admin/*` bearer, id 고정 `bootstrap_admin`) \| `console_user`(개발자 콘솔, id=username) \| `admin_ui`(관리 앱 운영자, id=운영자명 — #62). 값 추가 근거는 아래 「actor.kind 값 추가」 |
+| `actor` | lifecycle | 수행 주체 dict `{kind, id}`의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`). `kind`: `bootstrap_admin_bearer`(`/admin/*` bearer, id 고정 `bootstrap_admin`) \| `console_user`(개발자 콘솔, id=username) \| `admin_ui`(관리 앱 운영자, id=운영자명 — #62) \| `gateway_start`(게이트웨이 시작 때 빈 모델 표를 채움, id 고정 `LAG_MODELS` — #127). 값 추가 근거는 아래 「actor.kind 값 추가」 |
 | `action` | lifecycle·proxy | 행위 (`issue`/`revoke`/`supersede`/`responses`/`models` 등; lifecycle 필수) |
 | `status_after` | lifecycle | 행위 이후 키 상태 (lifecycle 필수) |
 | `label` | lifecycle | 키 라벨 |
@@ -53,10 +53,12 @@
 | `replaces_kid` | lifecycle | 대체된 옛 키 kid |
 | `lost_event_count` | ledger_gap | 그 창에서 유실된 **lifecycle** 이벤트 수 (숫자의 str). proxy usage 는 포함하지 않는다 — 아래 표 참조. **승격 컬럼이 아니다**, 소비자는 `raw->>'lost_event_count'`로 읽는다 |
 | `lost_window_start` | ledger_gap | 그 결손이 시작된 시각 ISO-8601. 역시 `raw` 전용 |
+| `provider` | proxy(outcome) | 요청을 받은 provider의 이름. provider에 넘긴 요청의 outcome에만 있으므로, **있으면 「그 provider로 보냈다」는 뜻이다**(`usage.py`가 다른 이벤트에 실리는 것을 거부한다). 승격 컬럼이 아니다: `raw->>'provider'` |
+| `changes` | model_lifecycle | 바뀐 필드 전부를 담은 `{필드: [이전, 이후]}` dict의 JSON 문자열. 가격은 `prices` 목록 전체가 이전·이후로 들어간다. 승격 컬럼이 아니다: `raw`에는 문자열로 있으므로 `(raw->>'changes')::jsonb` |
 
 ### `console_lifecycle` — 콘솔 **계정** 사건 (필드 추가 0)
 
-콘솔 계정(`:28000` `/console` 로그인 계정)의 생성·리셋·삭제·오프보딩을 기록한다. **새 필드를 하나도 도입하지 않는다** — 위 base 9 + optional 중 `actor`·`action` 둘만 쓰므로 전수는 여전히 27종이다.
+콘솔 계정(`:28000` `/console` 로그인 계정)의 생성·리셋·삭제·오프보딩을 기록한다. **새 필드를 하나도 도입하지 않는다** — 위 base 9 + optional 중 `actor`·`action` 둘만 쓴다.
 
 | 필드 | 값 |
 |---|---|
@@ -69,6 +71,22 @@
 | `phase`/`event_type` | 발행되지 않는다 (proxy 전용) |
 
 오프보딩은 **계정 이벤트 1건 + 폐기된 키마다 `admin_lifecycle` `revoke` 1건**을 같은 `correlation_id`로 남긴다. 키를 0개 들고 있던 계정의 오프보딩은 계정 이벤트 1건만 남으며, 그 경우가 이 종류를 만든 이유다(`#57`).
+
+### `model_lifecycle` — 모델 표의 변경 (#127)
+
+운영자가 모델을 더하거나 고치거나 멈추거나 되돌리거나, 표 전체를 import 한 사건이다. 모델마다 한 건이다.
+
+| 필드 | 값 |
+|---|---|
+| `event_kind` | `model_lifecycle` |
+| `action` | `add` \| `update` \| `stop` \| `resume` \| `import` (`usage.py` `ModelLifecycleAction`) |
+| `model` | 모델의 이름 |
+| `changes` | 바뀐 필드마다 `[이전, 이후]`. 새 모델이면 이전은 `null`이다. 표가 스스로 세는 `revision`은 싣지 않는다 |
+| `actor` | 키 이벤트와 같다. 시작 때 `LAG_MODELS`로 빈 표를 채운 것이면 `{"kind": "gateway_start", "id": "LAG_MODELS"}`이고 `route`도 `LAG_MODELS`다 |
+| `kid`·`owner`·`team`·`project` | **항상 빈 문자열.** 모델 사건에는 키가 없다 |
+| `status_after`·`phase`/`event_type` | 발행되지 않는다 |
+
+`actor`·`action`·`model`·`changes`는 필수다. 아무것도 바꾸지 않은 요청(이미 멈춘 모델을 다시 멈춤)은 이벤트를 남기지 않는다.
 
 ### `ledger_gap` — 원장이 자기 결손을 신고하는 이벤트
 
@@ -138,7 +156,21 @@ append 가 실패한 이벤트는 stream 에 없으므로 PG 에도 없다. 그 
 | ops-console read-model | 집계 숫자 불변 | 모든 집계가 `event_kind = '…'` 또는 `kid is not null` 게이트이고 계정 사건은 `kid`가 없다. 필터 없는 로그 피드 쿼리에만 행이 늘고, 그 쿼리는 이미 `event_kind`를 select해 라벨링한다 (`wmah-ops-console/vite.config.ts` `gatewayReadModel`) |
 | Grafana / sql_exporter | 무영향 | `lag_audit.usage_events`를 읽는 커밋된 대시보드·컬렉터가 0건 |
 | **`raw` 전용 신규 필드** | 무영향 | 승격 컬럼이 아니므로 sink 의 INSERT 목록이 바뀌지 않고, `raw` jsonb 가 그대로 담는다. 소비자는 `raw->>'…'` 로 읽는다 |
-| **이 레포** | **깨진다 → 같이 넓힐 것** | `schemas.py`의 `UsageEventKind` Literal·`UsageEventResponse` union, `routers/admin.py`의 쿼리 필터 Literal, `usage.py`의 `UsageEventKind` StrEnum. `_normalize_event`는 새 kind 가 **lifecycle 필드의 부분집합일 때만** 안 고쳐도 된다(`console_lifecycle`이 그 경우). 자기 필드를 가진 kind 는 자기 분기가 필요하다(`ledger_gap`이 그 경우). 🔴 **그 면제는 이벤트 응답 모델이 pydantic 기본 `extra="ignore"` 라서 성립한다** — 정규화가 얹어 보내는 남는 키를 모델이 무시해 주기 때문이다. 지금 `extra="forbid"` 는 콘솔 **요청** 모델 4곳(`schemas.py`)에만 걸려 있는데, 누가 이벤트 응답 모델에도 걸면 면제가 사라지고 `console_lifecycle` 이 `/admin/usage` **응답 전체**를 깨뜨린다 |
+| **이 레포** | **깨진다 → 같이 넓힐 것** | `schemas.py`의 `UsageEventKind` Literal·`UsageEventResponse` union, `usage.py`의 `UsageEventKind` StrEnum (`routers/admin.py`의 쿼리 필터는 `schemas.py`의 그 Literal을 그대로 쓴다). `_normalize_event`는 새 kind 가 **lifecycle 필드의 부분집합일 때만** 안 고쳐도 된다(`console_lifecycle`이 그 경우). 자기 필드를 가진 kind 는 자기 분기가 필요하다(`ledger_gap`·`model_lifecycle`이 그 경우). 🔴 **그 면제는 이벤트 응답 모델이 pydantic 기본 `extra="ignore"` 라서 성립한다** — 정규화가 얹어 보내는 남는 키를 모델이 무시해 주기 때문이다. 지금 `extra="forbid"` 는 콘솔 **요청** 모델 4곳(`schemas.py`)에만 걸려 있는데, 누가 이벤트 응답 모델에도 걸면 면제가 사라지고 `console_lifecycle` 이 `/admin/usage` **응답 전체**를 깨뜨린다 |
+
+### `model_lifecycle`·`provider`·`changes`·`gateway_start` 추가 (2026-12-27 재측정, #127)
+
+위 축과 아래 `actor.kind` 축을 origin/dev(wmah-data `6d0acce` · wmah-ops-console `dde8c86` · wmah-infra `2c874cc`)에서 다시 쟀다. **`wmah-data`에 먼저 들어가야 할 변경은 없다.**
+
+| 축 | 결과 | 근거 |
+|---|---|---|
+| wmah-data sink | 무영향 | `event_kind`·`model`은 화이트리스트 없는 승격 텍스트(`src/lag_usage_sink.py:78-93`), `actor`는 dict 그대로 승격(`:95`), 새 필드 둘은 `raw`에만 남는다(`:284`) |
+| PG `lag_audit.usage_events` | 무영향 | `event_kind`는 공백 금지 CHECK뿐(`migration/V003__lag_audit_schema.sql:41`), `actor`·`raw`는 jsonb(`:35,38`) |
+| ops-console read-model | 무영향 | 두 질의가 `event_kind = 'admin_lifecycle'`(+`kid`)과 `'proxy_usage'`(+outcome)만 읽고 `actor`는 읽지 않는다(`server/overview.ts:46-55`) |
+| Grafana / sql_exporter | 무영향 | `wmah-infra/observability`에 `lag_audit`·`usage_events` 참조 0건 |
+| **이 레포** | **같이 넓혔다** | `usage.py`(`UsageEventKind`·`_normalize_event` 분기), `schemas.py`(`UsageEventKind`·`AuditActor.kind`·응답 union). 관리 앱의 감사 조회는 `provider`와 `changes`를 `raw`에서 읽는다(`admin_app/audit_pg.py` `RAW_EVENT_COLUMNS`) |
+
+**코드를 되돌릴 때**: 이전 코드의 `/admin/usage`는 모르는 kind가 하나라도 응답에 들면 전체가 실패한다. 되돌린 뒤 `model_lifecycle` 이벤트가 stream에서 트림될 때까지(기본 7일)는 `event_kind=proxy_usage`나 `admin_lifecycle`로 조회한다.
 
 ### actor.kind 값 추가 (`admin_ui`, 2026-10-10 실측, #63)
 

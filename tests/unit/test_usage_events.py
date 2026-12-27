@@ -2,7 +2,15 @@ from __future__ import annotations
 
 import json
 
-from llm_auth_gateway.usage import UsageEvent, UsageEventKind, UsageEventPhase
+import pytest
+
+from llm_auth_gateway.schemas import ModelLifecycleEvent, UsageListResponse
+from llm_auth_gateway.usage import (
+    UsageEvent,
+    UsageEventKind,
+    UsageEventPhase,
+    _normalize_event,
+)
 
 
 def test_proxy_usage_event_serializes_typed_usage_fields() -> None:
@@ -82,3 +90,83 @@ def test_admin_lifecycle_event_serializes_actor_and_reissue_metadata() -> None:
         "id": "bootstrap_admin",
         "kind": "bootstrap_admin_bearer",
     }
+
+
+ACTOR = {"kind": "admin_ui", "id": "alice"}
+CHANGES = {"max_output_tokens": [None, 8000], "provider": ["azure", "my_vllm"]}
+
+
+def _model_event(**overrides: object) -> UsageEvent:
+    fields: dict[str, object] = {
+        "event_kind": UsageEventKind.MODEL_LIFECYCLE,
+        "correlation_id": "corr-model-123",
+        "route": "/api/models/edit",
+        "actor": ACTOR,
+        "action": "update",
+        "model": "demo-small",
+        "changes": CHANGES,
+    }
+    return UsageEvent(**(fields | overrides))
+
+
+def test_model_lifecycle_event_serializes_its_model_and_changes() -> None:
+    fields = _model_event().to_redis_fields()
+
+    assert fields["event_kind"] == "model_lifecycle"
+    assert fields["action"] == "update"
+    assert fields["route"] == "/api/models/edit"
+    assert fields["model"] == "demo-small"
+    assert json.loads(fields["actor"]) == ACTOR
+    assert json.loads(fields["changes"]) == CHANGES
+    assert {"phase", "event_type", "status_after", "provider"}.isdisjoint(fields)
+
+
+@pytest.mark.parametrize("name", ["actor", "action", "model", "changes"])
+def test_a_model_event_says_who_did_what_to_which_model(name: str) -> None:
+    with pytest.raises(ValueError, match=f"^model lifecycle events require {name}$"):
+        _model_event(**{name: None})
+
+
+@pytest.mark.parametrize("kind", ["admin_ui", "bootstrap_admin_bearer", "gateway_start"])
+def test_a_model_stream_entry_round_trips_through_the_response_model(kind: str) -> None:
+    actor = {"kind": kind, "id": "someone"}
+    normalized = _normalize_event("1757289600000-0", _model_event(actor=actor).to_redis_fields())
+
+    (event,) = UsageListResponse.model_validate({"events": [normalized]}).events
+
+    assert isinstance(event, ModelLifecycleEvent)
+    assert event.actor.model_dump() == actor
+    assert (event.action, event.route) == ("update", "/api/models/edit")
+    assert (event.model, event.changes) == ("demo-small", CHANGES)
+
+
+def _proxy_event(phase: UsageEventPhase, provider: str | None) -> UsageEvent:
+    return UsageEvent(
+        correlation_id="corr-123",
+        route="/v1/chat/completions",
+        phase=phase,
+        model="demo-small",
+        provider=provider,
+    )
+
+
+def test_an_outcome_names_the_provider_it_was_sent_to_and_reads_back() -> None:
+    fields = _proxy_event(UsageEventPhase.OUTCOME, "azure").to_redis_fields()
+    assert fields["provider"] == "azure"
+
+    (event,) = UsageListResponse.model_validate(
+        {"events": [_normalize_event("1757289600000-0", fields)]}
+    ).events
+    assert event.model_dump()["provider"] == "azure"
+
+    # Refused before it reached one: no field in the stream, null in the answer.
+    fields = _proxy_event(UsageEventPhase.OUTCOME, None).to_redis_fields()
+    assert "provider" not in fields
+    assert _normalize_event("1757289600000-1", fields)["provider"] is None
+
+
+def test_only_an_outcome_can_name_a_provider() -> None:
+    with pytest.raises(ValueError, match="only a proxy outcome names a provider"):
+        _proxy_event(UsageEventPhase.ATTEMPT, "azure")
+    with pytest.raises(ValueError, match="only a proxy outcome names a provider"):
+        _model_event(provider="azure")
