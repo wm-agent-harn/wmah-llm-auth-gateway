@@ -22,12 +22,13 @@ from llm_auth_gateway.logging import configure_logging
 from llm_auth_gateway.model_table import (
     ModelEntry,
     ModelEvent,
+    ModelTableError,
     ModelTableNotEmptyError,
     RedisModelStore,
 )
 from llm_auth_gateway.provider import OpenAICompatibleProvider
 from llm_auth_gateway.redis_master import MasterAwareRedis, default_redis_client_factory
-from llm_auth_gateway.routers import admin, admin_console, console, openai
+from llm_auth_gateway.routers import admin, admin_console, admin_models, console, openai
 from llm_auth_gateway.usage import ModelLifecycleAction, RedisUsageStore
 from llm_auth_gateway.vault import RedisVault
 
@@ -182,6 +183,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(admin.router)
     app.include_router(admin_console.router)
+    app.include_router(admin_models.router)
+    app.add_exception_handler(ModelTableError, admin_models.refused)
     app.include_router(console.router)
     app.include_router(openai.router)
     # Outside the exception handlers below, so the answers they render are covered too.

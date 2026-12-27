@@ -6,4 +6,4 @@ from tests.integration.admin_app_harness import (  # noqa: F401
 )
 
 # The model table's (#127).
-from tests.integration.model_api_harness import raw_redis  # noqa: F401
+from tests.integration.model_api_harness import models_gateway, raw_redis  # noqa: F401

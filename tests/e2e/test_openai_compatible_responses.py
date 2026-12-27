@@ -6,18 +6,13 @@ import pytest
 from fastapi.testclient import TestClient
 
 from llm_auth_gateway.app import create_app
-from llm_auth_gateway.config import Settings
 from llm_auth_gateway.provider import RESPONSES_ROUTE
-from tests.conftest import SENTINEL_ADMIN_TOKEN, SENTINEL_PEPPER, admin_headers, gateway_headers
+from tests.conftest import PROVIDER_NAME, admin_headers, gateway_headers, make_settings
 
 
 def test_real_openai_compatible_provider_responses_e2e(redis_url, redis_key_prefix) -> None:
-    provider_base_url = os.environ.get("LAG_E2E_PROVIDER_BASE_URL") or os.environ.get(
-        "LAG_PROVIDER_BASE_URL"
-    )
-    provider_api_key = os.environ.get("LAG_E2E_PROVIDER_API_KEY") or os.environ.get(
-        "LAG_PROVIDER_API_KEY"
-    )
+    provider_base_url = os.environ.get("LAG_E2E_PROVIDER_BASE_URL")
+    provider_api_key = os.environ.get("LAG_E2E_PROVIDER_API_KEY")
     model = os.environ.get("LAG_E2E_MODEL")
     if not provider_base_url or not provider_api_key or not model:
         pytest.skip(
@@ -25,15 +20,12 @@ def test_real_openai_compatible_provider_responses_e2e(redis_url, redis_key_pref
             "LAG_E2E_PROVIDER_API_KEY, and LAG_E2E_MODEL for real provider E2E"
         )
 
-    settings = Settings(
+    settings = make_settings(
+        redis_url=redis_url,
+        redis_key_prefix=redis_key_prefix,
         provider_base_url=provider_base_url,
         provider_api_key=provider_api_key,
-        redis_url=redis_url,
-        secret_pepper=SENTINEL_PEPPER,
-        admin_token=SENTINEL_ADMIN_TOKEN,
         upstream_timeout_seconds=30,
-        console_allowed_origins="https://testserver",
-        redis_key_prefix=redis_key_prefix,
     )
     issue_payload = {
         "owner": "e2e-owner",
@@ -63,6 +55,13 @@ def test_real_openai_compatible_provider_responses_e2e(redis_url, redis_key_pref
         assert issued["superseded_by_kid"] is None
         assert issued["supersedes_kid"] is None
         assert "secret_hash" not in issued_response.text
+
+        added = client.post(
+            "/admin/models",
+            headers=admin_headers(),
+            json={"name": model, "provider": PROVIDER_NAME, "provider_model": model},
+        )
+        assert added.status_code == 201, added.text
 
         response = client.post(
             RESPONSES_ROUTE,
@@ -111,6 +110,7 @@ def test_real_openai_compatible_provider_responses_e2e(redis_url, redis_key_pref
         outcome = proxy_events[-1]
         assert outcome["result"] == "success"
         assert outcome["http_status"] == 200
+        assert outcome["provider"] == PROVIDER_NAME
         assert outcome["provider_usage"]["total_tokens"] >= 1
 
         lifecycle_events = [

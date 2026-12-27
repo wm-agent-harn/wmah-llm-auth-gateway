@@ -21,7 +21,7 @@ import asyncio
 import hmac
 import logging
 import secrets
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal, cast
@@ -85,6 +85,7 @@ from llm_auth_gateway.console_sessions import (
     RedisUserLockout,
 )
 from llm_auth_gateway.logging import configure_logging
+from llm_auth_gateway.model_table import ModelTableError, RedisModelStore
 from llm_auth_gateway.redis_master import (
     MasterAwareRedis,
     NoRedisMasterError,
@@ -364,6 +365,7 @@ def create_app(settings: AdminAppSettings) -> FastAPI:
             app.state.vault = RedisVault(store_redis, prefix)
             app.state.accounts = RedisConsoleAccountStore(store_redis, prefix)
             app.state.usage_store = RedisUsageStore(store_redis, prefix)
+            app.state.model_store = RedisModelStore(store_redis, prefix, app.state.usage_store)
             app.state.sessions = RedisConsoleSessionStore(
                 store_redis,
                 prefix,
@@ -396,6 +398,7 @@ def create_app(settings: AdminAppSettings) -> FastAPI:
         exception_handlers={
             RequestValidationError: _validation_error,
             ApiError: _api_error,
+            ModelTableError: _model_refused,
             ReadOnlyError: _redis_unavailable,
             RedisConnectionError: _redis_unavailable,
             **{error: _audit_database_unavailable for error in AUDIT_DATABASE_UNUSABLE},
@@ -412,6 +415,7 @@ def create_app(settings: AdminAppSettings) -> FastAPI:
     _add_auth_routes(app)
     _add_key_routes(app)
     _add_account_routes(app)
+    _add_model_routes(app)
     _add_audit_routes(app)
     app.mount("/", StaticFiles(directory=settings.ui_dist, html=True), name="ui")
     return app
@@ -752,6 +756,60 @@ def _add_account_routes(app: FastAPI) -> None:
         )
 
 
+# --- models ---------------------------------------------------------------------------------
+
+
+async def _change_models(
+    request: Request, operation: Callable[..., Awaitable[dict[str, object]]], route: str
+) -> dict[str, Any]:
+    """Run one of admin_ops' operations that change the model table, as the operator."""
+    state = request.app.state
+    return await operation(
+        model_store=state.model_store,
+        # Empty until the gateway has started once. Until then no model can be added, brought back
+        # or moved to another provider; everything else works.
+        connected=await state.model_store.connected_providers(),
+        actor=_actor(request),
+        route=route,
+        body=await request.body(),
+    )
+
+
+def _add_model_routes(app: FastAPI) -> None:
+    @app.get(f"{API_PREFIX}/models")
+    async def list_models(request: Request) -> dict[str, Any]:
+        model_store = request.app.state.model_store
+        return await admin_ops.list_models(
+            model_store=model_store, connected=await model_store.connected_providers()
+        )
+
+    @app.post(f"{API_PREFIX}/models", status_code=201)
+    async def add_model(request: Request) -> dict[str, Any]:
+        return await _change_models(request, admin_ops.add_model, f"{API_PREFIX}/models")
+
+    @app.post(f"{API_PREFIX}/models/edit")
+    async def edit_model(request: Request) -> dict[str, Any]:
+        return await _change_models(request, admin_ops.edit_model, f"{API_PREFIX}/models/edit")
+
+    @app.post(f"{API_PREFIX}/models/stop")
+    async def stop_model(request: Request) -> dict[str, Any]:
+        return await _change_models(request, admin_ops.stop_model, f"{API_PREFIX}/models/stop")
+
+    @app.post(f"{API_PREFIX}/models/resume")
+    async def resume_model(request: Request) -> dict[str, Any]:
+        return await _change_models(request, admin_ops.resume_model, f"{API_PREFIX}/models/resume")
+
+    @app.get(f"{API_PREFIX}/models/export")
+    async def export_models(request: Request) -> JSONResponse:
+        return JSONResponse(
+            await request.app.state.model_store.export(), headers=admin_ops.MODEL_EXPORT_HEADERS
+        )
+
+    @app.post(f"{API_PREFIX}/models/import")
+    async def import_models(request: Request) -> dict[str, Any]:
+        return await _change_models(request, admin_ops.import_models, f"{API_PREFIX}/models/import")
+
+
 # --- audit (PostgreSQL) -------------------------------------------------------------------
 
 
@@ -1065,6 +1123,11 @@ async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
 async def _api_error(_request: Request, exc: Exception) -> JSONResponse:
     error = cast(ApiError, exc)
     return _error(error.status, error.code)
+
+
+async def _model_refused(_request: Request, exc: Exception) -> JSONResponse:
+    status, error = admin_ops.model_refusal(cast(ModelTableError, exc))
+    return JSONResponse(error, status_code=status)
 
 
 async def _redis_unavailable(request: Request, _exc: Exception) -> JSONResponse:
