@@ -56,7 +56,7 @@ def test_the_quick_start_documents_request_id_retry_headers_and_the_model_list()
     assert "`retry-after`" in section and "`retry-after-ms`" in section
     assert "x-ratelimit-*" in section
     assert "GET /v1/models" in section
-    assert "LAG_MODELS" in section
+    assert "max_output_tokens" in section and "`features`" in section
 
 
 def test_the_quick_start_names_no_real_host_or_key() -> None:

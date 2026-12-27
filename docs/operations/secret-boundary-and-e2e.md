@@ -8,13 +8,13 @@ Provider 원본 secret의 **raw 값**은 Redis, 로그, 응답, gateway-issued s
 
 | Secret 종류 | 예 | 저장 위치 | 이유 |
 |---|---|---|---|
-| Provider 원본 secret | OpenAI API key, OpenAI-compatible Provider key | env/deployment config·운영 secret store, 또는 `wmah-secret-run` bootstrap(kv#31)으로 gateway runtime에 주입 | raw 값은 Redis·README·client config·로그·registry 미저장; kv#31 이후 AEAD 암호문은 `runtime_vault` namespace에 존재 가능(복호는 vault-외 master key) |
+| Provider 원본 secret(연결한 Provider마다 하나) | `LAG_PROVIDERS__<NAME>__API_KEY` | env/deployment config·운영 secret store, 또는 `wmah-secret-run` bootstrap(kv#31)으로 gateway runtime에 주입 | raw 값은 Redis·README·client config·로그·registry 미저장; kv#31 이후 AEAD 암호문은 `runtime_vault` namespace에 존재 가능(복호는 vault-외 master key) |
 | Gateway-issued secret | `lag_sk_...` | raw secret은 발급 응답에서 1회 반환. Redis에는 HMAC verifier와 metadata만 저장 | 사용자/앱별 발급, 폐기, 사용량 추적용 |
 | Runtime-vault encrypted secret | `prod/wm-lag/DATABASE_URL` 같은 runtime secret | shared runtime-vault Redis namespace | `wmah-secret` / `wmah-secret-run` external bootstrap용 ciphertext와 metadata 저장 |
 | Runtime-vault master key | 32-byte master key | inherited FD 또는 platform-managed ephemeral credential file | shared runtime-vault decrypt root-of-trust, Redis/LAG 내부에 저장하지 않음 |
 | HMAC pepper | `LAG_SECRET_PEPPER` | env/deployment config 또는 운영 secret store | Redis dump만으로 raw gateway secret 검증을 어렵게 함 |
 | Admin bootstrap token | `LAG_ADMIN_TOKEN` | env/deployment config 또는 운영 secret store | MVP admin API 보호용 |
-| Usage event | subject, kid, route, model, result, status, usage | Redis stream | 사용량 attribution과 감사용. raw secret은 포함하지 않음 |
+| Usage event | subject, kid, route, model, provider 이름, result, status, usage | Redis stream | 사용량 attribution과 감사용. raw secret은 포함하지 않음 |
 
 ## Redis의 역할
 
@@ -27,6 +27,7 @@ Redis는 이 MVP에서 두 개의 분리된 plane을 같은 deployment 위에 �
 | Gateway-issued secret revoke 상태 저장 | 예 | per-`kid` 폐기 |
 | Runtime-vault ciphertext / activation / audit 저장 | 예 | shared `wmah-key-vault` component가 `runtime_vault` namespace와 별도 ACL user로 관리 |
 | Usage event 저장 | 예 | immutable attempt/outcome event |
+| 모델 표와 연결된 Provider의 이름 저장 | 예 | `{prefix}:models`, `{prefix}:providers`. Provider의 URL과 key는 어느 쪽에도 없음 |
 | Provider 원본 API key raw 값 저장 | 아니오 | 주입 출처 env/deployment 또는 `wmah-secret-run`; kv#31 이후 AEAD 암호문은 `runtime_vault` namespace 가능 |
 | HMAC pepper(`LAG_SECRET_PEPPER`) raw 값 저장 | 아니오 | crown jewel — Provider key와 동일: raw 미저장, kv#31 이후 AEAD 암호문은 `runtime_vault` namespace 가능 |
 
@@ -82,7 +83,7 @@ Provider outbound request
 
 ## AC-7 Provider E2E 실행
 
-AC-7은 실제 OpenAI-compatible Provider credential이 있어야만 통과할 수 있습니다. credential이 없으면 `BLOCKED`이며 `PASSED`가 아닙니다.
+AC-7은 실제 OpenAI-compatible Provider credential이 있어야만 통과할 수 있습니다. credential이 없으면 `BLOCKED`이며 `PASSED`가 아닙니다. 시험은 이 Provider 하나를 연결한 게이트웨이를 띄우고, 모델을 모델 표에 더한 뒤 부릅니다. Provider가 여럿이면 Provider마다 값을 바꿔 한 번씩 실행합니다.
 
 로컬 shell에서만 다음 값을 주입합니다. 파일로 저장하지 않습니다.
 
@@ -94,7 +95,7 @@ export LAG_E2E_MODEL="<provider-supported-model>"
 uv run pytest tests/e2e -q -rs
 ```
 
-OpenAI 외 Provider를 쓰는 경우 `LAG_E2E_PROVIDER_BASE_URL`과 `LAG_E2E_MODEL`은 해당 Provider의 OpenAI-compatible API 문서에 맞춥니다.
+OpenAI 외 Provider를 쓰는 경우 `LAG_E2E_PROVIDER_BASE_URL`과 `LAG_E2E_MODEL`은 해당 Provider의 OpenAI-compatible API 문서에 맞춥니다. `LAG_E2E_MODEL`은 그 Provider가 아는 이름입니다(Azure면 deployment 이름). key에는 [같은 규칙](../../README.md#provider-연결)이 적용됩니다.
 
 ## 테스트 결과 공유 규칙
 

@@ -3,7 +3,8 @@
 팀 내부용 LLM Auth Gateway(LAG)는 Provider 원본 secret을 gateway 런타임에만 두고,
 개발자/애플리케이션에는 owner/team 범위의 gateway-issued secret만 발급합니다. MVP는
 OpenAI 호환 `POST /v1/chat/completions` / `POST /v1/responses` 비스트리밍 프록시, 기본 30일 TTL(관리자 발급은 1~365일)을 갖는 Redis 기반
-gateway key lifecycle 기록, 그리고 `/admin/usage` 운영 조회면을 검증합니다. 개발자가 자기 key를 발급·폐기하는
+gateway key lifecycle 기록, 그리고 `/admin/usage` 운영 조회면을 검증합니다. OpenAI 호환 Provider는 몇 곳이든
+연결할 수 있고, 호출자에게 제공할 모델은 운영자가 재시작 없이 더합니다([모델 관리](#모델-관리)). 개발자가 자기 key를 발급·폐기하는
 콘솔(`/console`)과, 별도 프로세스인 관리자용 웹 화면([관리 앱](#관리-앱))도 이 저장소에 있습니다. Runtime-vault는
 별도 shared component인 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 external bootstrap only로 담당하며,
 LAG 프로세스는 계속 env-only consumer로 유지합니다.
@@ -20,8 +21,8 @@ uv run python main.py
 실패합니다. 값은 모두 placeholder입니다.
 
 ```bash
-export LAG_PROVIDER_BASE_URL="https://{resource}.openai.azure.com/openai/v1"
-export LAG_PROVIDER_API_KEY="<provider-api-key>"
+export LAG_PROVIDERS__AZURE__BASE_URL="https://{resource}.openai.azure.com/openai/v1"
+export LAG_PROVIDERS__AZURE__API_KEY="<provider-api-key>"
 export LAG_SECRET_PEPPER="<16자 이상 랜덤 문자열>"
 export LAG_ADMIN_TOKEN="<16자 이상 랜덤 문자열>"
 export LAG_CONSOLE_ALLOWED_ORIGINS="https://<콘솔이 열리는 호스트>:<포트>"
@@ -30,19 +31,28 @@ export LAG_REDIS_URL="redis://:<password>@127.0.0.1:6379/0"   # 또는 LAG_REDIS
 uv run python main.py
 ```
 
+처음 시작한 게이트웨이에는 제공할 모델이 없어서 모든 요청을 `404 model_not_found`로 거절합니다. 다른 셸에서 첫
+모델을 더하면 재시작 없이 바로 쓸 수 있습니다. `demo-small`은 호출자가 쓸 이름으로, 지어낸 예입니다.
+
+```bash
+curl -sS http://127.0.0.1:8000/admin/models \
+  -H "Authorization: Bearer <admin-token>" \
+  -d '{"name": "demo-small", "provider": "azure", "provider_model": "<deployment-name>"}'
+```
+
 운영 배포에서는 이 값들을 셸 export가 아니라 `wmah-secret-run -- <gateway command>` external
 bootstrap으로 주입합니다(아래 *Shared runtime-vault boundary*). 나머지 선택 변수와 기본값은
 다음 표에 있습니다.
 
 ## 실행 환경 변수
 
-`src/llm_auth_gateway/config.py`의 `Settings` 15종 전수입니다. 기본값이 `—`인 항목은
+`src/llm_auth_gateway/config.py`의 `Settings`가 읽는 변수 전부입니다. 기본값이 `—`인 항목은
 pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실패합니다.
 
 | 변수 | 필수 | 기본값 | 목적 |
 |---|---|---|---|
-| `LAG_PROVIDER_BASE_URL` | 필수 | — | OpenAI 호환 Provider base URL. **LAG가 여기에 `/v1/...` 라우트를 직접 덧붙입니다**(아래 절) |
-| `LAG_PROVIDER_API_KEY` | 필수 | — | Provider 원본 secret. 클라이언트 예시에 넣지 않습니다. Azure OpenAI upstream이면 **Azure API key**입니다(아래 절) |
+| `LAG_PROVIDERS__<NAME>__BASE_URL` | 하나 이상 | — | OpenAI 호환 Provider 한 곳의 base URL. **LAG가 여기에 `/v1/...` 라우트를 직접 덧붙입니다**([Provider 연결](#provider-연결)) |
+| `LAG_PROVIDERS__<NAME>__API_KEY` | 위와 한 쌍 | — | 그 Provider의 원본 secret. 공백, `"`, `\` 없는 ASCII 16자 이상. 클라이언트 예시에 넣지 않습니다. Azure OpenAI upstream이면 **Azure API key**입니다 |
 | `LAG_REDIS_URL` | 조건부 | (빈 값) | 내부 Redis URL(단일 노드/개발용; `LAG_REDIS_CANDIDATES` 미주입 시 fallback) |
 | `LAG_REDIS_CANDIDATES` | 조건부 | (빈 값) | HA용 Redis 후보 URL 목록(공백 구분). 앱이 ROLE로 master를 판별해 접속하고 failover 시 재판별합니다. 설정 시 `LAG_REDIS_URL`보다 우선 |
 | `LAG_SECRET_PEPPER` | 필수 | — | gateway secret verifier용 HMAC pepper. 16자 이상 |
@@ -55,24 +65,46 @@ pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실�
 | `LAG_CONSOLE_LOCKOUT_THRESHOLD` | 선택 | `5` | 1차 락아웃 카운터(`username` + IP 해시) 임계 실패 횟수. 로그인 성공 시 초기화됩니다 |
 | `LAG_CONSOLE_LOCKOUT_GLOBAL_THRESHOLD` | 선택 | `50` | 2차 락아웃 카운터(`username` 단위) 임계 실패 횟수. 분산 시도에 예산을 새로 주지 않기 위해 **성공해도 초기화하지 않습니다** |
 | `LAG_CONSOLE_LOCKOUT_WINDOW_SECONDS` | 선택 | `900`(15분) | 락아웃 window 길이. 첫 실패 시점에 고정되며(`EXPIRE ... NX`) 슬라이딩하지 않습니다 |
-| `LAG_MODELS` | 선택 | (빈 값) | `GET /v1/models`가 돌려줄 model 이름 목록(공백 구분, 적힌 순서, 중복은 한 번). 요청 body의 `model`에 넣을 이름(Azure upstream이면 deployment 이름)을 적습니다. 비어 있으면 빈 목록입니다 — [클라이언트 빠른 시작](#클라이언트-빠른-시작) |
+| `LAG_MODELS` | 선택 | (빈 값) | **이전 버전에서 옮길 때만** 씁니다. 모델 표가 비어 있고 Provider가 정확히 하나 연결되어 있으면, 시작할 때 이 이름들(공백 구분)로 표를 한 번 채웁니다. 이름 규칙에 어긋나는 것이 있으면 기동이 실패합니다. 채운 뒤에는 지우세요 — [Provider가 하나이던 버전에서 옮기기](#provider가-하나이던-버전에서-옮기기) |
 
 Redis 대상은 **`LAG_REDIS_CANDIDATES`와 `LAG_REDIS_URL` 중 최소 하나**가 필요합니다. 둘 다
-비어 있으면 설정 검증이 실패합니다.
+비어 있으면 설정 검증이 실패합니다. 게이트웨이는 시작할 때 Redis에 씁니다(연결된 Provider의 이름). 그래서
+`LAG_REDIS_URL` 하나만 주었는데 그것이 읽기 전용 복제본이면 `ReadOnlyError`로 기동이 실패합니다.
 
 설정은 환경 변수에서만 로드합니다. `.env`, `*.key`, `id_rsa`, `credentials.json` 파일은
 사용하지 않습니다.
 
-### `LAG_PROVIDER_BASE_URL` — LAG가 라우트를 덧붙이는 base
+### Provider 연결
 
-이 값은 **LAG가 `/v1/chat/completions`·`/v1/responses` 라우트를 직접 덧붙이는 base**입니다.
+Provider마다 변수 두 개를 둡니다. OpenAI 호환 서비스면 무엇이든, 몇 곳이든 됩니다. Provider를 더하거나 바꾸면
+재시작해야 하고, 모델은 재시작 없이 더합니다([모델 관리](#모델-관리)).
+
+```bash
+export LAG_PROVIDERS__AZURE__BASE_URL="https://{resource}.openai.azure.com/openai/v1"
+export LAG_PROVIDERS__AZURE__API_KEY="<provider-api-key>"
+export LAG_PROVIDERS__MY_VLLM__BASE_URL="http://<vllm-host>:8000/v1"
+export LAG_PROVIDERS__MY_VLLM__API_KEY="$(openssl rand -hex 16)"   # 인증이 없는 서버라 임의의 값
+```
+
+- **이름**: `<NAME>`을 소문자로 바꾼 것이 Provider의 이름입니다(`azure`, `my_vllm`). 영문자로 시작해 영문자·숫자·`_`만
+  쓰고, `__`는 구분자라 넣을 수 없습니다. 모델 표가 이 이름으로 Provider를 가리키므로, 이름을 바꾸거나 Provider를
+  빼면 그 모델들은 제공되지 않습니다(표에서 지워지지는 않습니다).
+- **URL**: 절대 `http(s)` URL입니다. 어디까지 적는지는 아래 표에 있습니다.
+- **key**: 공백, `"`, `\`가 없는 출력 가능한 ASCII 16자 이상입니다. 게이트웨이는 연결된 모든 Provider의 key를 모든
+  Provider의 응답에서 글자 그대로 찾아 가립니다. 그래서 짧은 key는 멀쩡한 응답을 망가뜨립니다 — key가 `none`이면
+  `{"level": "none"}`이 `{"level": "[REDACTED]"}`로 나갑니다. `"`와 `\`는 응답 속 JSON 문자열에서 모양이 바뀌어 가리지
+  못하므로 받지 않습니다. 인증이 없는 서버에는 위처럼 임의의 긴 문자열을 넣습니다.
+- 두 변수 중 하나가 없거나 규칙에 어긋나거나 Provider가 하나도 없으면 기동이 실패합니다. 오류는 어느 설정인지만
+  말하고 값은 말하지 않습니다.
+
+**`BASE_URL`은 LAG가 `/v1/chat/completions`·`/v1/responses` 라우트를 직접 덧붙이는 base**입니다.
 Azure OpenAI의 v1 surface를 upstream으로 쓰는 실배포는 placeholder 리소스명 기준으로
-`LAG_PROVIDER_BASE_URL=https://{resource}.openai.azure.com/openai/v1` 형태를 씁니다.
+`https://{resource}.openai.azure.com/openai/v1` 형태를 씁니다.
 
 `provider.py`의 `provider_url()`이 `/v1` 인지형 결합을 하므로(base가 이미 `/v1`로 끝나면 라우트의
 `/v1` 접두를 떼고 붙입니다) 아래 네 형태가 모두 같은 최종 URL로 수렴합니다.
 
-| `LAG_PROVIDER_BASE_URL` | 최종 요청 URL(`/v1/chat/completions` 기준) |
+| `BASE_URL` | 최종 요청 URL(`/v1/chat/completions` 기준) |
 |---|---|
 | `https://{resource}.openai.azure.com/openai` | `https://{resource}.openai.azure.com/openai/v1/chat/completions` |
 | `https://{resource}.openai.azure.com/openai/v1` | 〃 |
@@ -86,19 +118,13 @@ Azure OpenAI의 v1 surface를 upstream으로 쓰는 실배포는 placeholder 리
 > `base_url`에 넣으면 `.../openai/chat/completions`가 되어 404입니다. 혼동을 없애려면 실배포와
 > 같은 `.../openai/v1`을 쓰세요.
 
-같은 base가 `/v1/chat/completions`와 `/v1/responses`를 모두 서빙하며, deployment 선택은
-요청 body의 `model` 필드로 이루어집니다. 이때 `model` 값은 모델 이름이 아니라
-**Azure deployment 이름**입니다. 이 저장소와 `wmah-infra` 런북은 placeholder 관례를 따르므로
-실제 deployment 이름·리소스명을 문서에 적지 않습니다. 값은 다음 경로로 확인하세요.
+같은 base가 `/v1/chat/completions`와 `/v1/responses`를 모두 서빙하며, Azure는 요청 body의 `model`로
+deployment를 고릅니다. LAG가 그 자리에 넣는 값은 모델 표의 `provider_model`이므로, 거기에는 모델 이름이 아니라
+**Azure deployment 이름**을 적습니다. 이 저장소와 `wmah-infra` 런북은 placeholder 관례를 따르므로
+실제 deployment 이름·리소스명을 문서에 적지 않습니다. Azure Portal / Microsoft Foundry 포털에서 해당 리소스의
+**Deployments** 목록으로 확인하고, 이미 더한 모델의 것은 `GET /admin/models`에서 봅니다.
 
-- **`/admin/usage`의 과거 `proxy_usage` 이벤트 `model` 필드** — 성공한 호출이 한 번이라도 있으면
-  그 값이 현재 쓰이는 deployment 이름입니다(`GET /admin/usage?event_kind=proxy_usage`). 응답은 가장 최근
-  이벤트들을 오래된 순으로 담으므로 마지막 `result=success` 이벤트를 보면 됩니다. 없으면 `limit`을 1000까지
-  올리고, 최근 7일 안에 성공한 호출이 없으면 [관리 앱](#관리-앱)의 감사 검색에서 찾습니다.
-- Azure Portal / Microsoft Foundry 포털에서 해당 리소스의 **Deployments** 목록.
-- 배포 호스트의 gateway systemd 유닛/config에 주입된 값(운영자 접근 권한 필요).
-
-`LAG_PROVIDER_API_KEY`는 Azure OpenAI upstream에서 **Azure API key**이며 Microsoft Entra ID
+Azure OpenAI의 `API_KEY`는 **Azure API key**이며 Microsoft Entra ID
 토큰이 아닙니다. LAG는 이 값을 `Authorization: Bearer <key>`로 보냅니다(`provider.py`의
 `build_provider_headers`) — Azure v1 surface는 OpenAI SDK와 동일하게 API key를 Bearer로 받습니다.
 
@@ -128,10 +154,11 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. 선택 body `{"ttl_days": N}`으로 새 key의 기간을 정하며, 생략하면 기존 key의 기간을 물려받습니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
-| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
-| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. Provider 선택을 넓히지 않고 단일 upstream 계약만 검증합니다. Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값에 게이트웨이 자신의 비밀값(Provider key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·403은 게이트웨이의 자격 증명이나 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
+| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
+| `GET`·`POST /admin/models`, `POST /admin/models/edit`·`/stop`·`/resume`, `GET /admin/models/export`, `POST /admin/models/import` | admin bearer | 호출자에게 제공할 모델의 목록, 추가, 수정, 중지, 다시 제공, 내보내기, 가져오기입니다. [모델 관리](#모델-관리) 참조 |
+| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. 요청은 body의 `model`에 적힌 모델의 Provider 한 곳으로만 가고, 제공하지 않는 모델이면 어디에도 보내지 않고 `404 model_not_found`로 답합니다. 보내는 body에서 바꾸는 것은 `model` 하나입니다(그 Provider가 아는 이름으로). Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값과 JSON 객체의 필드 이름에 게이트웨이 자신의 비밀값(연결된 모든 Provider의 key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·403은 게이트웨이의 자격 증명이나 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
-| `GET /v1/models` | `Authorization: Bearer <gateway-issued-secret>` | `LAG_MODELS`에 적힌 이름을 OpenAI list 형식으로 반환합니다. Provider의 목록을 프록시하지 않습니다. 인증 실패는 usage에 `action=models`로 기록되고 성공은 기록되지 않습니다. |
+| `GET /v1/models` | `Authorization: Bearer <gateway-issued-secret>` | 지금 제공하는 모델을 이름순으로, OpenAI list 형식으로 반환합니다. Provider의 목록을 프록시하지 않습니다. 인증 실패는 usage에 `action=models`로 기록되고 성공은 기록되지 않습니다. |
 | `/v1/*` 공통 | — | 모든 응답에 `x-request-id` 헤더, 모든 오류가 OpenAI 형식 envelope(`message`·`type`·`param`·`code` + `correlation_id`)입니다. 등록되지 않은 `/v1/*` 경로도 같은 envelope의 `404 not_found`입니다. [클라이언트 빠른 시작](#클라이언트-빠른-시작) 참조 |
 | `POST /admin/console/users` | admin bearer | 콘솔 계정을 만듭니다(`username`, `team` 필수). 임시 비밀번호(`temporary_password`)는 이 응답에서 한 번만 반환됩니다. |
 | `GET /admin/console/users`, `GET /admin/console/users/{username}` | admin bearer | 콘솔 계정 목록과 단건 조회. 비밀번호 hash와 salt는 반환하지 않습니다. |
@@ -161,8 +188,7 @@ export OPENAI_API_KEY="lag_sk_..."   # 개발자 콘솔(/console)에서 발급�
 
 - `OPENAI_API_KEY`는 Provider key가 아니라 **이 게이트웨이가 발급한 key**(`lag_sk_...`)입니다. 콘솔에서
   발급하며 30일 뒤 만료됩니다.
-- `model`에는 `GET /v1/models`가 돌려주는 이름을 넣습니다(Azure upstream이면 deployment 이름 — 위
-  `LAG_PROVIDER_BASE_URL` 절). 아래 예시의 `<deployment-name>`이 그 자리입니다.
+- `model`에는 `GET /v1/models`가 돌려주는 이름을 넣습니다. 아래 예시의 `<model-name>`이 그 자리입니다.
 
 **curl**
 
@@ -170,7 +196,7 @@ export OPENAI_API_KEY="lag_sk_..."   # 개발자 콘솔(/console)에서 발급�
 curl -sS "$OPENAI_BASE_URL/chat/completions" \
   -H "Authorization: Bearer $OPENAI_API_KEY" \
   -H "Content-Type: application/json" \
-  -d '{"model": "<deployment-name>", "messages": [{"role": "user", "content": "hello"}]}'
+  -d '{"model": "<model-name>", "messages": [{"role": "user", "content": "hello"}]}'
 curl -sS "$OPENAI_BASE_URL/models" -H "Authorization: Bearer $OPENAI_API_KEY"
 ```
 
@@ -182,16 +208,16 @@ from openai import APIStatusError, OpenAI
 client = OpenAI()  # OPENAI_BASE_URL, OPENAI_API_KEY를 읽습니다
 
 completion = client.chat.completions.create(
-    model="<deployment-name>",
+    model="<model-name>",
     messages=[{"role": "user", "content": "hello"}],
 )
 print(completion.choices[0].message.content, completion._request_id)
-print(client.responses.create(model="<deployment-name>", input="hello").output_text)
+print(client.responses.create(model="<model-name>", input="hello").output_text)
 print([model.id for model in client.models.list()])
 
 try:
     client.chat.completions.create(
-        model="<deployment-name>",
+        model="<model-name>",
         messages=[{"role": "user", "content": "hello"}],
         stream=True,
     )
@@ -205,7 +231,7 @@ except APIStatusError as exc:
 ```python
 from langchain_openai import ChatOpenAI
 
-llm = ChatOpenAI(model="<deployment-name>", disable_streaming=True)
+llm = ChatOpenAI(model="<model-name>", disable_streaming=True)
 print(llm.invoke("hello").content)
 ```
 
@@ -219,7 +245,7 @@ print(llm.invoke("hello").content)
 from langchain_openai import ChatOpenAI
 from langgraph.graph import START, MessagesState, StateGraph
 
-llm = ChatOpenAI(model="<deployment-name>", disable_streaming=True)
+llm = ChatOpenAI(model="<model-name>", disable_streaming=True)
 
 
 def chat(state: MessagesState) -> dict:
@@ -265,7 +291,11 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 | `internal_error` | 500 | 게이트웨이 내부 오류입니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
 | `redis_unavailable` | 503 | Redis failover 중입니다. 아래 [Redis failover 시 클라이언트 동작](#redis-failover-시-클라이언트-동작) |
 
-Provider가 직접 낸 오류(없는 `model`의 400, 한도 초과 429 등)는 상태 코드와 body를 **그대로** 전달합니다.
+운영자는 `model_not_found`의 원인을 usage 이벤트의 `error_category`에서 봅니다. `model_not_found`면 표에 없거나
+중지된 이름(또는 [읽을 수 없는 항목](#백업과-복구))이고, `provider_not_connected`면 제공 중인 모델이지만 그 Provider가 이 게이트웨이에 연결되어 있지 않은
+것입니다(이름이 바뀌었거나 빠졌습니다). 호출자에게는 둘을 구분해 알려 주지 않습니다.
+
+Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)는 상태 코드와 body를 **그대로** 전달합니다.
 그 body는 이 표가 아니라 Provider의 형식입니다. 401과 403만 예외로, 위 표의 `upstream_auth_error`로 바꿔
 답하고 Provider의 body는 전달하지 않습니다. Provider가 준 상태 코드는 usage 이벤트의
 `provider_status_code`에 남습니다. 운영자는 그 값으로 원인을 나눠 봅니다 — 401은 Provider key나 endpoint,
@@ -287,21 +317,229 @@ Provider가 직접 낸 오류(없는 `model`의 400, 한도 초과 429 등)는 �
   LangChain은 `ChatOpenAI(max_retries=0)`입니다. `upstream_auth_error`는 다시 보내도 또 거부되므로
   게이트웨이가 `x-should-retry: false`를 붙이고, SDK는 이 헤더를 보고 재시도하지 않습니다.
 
-### `GET /v1/models`와 `LAG_MODELS`
+### `GET /v1/models`
 
-`GET /v1/models`는 프록시 라우트와 같은 gateway key 인증을 거쳐 `LAG_MODELS`(공백 구분)에 적힌 이름을
-OpenAI list 형식으로 돌려줍니다. `LAG_MODELS`가 비어 있으면 `data`가 빈 목록입니다.
+프록시 라우트와 같은 gateway key 인증을 거쳐, 지금 제공하는 모델을 이름순으로 돌려줍니다. 하나도 없으면
+`data`가 빈 목록입니다. 목록은 운영자가 [모델 표](#모델-관리)를 바꾸는 즉시 바뀝니다.
 
 ```json
-{"object": "list", "data": [{"id": "<deployment-name>", "object": "model", "created": 0, "owned_by": "llm-auth-gateway"}]}
+{"object": "list", "data": [{"id": "demo-small", "object": "model", "created": 0, "owned_by": "llm-auth-gateway", "max_output_tokens": 8000, "features": ["tools"]}]}
 ```
 
+- `max_output_tokens`와 `features`는 운영자가 적어 둔 모델에만 있습니다. 알려 주기만 할 뿐 게이트웨이가 요청을
+  막지는 않습니다. 가격과 Provider는 담지 않습니다.
 - upstream의 `/v1/models`를 프록시하지 않습니다. Azure v1 목록은 deployment 이름이 아니라 base model
-  전체라 이 게이트웨이로 쓸 수 없는 이름이 섞이기 때문입니다. 그래서 운영자가 쓸 수 있는 이름을 적습니다.
+  전체라 이 게이트웨이로 쓸 수 없는 이름이 섞이기 때문입니다.
 - 인증 실패는 프록시 라우트와 똑같이 usage에 `action=models`, `result=auth_failure` 쌍(attempt·outcome)으로
   기록됩니다. 그래서 폐기·만료·위조된 key로 이 경로를 두드린 흔적은 프록시 경로와 똑같이 남습니다.
   성공 호출은 Provider에 닿지 않으므로 기록하지 않습니다 — 따라서 **아직 유효한** key로 이 경로를 부른 일은
   usage에 남지 않습니다. 인증된 요청이 본문 오류(`invalid_request_body`)로 끝날 때와 같은 한계입니다.
+
+## 모델 관리
+
+호출자가 쓸 수 있는 모델은 Redis의 **모델 표**(`{prefix}:models`)에 있습니다. 호출자가 보낸 `model`을 요청마다 이
+표에서 찾아, 그 모델의 Provider 한 곳에 그 Provider가 아는 이름으로 바꿔 보냅니다. 그래서 바꾼 내용은 재시작 없이
+다음 요청부터 적용됩니다. 응답의 `model`은 Provider가 준 그대로입니다. 이 절의 이름과 가격은 모두 지어낸 것입니다.
+
+| 필드 | 필수 | 내용 |
+|---|---|---|
+| `name` | 필수 | 호출자가 쓰는 이름. 공백 없는 출력 가능한 ASCII 1~200자이고 대소문자를 구분합니다. 나중에 바꿀 수 없습니다 |
+| `provider` | 필수 | 연결된 Provider의 이름([Provider 연결](#provider-연결)) |
+| `provider_model` | 필수 | 그 Provider가 아는 이름. Azure면 deployment 이름입니다. 글자 규칙은 `name`과 같습니다 |
+| `max_output_tokens`, `features` | 선택 | `GET /v1/models`로 호출자에게 알려 줄 내용. 1 이상 1,000,000,000 이하의 정수와, `tools`·`json_schema`·`vision`·`reasoning` 가운데 해당하는 것의 목록 |
+| `price` | 선택 | 가격 한 줄. 아래 [가격](#가격) |
+
+모든 변경은 누가 무엇을 어떻게 바꿨는지(`changes`)와 함께 `model_lifecycle` 이벤트로 남습니다
+(`GET /admin/usage?event_kind=model_lifecycle`). 삭제는 없습니다 — 잘못 더한 모델은 중지합니다.
+[손으로 고치는 두 경우](#백업과-복구)의 `DEL`과 `HDEL`은 게이트웨이를 거치지 않아 이벤트를 남기지 않습니다.
+
+### `curl`로 관리하기
+
+```bash
+export LAG_URL="https://<gateway-host>"
+export LAG_ADMIN_TOKEN="<admin-token>"
+```
+
+**목록** — 표 전체와, 모델에 적을 수 있는 `providers`·`features`를 줍니다. `served`는 지금 호출자가 쓸 수 있는지입니다
+(중지되지 않았고 Provider가 연결되어 있음).
+
+```bash
+curl -sS "$LAG_URL/admin/models" -H "Authorization: Bearer $LAG_ADMIN_TOKEN"
+```
+
+**추가** — 답은 저장된 모델입니다.
+
+```bash
+curl -sS "$LAG_URL/admin/models" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -d '{
+  "name": "demo-small", "provider": "azure", "provider_model": "demo-small-eu",
+  "max_output_tokens": 8000, "features": ["tools"],
+  "price": {"effective_from": "2026-01-01", "currency": "USD",
+            "input_per_1m": "1.00", "cached_input_per_1m": "0.10", "output_per_1m": "4.00"}
+}'
+```
+
+```json
+{"name": "demo-small", "provider": "azure", "provider_model": "demo-small-eu", "max_output_tokens": 8000, "prices": [{"effective_from": "2026-01-01", "currency": "USD", "input_per_1m": "1.00", "cached_input_per_1m": "0.10", "output_per_1m": "4.00"}], "offered": true, "features": ["tools"], "revision": 1, "served": true}
+```
+
+**더한 뒤에는 자기 key로 한 번 불러 보세요.** 게이트웨이는 `provider_model`이 맞는지 확인하지 않습니다. 이름이
+틀렸으면 Provider의 오류가 그대로 오고, Provider가 key를 거부하면 `502 upstream_auth_error`가 옵니다.
+
+```bash
+curl -sS "$LAG_URL/v1/chat/completions" -H "Authorization: Bearer <gateway-issued-secret>" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "demo-small", "messages": [{"role": "user", "content": "hello"}]}'
+```
+
+**수정** — 정의 전체를 새로 보냅니다. 빠뜨린 선택 필드는 지워지지만, `price`를 빼면 가격은 그대로입니다.
+`revision`에는 목록에서 본 값을 넣습니다. 그 사이 다른 사람이 고쳤으면 `409 model_changed`로 거절하므로, 목록을 다시
+보고 보냅니다.
+
+```bash
+curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -d '{
+  "name": "demo-small", "revision": 1, "provider": "azure", "provider_model": "demo-small-us",
+  "max_output_tokens": 8000, "features": ["tools", "vision"]
+}'
+```
+
+**중지와 다시 제공**
+
+```bash
+curl -sS "$LAG_URL/admin/models/stop" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -d '{"name": "demo-small"}'
+curl -sS "$LAG_URL/admin/models/resume" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -d '{"name": "demo-small"}'
+```
+
+**거절** — bearer API는 `{"detail": {"error": "…"}}`로 답하고, 거절된 요청은 아무것도 바꾸지 않습니다.
+
+| 오류 | 뜻 |
+|---|---|
+| `422 invalid_model` | 규칙에 어긋난 곳을 `detail`에 모두 담습니다(`[{"loc": ["price", "currency"], "msg": "…"}]`). 보낸 값은 되풀이하지 않습니다. 추가, 다시 제공, `provider`를 바꾸는 수정은 연결된 Provider여야 합니다 |
+| `404 model_not_found` | 그 이름의 모델이 없습니다(수정, 중지, 다시 제공) |
+| `409 model_exists` | 같은 이름이 이미 있습니다. 중지된 모델이면 `resume`으로 되돌립니다 |
+| `409 model_changed` | `revision`이 지금 것이 아닙니다 |
+| `409 price_already_applied` | 이미 적용된 가격을 바꾸려 했습니다. 아래 [가격](#가격) |
+| `409 model_table_not_empty`, `409 model_unreadable` | 아래 [백업과 복구](#백업과-복구) |
+
+**관리 앱**에도 같은 작업이 `/api/models` 아래에 있습니다. 로그인 세션이 필요하고 변경에는 `x-csrf-token`도 필요하며,
+오류는 `detail`로 싸지 않은 `{"error": "…"}`입니다. 연결된 Provider를 bearer API는 게이트웨이 자신의 설정에서 알고,
+관리 앱은 마지막으로 시작한 게이트웨이가 Redis에 적어 둔 이름(`{prefix}:providers`)에서 압니다. 그래서 게이트웨이가
+한 번도 시작하지 않은 Redis에서는 관리 앱으로 모델을 더하거나, 다시 제공하거나, 다른 Provider로 옮길 수 없습니다.
+
+### 가격
+
+`price`는 토큰 1,000,000개당 금액입니다. 입력, 캐시된 입력, 출력 세 금액이 모두 있어야 하고, 0 이상
+1,000,000,000 이하에 소수점 아래 6자리까지입니다. 캐시된 입력의 가격이 따로 없는 Provider면 입력 금액을 그대로 다시
+적고, 아예 없는 금액(예: 출력 토큰이 없는 모델의 출력)은 `0`으로 적습니다. 지금은 기록만 하고 비용 계산에는 쓰지
+않습니다.
+
+- 가격은 `effective_from` 날짜의 **00:00 UTC**(한국 시각 09:00)부터 다음 줄의 날짜까지 적용됩니다. 반면 `provider`를
+  바꾸는 수정은 바로 적용됩니다.
+- 새 가격은 수정으로 더하고, 이전 줄은 남습니다. 오늘(UTC)이나 그 뒤의 날짜로 더할 수 있고, 아직 시작하지 않은 줄은
+  같은 날짜로 다시 보내 고칠 수 있습니다. 모델의 첫 가격은 어느 날짜든 됩니다.
+- **이미 적용된 가격**을 고치거나 지난 날짜로 더하는 것은 `409 price_already_applied`로 거절합니다. 잘못 적은 것을
+  바로잡으려면 `"correct_price": true`를 함께 보냅니다. 이전 값은 그 이벤트의 `changes`에 남습니다.
+
+```bash
+# 2030-01-01부터 새 가격
+curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -d '{
+  "name": "demo-small", "revision": 4, "provider": "azure", "provider_model": "demo-small-us",
+  "max_output_tokens": 8000, "features": ["tools", "vision"],
+  "price": {"effective_from": "2030-01-01", "currency": "USD",
+            "input_per_1m": "0.80", "cached_input_per_1m": "0.08", "output_per_1m": "3.20"}
+}'
+# 이미 적용된 2026-01-01 가격을 바로잡기
+curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -d '{
+  "name": "demo-small", "revision": 5, "provider": "azure", "provider_model": "demo-small-us",
+  "max_output_tokens": 8000, "features": ["tools", "vision"], "correct_price": true,
+  "price": {"effective_from": "2026-01-01", "currency": "USD",
+            "input_per_1m": "1.00", "cached_input_per_1m": "0.25", "output_per_1m": "4.00"}
+}'
+```
+
+### 백업과 복구
+
+모델 표는 Redis에만 있어서 Redis를 잃으면 key, 계정과 함께 사라집니다. **되살릴 수 있는 백업은 export 파일뿐이므로,
+표를 바꾼 뒤마다 받아 두세요.** 파일에는 중지된 모델과 모든 가격이 들어 있습니다. `-f`는 거절된 응답이 지난 백업을
+덮어쓰지 않게 합니다.
+
+```bash
+curl -fsS "$LAG_URL/admin/models/export" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -o lag-models.json
+```
+
+**import**는 이 파일을 **빈 표에만** 되살립니다. 비어 있지 않으면 `409 model_table_not_empty`입니다. 파일 전체를 먼저
+검사해서 하나라도 틀리면 `422 invalid_model`로 모두 알려 주고 아무것도 쓰지 않습니다. 틀린 곳이 1,000개를 넘으면
+목록 대신 맞는 파일인지 묻습니다. 한 파일에 모델은 10,000개까지입니다. export한 게이트웨이와 **같은 버전이나 더 새
+버전**에만 넣을 수 있습니다. 연결되지 않은 Provider의 모델도 저장하되, 제공되지 않는 이름을 `not_served`로 알려 줍니다.
+
+```bash
+curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" --data-binary @lag-models.json
+```
+
+```json
+{"imported": 1, "not_served": []}
+```
+
+- **Redis를 잃었을 때**: `LAG_MODELS`가 설정되어 있지 않은지 보고(있으면 그것이 표를 먼저 채웁니다), 게이트웨이를
+  재시작한 뒤 마지막 파일을 import합니다. 재시작해야 관리 앱이 볼 Provider 목록이 다시 생깁니다. 파일에는 모델만
+  있으므로 gateway key와 콘솔 계정은 다시 발급해야 합니다.
+- **import 되돌리기**: 표를 통째로 지우고 다시 import합니다. 그 사이 모든 요청은 `404 model_not_found`입니다.
+  `redis-cli DEL <prefix>:models` (`<prefix>`는 `LAG_REDIS_KEY_PREFIX`, 기본 `lag`). 감사 이벤트는 남지 않습니다.
+- **읽을 수 없는 항목**: 손으로 고치다 망가진 항목은 그 모델만 제공되지 않고, 목록의 `unreadable`과 오류 로그
+  `lag_model_unreadable`에 이름이 나옵니다. 그동안 export와 그 이름의 변경은 `409 model_unreadable`입니다. 그 항목만
+  지우고 모델을 다시 더합니다: `redis-cli HDEL <prefix>:models demo-small`. 이름에 UTF-8이 아닌 바이트가 있으면
+  목록에 `demo\xff`처럼 나오고(JSON과 로그에서는 `\\xff`), 그때는
+  `redis-cli --quoted-input HDEL <prefix>:models '"demo\xff"'`로 지웁니다. 지운 일은 감사 이벤트로 남지 않습니다.
+  이전 가격은 마지막 파일에서 찾아 `correct_price`로 넣습니다.
+
+### 시작할 때의 경고
+
+어느 것도 기동을 막지 않습니다.
+
+| 로그 | 뜻 |
+|---|---|
+| `lag_model_table_empty` | 표가 비어 있습니다. 모델을 더할 때까지 모든 요청을 거절합니다 |
+| `lag_models_not_served` | 제공 중인데 Provider가 연결되어 있지 않은 모델과 그 Provider의 이름. Provider를 다시 연결하거나 모델의 `provider`를 고칩니다 |
+| `lag_models_ignored` | `LAG_MODELS`가 있고 표가 비어 있지만, Provider가 둘 이상이라 채우지 않았습니다 |
+
+### Provider가 하나이던 버전에서 옮기기
+
+이전 버전은 Provider 한 곳을 `LAG_PROVIDER_BASE_URL`·`LAG_PROVIDER_API_KEY`로 받고, 어떤 `model`이든 그대로
+보냈습니다. 새 버전은 이 두 변수를 읽지 않고, 표에 없는 모델을 거절합니다. 아래 순서면 호출자가 모르게 옮길 수
+있습니다. 다만 `model` 없이 불러 Provider의 기본값을 쓰던 호출(1번 질의에 `model`이 빈 행이 있으면 그런 호출자가
+있는 것입니다)과, 공백이나 ASCII가 아닌 글자가 들어 있거나 200자를 넘는 이름은 표로 옮길 수 없어 404가 되므로
+호출자가 먼저 바꿔야 합니다.
+
+1. **쓰이는 이름을 모읍니다.** 빠뜨린 이름은 옮긴 뒤 404가 됩니다(그때 더해도 됩니다). 감사 DB가 있으면:
+
+   ```sql
+   select model, count(*) as calls, max(occurred_at) as last_call
+   from lag_audit.usage_events
+   where event_kind = 'proxy_usage' and phase = 'outcome' and result = 'success'
+     and occurred_at > now() - interval '90 days'
+   group by model order by calls desc;
+   ```
+
+   없으면 `GET /admin/usage?event_kind=proxy_usage&limit=1000`에서 `result`가 `success`인 이벤트의 `model`을 봅니다.
+2. **새 변수를 더합니다.** 이전 것은 남겨 둡니다. `LAG_PROVIDERS__<NAME>__BASE_URL`과 `__API_KEY`에는 지금 두
+   변수의 값을, `LAG_MODELS`에는 1번의 이름을 공백으로 구분해 넣습니다(systemd 유닛이면
+   `Environment="LAG_MODELS=demo-small demo-large"`처럼 전체를 따옴표로 묶습니다). 이 이름들은 `provider_model`도 같은
+   이름으로 들어가므로, Provider가 받는 요청은 그대로입니다. 이제 16자보다 짧거나 공백, `"`, `\`가 든 key는 기동을
+   막으므로, 지금 key가 그렇다면 먼저 Provider에서 새로 발급합니다.
+3. **게이트웨이를 새 버전으로 올려 재시작합니다.** Provider는 아직 하나만 연결합니다. 의존성을 따로 설치하는
+   배포라면 pydantic이 2.12 이상이어야 합니다. 그리고 확인합니다: `GET /v1/models`가 1번의 이름과 같은지, 호출 하나가
+   성공하고 그 outcome 이벤트에 `provider`가 있는지, 없는 이름이 `404 model_not_found`인지.
+4. **`LAG_MODELS`를 지웁니다.** 재시작은 필요 없습니다. 남겨 두면 Redis를 잃은 뒤의 재시작이 import보다 먼저 표를
+   채웁니다.
+5. **관리 앱을 같은 버전으로 올립니다.** 새 설정은 없습니다. 새 게이트웨이가 먼저 시작해야 모델을 더할 수 있습니다.
+6. 가격, `max_output_tokens`, `features`를 채우고 export 파일을 받아 둡니다.
+7. 두 번째 Provider가 있으면 변수 두 개를 더해 재시작하고, 그 모델을 더합니다.
+8. 되돌릴 일이 없어지면 `LAG_PROVIDER_BASE_URL`과 `LAG_PROVIDER_API_KEY`를 지웁니다.
+
+**되돌리기**: 이전 버전을 설치하고 재시작합니다(8번 전까지). 모델 표는 Redis에 남지만 이전 버전은 보지 않고, 어떤
+`model`이든 이전의 한 Provider에 그대로 보냅니다. 그래서 두 번째 Provider의 모델과 `name`이 `provider_model`과 다른
+모델은 실패하고, 중지한 모델은 다시 불립니다. `GET /v1/models`는 `LAG_MODELS`의 이름만 보여 주므로 4번 뒤라면
+비어 있습니다. 그리고 이전 버전의 `GET /admin/usage`는 답에 `model_lifecycle` 이벤트가 하나라도 들면 500입니다. 그
+이벤트가 stream에서 빠질 때까지(기본 7일) `event_kind=proxy_usage`나 `admin_lifecycle`을 붙여 조회합니다.
 
 ## Redis failover 시 클라이언트 동작
 
@@ -347,7 +585,7 @@ OpenAI list 형식으로 돌려줍니다. `LAG_MODELS`가 비어 있으면 `data
 | 항목 | 내용 |
 |---|---|
 | 진입점 | `wmah-lag-admin`(extra `admin`: `uv run --extra admin wmah-lag-admin`). `admin-ui/` 빌드를 `LAG_ADMIN_UI_DIST`에서 읽어 같은 origin의 `/`로 서빙하고, API는 `/auth/*`·`/api/*`입니다 |
-| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」) |
+| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 관리(API만 있고 화면은 아직 없습니다 — [모델 관리](#모델-관리)) |
 | 위치 | `127.0.0.1`에만 바인드하며 설정으로 바꿀 수 없습니다(`admin_app/settings.py` `BIND_HOST`). 같은 호스트의 nginx가 유일한 입구이고, `Host`가 `127.0.0.1:<LAG_ADMIN_PORT>`나 `localhost:<LAG_ADMIN_PORT>`가 아닌 요청은 `400 host_not_allowed`로 거부합니다. 공개 포트·TLS는 `wmah-infra` 배포 런북 소관입니다 |
 | 인증 | 운영자 목록 `LAG_ADMIN_OPERATORS`(scrypt) · Redis 서버측 세션(`{prefix}:admin:session:*`, 기본 1시간, 쿠키 `__Host-lag_admin_session`) · 상태 변경 요청은 세션의 CSRF 토큰을 `x-csrf-token` 헤더로 보내야 합니다 · 로그인 실패는 **운영자별로만** 셉니다 |
 | 프록시 헤더 | `X-Forwarded-For`를 보지 않습니다. 진입점이 `proxy_headers=False`를 코드로 고정합니다(`admin_app/main.py`). 실제 클라이언트 주소가 이 호스트에 오지 않기 때문입니다 — [per-IP 락아웃 미성립](#개발자-콘솔의-의도적-트레이드오프) 참조 |
@@ -373,7 +611,7 @@ OpenAI list 형식으로 돌려줍니다. `LAG_MODELS`가 비어 있으면 `data
 - `group_by=kid`는 기간 전체의 요청 수가 많은 kid `top`개를 그 순서대로(같으면 kid 의 DB collation 순 — 순위를 `summary`와 같은 규칙으로 SQL 이 매기므로, 상위 N 과 그 순서는 같은 기간의 `summary` 순서와 같습니다) 한 계열씩 주고, 나머지 kid는 모두 합친 계열 하나(`other: true`, 합친 kid 수 `folded`)로 줍니다. 나머지가 없으면 그 계열은 없습니다. `summary`처럼 kid가 없는 결과는 세지 않습니다 — 그래서 계열의 합은 묶지 않은 응답보다 작을 수 있습니다. 묶을 열은 코드의 고정 목록에서만 고릅니다.
 - `tz`는 이 호스트의 tz 데이터베이스(없으면 `admin` extra 의 `tzdata`)에 있는 IANA 이름을 정확히 씁니다. Area/Location 이 없는 맨 이름도 받지만(`EST5EDT`·`PST8PDT`·`CST6CDT` 등. postgres:17 이미지의 tz 데이터베이스에는 이런 옛 이름이 하나도 없어서, PostgreSQL 은 `EST5EDT` 류를 POSIX 시간대 표기로 읽고 지금의 미국 DST 규칙을 씁니다 — 2007년 이후로는 IANA zone 과 같고 원장에는 그 전 행이 없습니다. `Japan` 처럼 어느 쪽으로도 읽지 못하는 이름은 아래 거부 규칙을 따릅니다), PostgreSQL 이 tz 데이터베이스보다 먼저 **시간대 약어**로 읽는 맨 이름은 받지 않습니다: `CET`·`EET`·`EST`·`GMT`·`HST`·`MET`·`MST`·`UCT`·`WET`·`Zulu`(`PG_ABBREVIATION_ZONES`, 이 호스트의 맨 이름 ∩ 기본 `timezone_abbreviations`의 `pg_timezone_abbrevs` — PG 통합 시험이 고정). 약어는 한 해 내내 오프셋 하나라, 예컨대 `CET`는 여름 하루의 시작이 이쪽 축과 한 시간 어긋납니다. `UTC`는 어느 쪽으로 읽어도 같아 받습니다.
 - 거부: 이 호스트의 tz 데이터베이스에 없는 이름과 위의 약어 맨 이름은 `400 invalid_timezone`입니다. 이 호스트에는 있지만 PostgreSQL 이 tz 데이터베이스로도 POSIX 표기로도 읽지 못하는 이름(예: postgres:17 의 `Japan`)도 `400 invalid_timezone`이지만, PostgreSQL 이 그 zone 을 읽을 때만 드러납니다 — zone 이 SQL 에 들어가는 `hour`·`day` 조회가 기간에 행을 하나라도 만날 때입니다. `6h`의 SQL 에는 zone 이 들어가지 않으므로(`date_bin`의 기준 시각을 이 호스트가 계산) `6h` 히스토그램은 이 호스트의 tz 데이터베이스만으로 답합니다. 그 밖에 구간이 744개(한 달치 시간)를 넘으면 `400 period_too_long_for_bucket`, 그 zone 에서 구간이 1년 이전이나 9999년 이후로 넘어가면(예: `since` 0001-01-01Z 를 America/New_York 로) `400 period_out_of_range`, 오프셋 없는 기간은 `400 period_needs_utc_offset`, 끝이 시작보다 앞서거나 같으면 `400 period_empty`, 없는 `bucket`은 `422`입니다.
-- **CSV 내보내기**(#95). 응답은 `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="lag-audit_<since>_<until>.csv"`(사용량은 `lag-usage-by-kid_…`·`lag-usage-by-owner_…`, 양 끝은 UTC 초 단위 `20261213T000000Z` — ASCII 만이라 RFC 6266 의 따옴표 이름 그대로)입니다. 파일은 UTF-8 BOM 으로 시작합니다 — 그래야 Excel 이 소유자·라벨의 한글을 UTF-8 로 읽습니다. 첫 줄은 API 의 필드 이름 그대로인 머리글(감사는 `audit_pg.EVENT_COLUMNS` 순서, 사용량은 `key,requests,successes,total_tokens`)이고, 행은 `csv` 모듈의 최소 따옴표(RFC 4180, CRLF)라 쉼표·따옴표·줄바꿈이 든 값도 그대로 돌아옵니다. 빈 값은 빈 칸, jsonb 열(`provider_usage`·`actor`)은 압축 JSON 글, 숫자는 숫자입니다.
+- **CSV 내보내기**(#95). 응답은 `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="lag-audit_<since>_<until>.csv"`(사용량은 `lag-usage-by-kid_…`·`lag-usage-by-owner_…`, 양 끝은 UTC 초 단위 `20261213T000000Z` — ASCII 만이라 RFC 6266 의 따옴표 이름 그대로)입니다. 파일은 UTF-8 BOM 으로 시작합니다 — 그래야 Excel 이 소유자·라벨의 한글을 UTF-8 로 읽습니다. 첫 줄은 API 의 필드 이름 그대로인 머리글(감사는 `audit_pg.EVENT_COLUMNS` 순서, 사용량은 `key,requests,successes,total_tokens`)이고, 행은 `csv` 모듈의 최소 따옴표(RFC 4180, CRLF)라 쉼표·따옴표·줄바꿈이 든 값도 그대로 돌아옵니다. 빈 값은 빈 칸, jsonb 열(`provider_usage`·`actor`·`changes`)은 압축 JSON 글, 숫자는 숫자입니다.
 - **수식 무력화**: 글 칸(JSON 으로 바꾼 뒤 포함)이 `=`·`+`·`-`·`@`·탭·CR 로 시작하면 앞에 `'`를 붙입니다(`csv_export.neutralize_formula`). label·project·owner 는 사람이 입력한 값이라, 스프레드시트가 그 칸을 수식으로 실행하지 않고 글로 보이게 하려는 것입니다. 숫자 칸과 빈 칸은 건드리지 않습니다.
 - **조각 읽기**: 감사 내보내기는 `/api/audit`와 같은 SQL·필터·순서(`occurred_at desc, stream_entry_id desc`)와 같은 keyset 으로 1000행(`EXPORT_CHUNK_ROWS`)씩 읽고, 조각마다 새 읽기 전용 연결 하나에 문장 하나라 각 문장은 위 `statement_timeout` 안에 있고 느린 클라이언트가 받는 동안 열린 트랜잭션은 없습니다. 그래서 한 시점의 스냅샷은 아닙니다 — 페이지를 넘겨 받을 때처럼, 내보내는 동안 sink 가 이미 지나온 자리에 넣은 행은 빠집니다. 사용량 내보내기는 `summary`와 같은 집계를 행 제한 없이 한 문장으로 읽습니다(행이 키·소유자마다 하나라 작습니다).
 - **실패의 모습**: 첫 조각은 응답을 시작하기 전에 읽으므로, DB 에 닿지 못하거나 쓸 수 없으면 `503 audit_database_unavailable`, 시간 초과면 `504 audit_query_timeout`, 잘못된 파라미터면 `/api/audit`와 같은 `400`·`422` — 모두 JSON 입니다. 응답이 시작된 뒤(200 이 이미 나간 뒤) 다음 조각에서 DB 가 실패하면 서버는 `lag_admin_export_ended_early`를 남기고 연결을 끊습니다. 파일이 온전한 듯 깔끔하게 끝내지 않으므로, **내려받기가 실패하거나 끝나지 않은 것이 그 실패의 신호**입니다. 기간의 한쪽 끝이 UTC 로 1년 이전·9999년 이후가 되면(파일 이름을 지을 수 없음) `400 period_out_of_range`입니다.
@@ -413,9 +651,9 @@ OpenAI list 형식으로 돌려줍니다. `LAG_MODELS`가 비어 있으면 `data
 
 ## 보안 경계
 
-- Provider 원본 secret은 gateway가 Provider로 outbound 요청을 만들 때만 사용합니다.
+- Provider 원본 secret은 gateway가 Provider로 outbound 요청을 만들 때만 사용합니다. 여러 곳을 연결해도 각 key는 자기 Provider로만 나갑니다. 모델 표와 그 export에는 Provider의 이름만 있고 URL과 key는 없습니다.
 - Gateway secret은 `kid`와 고엔트로피 secret으로 구성되고, Redis에는 `HMAC-SHA256(LAG_SECRET_PEPPER, raw_secret)` verifier만 저장합니다.
-- **로그 리댁션 계약**: 시작 시점에 값이 존재하는 secret(`LAG_PROVIDER_API_KEY` / `LAG_SECRET_PEPPER` / `LAG_ADMIN_TOKEN`)은 `configure_logging(secrets=[...])` 목록으로 가려집니다. 요청마다 새로 생성되는 값(콘솔 session id, 임시 비밀번호)은 그 목록에 넣을 수 없으므로 구조적 prefix(`lag_cs_`, `lag_tp_`)를 달고 `logging.py`의 패턴 규칙으로 가려집니다 — `lag_sk_`와 같은 방식입니다. **이 값들이 `secrets=[...]`에 없는 것은 의도된 설계입니다.**
+- **로그 리댁션 계약**: 시작 시점에 값이 존재하는 secret(연결된 모든 Provider의 `LAG_PROVIDERS__<NAME>__API_KEY` / `LAG_SECRET_PEPPER` / `LAG_ADMIN_TOKEN`)은 `configure_logging(secrets=[...])` 목록으로 가려집니다. 요청마다 새로 생성되는 값(콘솔 session id, 임시 비밀번호)은 그 목록에 넣을 수 없으므로 구조적 prefix(`lag_cs_`, `lag_tp_`)를 달고 `logging.py`의 패턴 규칙으로 가려집니다 — `lag_sk_`와 같은 방식입니다. **이 값들이 `secrets=[...]`에 없는 것은 의도된 설계입니다.**
 - `RedactionFilter`는 `record.msg`와 `record.args`만 치환합니다. `extra={...}`로 넘긴 값은 `LogRecord` 속성이 되어 **가려지지 않으므로**, session id·비밀번호·raw secret을 `extra=`에 넣으면 안 됩니다.
 
 ### 콘솔 비밀번호 정책 (ASVS 5.0 §6.2.4)
@@ -482,11 +720,11 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 - Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일(admin 발급 시 기간 지정 가능 — 범위는 [API 요약](#api-요약))이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
-- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, multi-provider platform, 운영 dashboard(Grafana·`wmah-ops-console` 소관), in-app sentinel logic.
+- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, 한 모델을 여러 Provider에 나누거나 다른 Provider로 넘기는 라우팅, OpenAI 호환이 아닌 Provider, 운영 dashboard(Grafana·`wmah-ops-console` 소관), in-app sentinel logic.
 - **관리자용 웹 화면은 범위 안입니다**(#62 결정으로 이전의 비범위를 번복). 게이트웨이와 별도 프로세스인 [관리 앱](#관리-앱)이며, `/admin/*` bearer 경로(`curl` + `LAG_ADMIN_TOKEN`)도 그대로 둡니다. **개발자 셀프서비스 콘솔**(`/console`)은 또 다른 별개의 화면입니다: 개발자가 자기 계정으로 로그인해 **자기 키만** 발급·폐기하는 화면이고, 관리자 기능은 노출하지 않습니다.
 - 콘솔에는 **자기 비밀번호 변경 폼**도 있습니다(`POST /console/password`). 관리자가 발급한 임시 비밀번호를 받은 개발자가 `curl` 없이 화면에서 바로 바꿀 수 있습니다. 변경이 성공하면 `auth_epoch`가 재발급되어 **그 사용자의 모든 세션이 즉시 무효화**되므로(변경을 수행한 탭 포함), 화면은 로그인 폼으로 되돌아가 그 이유와 함께 새 비밀번호로 다시 로그인하도록 안내합니다. 비밀번호 정책(최소 12자·최대 1024자)은 `schemas.py`의 `CONSOLE_PASSWORD_MIN_LENGTH` / `CONSOLE_PASSWORD_MAX_LENGTH` 한 곳에서 나오며 폼도 같은 값을 렌더링하므로, 화면이 서버가 강제하지 않는 정책을 약속할 수 없습니다.
 - 콘솔의 **로그아웃**은 `POST /console/logout`이 2xx로 답할 때만 페이지를 새로 불러옵니다(#83). 누르는 순간 화면의 1회성 secret과 드러낸 비밀번호를 지우고, 그 전에 나간 요청의 응답은 무엇도 화면에 쓰지 못하게 하며, 요청 동안 버튼을 막고 「로그아웃하는 중입니다.」를 알립니다. 거절되거나 응답이 없으면 서버 session이 살아 있을 수 있으므로 로그인 화면으로 가지 않고 로그인한 화면을 유지한 채 「로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요.」를 알리고 버튼을 돌려줍니다. 이때 key 목록을 다시 읽습니다 — 로그아웃 전에 나간 응답(폐기 성공, 방금 발급한 key 등)은 버려졌으므로 목록을 서버 상태에 맞추고, session이 이미 끝났다면 그 자리에서 로그인 화면으로 돌아갑니다.
-- `/v1/responses` 요청 body는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
+- `/v1/responses` 요청 body는 `model`을 그 Provider가 아는 이름으로 바꾸는 것 말고는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
 - 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는 완료 보고와 별개로 유지합니다.
 
 ## 테스트 매트릭스
@@ -528,7 +766,7 @@ PostgreSQL과 migration은 필요 없고 Docker·`uv`·Chromium만 있으면 됩
 `LAG_CONSOLE_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다.
 
 실제 OpenAI 호환 Provider credential이 없으면 Provider E2E(AC-7)는 **BLOCKED**입니다.
-BLOCKED는 PASSED가 아니며, 이 README는 streaming, multi-provider, 운영 dashboard,
+BLOCKED는 PASSED가 아니며, 이 README는 streaming, 운영 dashboard,
 in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니다.
 
 ## 개발자 콘솔 접근성
@@ -641,12 +879,12 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 
 ## Admin audit 한계
 
-- **lifecycle 이벤트의 audit append가 실패하면 요청은 성공하고 그 이벤트는 유실됩니다**(`#1`이 그 반대를 결함으로 판정). 유실은 프로세스 내에서 세어지고, 다음으로 성공한 append 직후 `ledger_gap` 행으로 원장에 신고됩니다 — **재시도는 하지 않습니다**. 정책 전문과 남는 구멍(복구 전 프로세스 사망)은 [stream 계약](docs/operations/usage-stream-contract.md)의 「append 실패 시 무슨 일이 벌어지는가」 절에 있습니다. `/v1/*`의 proxy usage 이벤트는 이 정책 밖이라, append가 실패하면 그 요청이 실패합니다.
+- **lifecycle 이벤트의 audit append가 실패하면 요청은 성공하고 그 이벤트는 유실됩니다**(`#1`이 그 반대를 결함으로 판정). 유실은 프로세스 내에서 세어지고, 다음으로 성공한 append 직후 `ledger_gap` 행으로 원장에 신고됩니다 — **재시도는 하지 않습니다**. 정책 전문과 남는 구멍(복구 전 프로세스 사망)은 [stream 계약](docs/operations/usage-stream-contract.md)의 「append 실패 시 무슨 일이 벌어지는가」 절에 있습니다. `/v1/*`의 proxy usage 이벤트는 이 정책 밖이라, append가 실패하면 그 요청이 실패합니다. 모델 표의 변경(`model_lifecycle`)도 예외입니다 — 변경과 이벤트를 한 트랜잭션으로 저장하므로 둘 다 남거나 둘 다 남지 않습니다.
 - **콘솔 계정 수명주기**(`console_lifecycle`)도 `/admin/*`로 수행하면 actor가 같은 공유 bootstrap admin principal입니다 — 그 경로로는 「누가 이 계정을 지웠는가」가 "어떤 bootstrap admin이" 수준까지만 답합니다. 관리 앱으로 수행하면 운영자 이름까지 답합니다(아래).
 - **`/admin/*` 경로**의 admin lifecycle event actor는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 따라서 그 경로의 운영 추적성은 "어떤 secret이 언제 어떤 bootstrap admin 행위로 발급/폐기/재발급됐는가" 수준까지 보장합니다.
-- **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user` | `admin_ui`(관리 앱 운영자 — #62)이며 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
-- **[관리 앱](#관리-앱) 경로**도 사람 단위입니다. 키 발급·재발급·폐기와 콘솔 계정 생성·리셋·삭제·오프보딩 모두 actor `{"kind": "admin_ui", "id": <운영자 이름>}`과 관리 앱 자신의 route(`/api/...`)를 기록합니다.
-- 따라서 `/admin/usage`는 세 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.
+- **개발자 셀프서비스 콘솔 경로**는 다릅니다. 콘솔에서 발급/폐기한 key의 lifecycle event actor는 `console_user` + 실제 username을 기록하므로, 그 경로에 한해 **사람 단위 추적**이 성립합니다. `AuditActor.kind`는 `bootstrap_admin_bearer` | `console_user` | `admin_ui`(관리 앱 운영자 — #62) | `gateway_start`(시작할 때 `LAG_MODELS`로 모델 표를 채운 게이트웨이 자신 — #127)이며 기본값은 그대로라 기존 `/admin/*` 기록은 바뀌지 않습니다.
+- **[관리 앱](#관리-앱) 경로**도 사람 단위입니다. 키 발급·재발급·폐기, 콘솔 계정 생성·리셋·삭제·오프보딩, 모델 표의 변경 모두 actor `{"kind": "admin_ui", "id": <운영자 이름>}`과 관리 앱 자신의 route(`/api/...`)를 기록합니다.
+- 따라서 `/admin/usage`는 네 종류의 actor가 섞인 피드입니다. `actor.kind`로 구분하세요.
 - `/admin/*` 경로의 사람 단위 관리자 식별, stronger actor attribution, SSO/OAuth/RBAC는 여전히 후속 보안 작업입니다.
 - usage stream은 `wmah-data`의 sink가 커밋 후 7일 마진 `XTRIM`으로 캡합니다([stream 계약](docs/operations/usage-stream-contract.md)). `/admin/usage`는 stream에 남은 entry만 읽으므로(#4) 조회 창도 최근 retention 창(기본 7일)으로 물리적으로 줄어들며, 그 이전 이력은 PG `lag_audit.usage_events`에 있으며 [관리 앱](#관리-앱)의 감사 검색이나 Grafana로 조회합니다.
 
@@ -655,6 +893,6 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 | 문서 | 설명 |
 |---|---|
 | [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis registry, external runtime-vault bootstrap 경계 |
-| [`docs/operations/usage-stream-contract.md`](docs/operations/usage-stream-contract.md) | usage 이벤트 Redis Stream 포맷 계약 — 필드 27종 전수, alias·직렬화 규칙, 호환성 등급, retention/trim 소유권(wmah-data sink) |
+| [`docs/operations/usage-stream-contract.md`](docs/operations/usage-stream-contract.md) | usage 이벤트 Redis Stream 포맷 계약 — 필드 29종 전수, alias·직렬화 규칙, 호환성 등급, retention/trim 소유권(wmah-data sink) |
 | [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault) | shared runtime-vault owner와 `wmah-secret` / `wmah-secret-run` bootstrap 경계 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 이 저장소의 공통 이슈/브랜치/PR 규칙 |
