@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
 from llm_auth_gateway.logging import redact_text
 from llm_auth_gateway.provider import sanitize_provider_json
 from tests.conftest import SENTINEL_ADMIN_TOKEN, SENTINEL_PEPPER, SENTINEL_PROVIDER_KEY
@@ -28,10 +28,12 @@ CREDENTIAL_SHAPED_JSON = [
 ]
 
 
-def _settings() -> Settings:
+def _settings(**more_keys: str) -> Settings:
     return Settings(
-        provider_base_url="http://upstream.invalid",
-        provider_api_key=SENTINEL_PROVIDER_KEY,
+        providers={
+            name: ProviderSettings(base_url="http://upstream.invalid", api_key=api_key)
+            for name, api_key in {"alpha": SENTINEL_PROVIDER_KEY, **more_keys}.items()
+        },
         redis_url="redis://localhost:6379/0",
         secret_pepper=SENTINEL_PEPPER,
         admin_token=SENTINEL_ADMIN_TOKEN,
@@ -148,3 +150,21 @@ def test_sanitize_provider_json_still_masks_values_the_gateway_minted() -> None:
         "session": "lag_cs_[REDACTED]",
         "password": "lag_tp_[REDACTED]",
     }
+
+
+def test_sanitize_provider_json_masks_a_key_that_begins_with_another_providers_key() -> None:
+    longer = f"{SENTINEL_PROVIDER_KEY}-and-more"
+
+    sanitized = sanitize_provider_json(
+        {"text": f"{longer} {SENTINEL_PROVIDER_KEY}"}, settings=_settings(beta=longer)
+    )
+
+    assert sanitized == {"text": "[REDACTED] [REDACTED]"}
+
+
+def test_sanitize_provider_json_masks_a_key_used_as_an_object_name() -> None:
+    sanitized = sanitize_provider_json(
+        {"echo": {SENTINEL_PROVIDER_KEY: 1}}, settings=_settings()
+    )
+
+    assert sanitized == {"echo": {"[REDACTED]": 1}}

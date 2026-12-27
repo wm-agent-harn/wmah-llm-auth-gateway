@@ -1,4 +1,4 @@
-"""What an admin does to keys and console accounts, apart from how they asked (#63).
+"""What an admin does to keys, console accounts and models, apart from how they asked (#63).
 
 These acts used to live in the `/admin/*` route bodies, with the actor fixed to the
 bootstrap bearer and the route written as a literal. The admin app performs the same acts
@@ -11,12 +11,19 @@ codes, scrypt work under a hash slot, and assembling responses from `public_dict
 the one-shot secret or password. Those are properties of a surface rather than of the act,
 and the console-admin security scans read them from the router source
 (`tests/security/test_console_admin_auth.py`).
+
+The model operations (#127) keep less there. Both APIs take the same bodies and give the same
+answers, so an operation here is given the request's raw body and returns the answer, and
+`model_refusal` says how a refusal is answered; a surface adds its own envelope. The body is raw
+because FastAPI's own 422 on `/admin/*` repeats the input.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from dataclasses import dataclass
+from functools import partial
 
 from llm_auth_gateway.audit import (
     append_console_lifecycle_event,
@@ -27,8 +34,26 @@ from llm_auth_gateway.console_accounts import (
     ConsoleAccountNotFoundError,
     RedisConsoleAccountStore,
 )
+from llm_auth_gateway.model_table import (
+    FEATURES,
+    InvalidModelError,
+    ModelDefinition,
+    ModelEdit,
+    ModelEntry,
+    ModelEvent,
+    ModelNotFoundError,
+    ModelRef,
+    ModelTableError,
+    RedisModelStore,
+    added,
+    edited,
+    parse_input,
+    parse_table_file,
+    resumed,
+    stopped,
+)
 from llm_auth_gateway.secrets import generate_gateway_secret
-from llm_auth_gateway.usage import RedisUsageStore, new_correlation_id
+from llm_auth_gateway.usage import ModelLifecycleAction, RedisUsageStore, new_correlation_id
 from llm_auth_gateway.vault import (
     DEFAULT_SECRET_TTL_SECONDS,
     RedisVault,
@@ -38,6 +63,9 @@ from llm_auth_gateway.vault import (
 )
 
 _LOGGER = logging.getLogger("llm_auth_gateway.audit")
+
+# What makes GET .../models/export a download, on both surfaces.
+MODEL_EXPORT_HEADERS = {"content-disposition": 'attachment; filename="lag-models.json"'}
 
 
 async def issue_secret(
@@ -400,3 +428,120 @@ async def offboard_console_account(
     )
 
     return OffboardResult(username=account.username, team=account.team, revoked_kids=revoked)
+
+
+def model_refusal(refusal: ModelTableError) -> tuple[int, dict[str, object]]:
+    """The status and the error object both APIs answer a refused model operation with."""
+    if isinstance(refusal, InvalidModelError):
+        return 422, {"error": refusal.code, "detail": refusal.problems}
+    status = 404 if isinstance(refusal, ModelNotFoundError) else 409
+    return status, {"error": refusal.code}
+
+
+def _model_answer(entry: ModelEntry, connected: Collection[str]) -> dict[str, object]:
+    return {**entry.model_dump(mode="json"), "served": entry.served(connected)}
+
+
+async def list_models(
+    *, model_store: RedisModelStore, connected: Collection[str]
+) -> dict[str, object]:
+    """The table, and what a model in it may name. `connected` is, here and below, the names of
+    the providers the gateway is connected to: the gateway knows its own, the admin app reads
+    the ones it published."""
+    table = await model_store.table()
+    return {
+        "providers": sorted(connected),
+        "features": list(FEATURES),
+        "models": [_model_answer(entry, connected) for entry in table.models],
+        "unreadable": table.unreadable,
+    }
+
+
+async def add_model(
+    *,
+    model_store: RedisModelStore,
+    connected: Collection[str],
+    actor: dict[str, str],
+    route: str,
+    body: bytes,
+) -> dict[str, object]:
+    """Add the model `body` defines, offered at once. This and every operation below raises the
+    `ModelTableError` that refused it."""
+    definition = parse_input(ModelDefinition, body)
+    entry = await model_store.write(
+        definition.name,
+        partial(added, definition=definition, connected=connected),
+        ModelEvent(ModelLifecycleAction.ADD, actor, route),
+    )
+    return _model_answer(entry, connected)
+
+
+async def edit_model(
+    *,
+    model_store: RedisModelStore,
+    connected: Collection[str],
+    actor: dict[str, str],
+    route: str,
+    body: bytes,
+) -> dict[str, object]:
+    """Replace a model's definition with the one in `body`, unless the model has changed since
+    the revision `body` names."""
+    edit = parse_input(ModelEdit, body)
+    entry = await model_store.write(
+        edit.name,
+        partial(edited, edit=edit, connected=connected),
+        ModelEvent(ModelLifecycleAction.UPDATE, actor, route),
+    )
+    return _model_answer(entry, connected)
+
+
+async def stop_model(
+    *,
+    model_store: RedisModelStore,
+    connected: Collection[str],
+    actor: dict[str, str],
+    route: str,
+    body: bytes,
+) -> dict[str, object]:
+    entry = await model_store.write(
+        parse_input(ModelRef, body).name,
+        stopped,
+        ModelEvent(ModelLifecycleAction.STOP, actor, route),
+    )
+    return _model_answer(entry, connected)
+
+
+async def resume_model(
+    *,
+    model_store: RedisModelStore,
+    connected: Collection[str],
+    actor: dict[str, str],
+    route: str,
+    body: bytes,
+) -> dict[str, object]:
+    entry = await model_store.write(
+        parse_input(ModelRef, body).name,
+        partial(resumed, connected=connected),
+        ModelEvent(ModelLifecycleAction.RESUME, actor, route),
+    )
+    return _model_answer(entry, connected)
+
+
+async def import_models(
+    *,
+    model_store: RedisModelStore,
+    connected: Collection[str],
+    actor: dict[str, str],
+    route: str,
+    body: bytes,
+) -> dict[str, object]:
+    """Restore an exported table into an empty one. A model whose provider is not connected is
+    stored as well, and named: it is not served until the provider is."""
+    entries = parse_table_file(body)
+    await model_store.fill(entries, ModelEvent(ModelLifecycleAction.IMPORT, actor, route))
+    return {
+        "imported": len(entries),
+        "not_served": [
+            entry.name for entry in entries if entry.offered and not entry.served(connected)
+        ],
+    }

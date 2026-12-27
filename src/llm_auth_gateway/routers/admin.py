@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 
@@ -14,6 +14,7 @@ from llm_auth_gateway.schemas import (
     SecretListResponse,
     SecretMetadataResponse,
     SecretReissueRequest,
+    UsageEventKind,
     UsageListResponse,
 )
 from llm_auth_gateway.usage import RedisUsageStore
@@ -178,7 +179,7 @@ async def list_usage(
     _admin_actor: Annotated[dict[str, str], Depends(require_admin)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     limit: Annotated[int, Query(ge=1, le=1000)] = 100,
-    event_kind: Annotated[Literal["proxy_usage", "admin_lifecycle", "console_lifecycle", "ledger_gap"] | None, Query()] = None,
+    event_kind: Annotated[UsageEventKind | None, Query()] = None,
     action: Annotated[str | None, Query(min_length=1)] = None,
     kid: Annotated[str | None, Query(min_length=1)] = None,
     owner: Annotated[str | None, Query(min_length=1)] = None,

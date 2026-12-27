@@ -5,6 +5,7 @@ import os
 import threading
 import time
 import warnings
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,12 +17,29 @@ from fastapi.testclient import TestClient
 from redis import Redis
 
 from llm_auth_gateway.app import create_app
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
+from llm_auth_gateway.model_table import ModelEntry
 from llm_auth_gateway.openai_errors import ERROR_MESSAGES
 from llm_auth_gateway.vault import SecretRecord, SecretStatus
 
 
 SENTINEL_PROVIDER_KEY = "provider-secret-sentinel-value"
+# The name of the provider that `provider_base_url` and `provider_api_key` below describe.
+PROVIDER_NAME = "alpha"
+# For a test that connects a second one through `more_providers`.
+SECOND_PROVIDER_NAME = "beta"
+SENTINEL_SECOND_PROVIDER_KEY = "second-provider-sentinel-value"
+# Every name the suite calls a provider with. `make_client` puts them in the model table, at
+# PROVIDER_NAME and under the same name there; without an entry a request is refused.
+SUITE_MODELS = (
+    "local-model",
+    "local-model-success",
+    "local-model-error",
+    "local-model-auth-error",
+    "observability-model",
+    "m",
+    *(f"model-{number}" for number in range(5)),
+)
 SENTINEL_ADMIN_TOKEN = "admin-token-sentinel-value"
 SENTINEL_PEPPER = "pepper-sentinel-value-for-hmac"
 # The base_url every TestClient below is built with. The console's Origin check compares
@@ -265,12 +283,40 @@ def capture_upstream() -> CaptureUpstream:
         upstream.close()
 
 
+@pytest.fixture
+def second_upstream() -> CaptureUpstream:
+    upstream = CaptureUpstream()
+    try:
+        yield upstream
+    finally:
+        upstream.close()
+
+
+def _write_models(redis_url: str, prefix: str, names: Iterable[str]) -> None:
+    """Straight into the table, past the operations: those would add an event for each model to
+    tests that count events."""
+    entries = {
+        name: ModelEntry(
+            name=name, provider=PROVIDER_NAME, provider_model=name, offered=True, revision=1
+        ).model_dump_json()
+        for name in names
+    }
+    if not entries:
+        return
+    client = Redis.from_url(redis_url, decode_responses=True)
+    try:
+        client.hset(f"{prefix}:models", mapping=entries)
+    finally:
+        client.close()
+
+
 def make_settings(
     *,
     redis_url: str,
     redis_key_prefix: str,
     provider_base_url: str,
     provider_api_key: str = SENTINEL_PROVIDER_KEY,
+    more_providers: Mapping[str, ProviderSettings] | None = None,
     upstream_timeout_seconds: float = 2.0,
     **console_overrides: Any,
 ) -> Settings:
@@ -278,8 +324,12 @@ def make_settings(
     # sleeping for the production defaults, and raise the lockout threshold above a sample
     # count so the locked fast path cannot corrupt a timing measurement.
     return Settings(
-        provider_base_url=provider_base_url,
-        provider_api_key=provider_api_key,
+        providers={
+            PROVIDER_NAME: ProviderSettings(
+                base_url=provider_base_url, api_key=provider_api_key
+            ),
+            **(more_providers or {}),
+        },
         redis_url=redis_url,
         secret_pepper=SENTINEL_PEPPER,
         admin_token=SENTINEL_ADMIN_TOKEN,
@@ -297,6 +347,8 @@ def make_client(redis_url: str, redis_key_prefix: str):
         *,
         provider_base_url: str,
         provider_api_key: str = SENTINEL_PROVIDER_KEY,
+        more_providers: Mapping[str, ProviderSettings] | None = None,
+        suite_models: Iterable[str] = SUITE_MODELS,
         upstream_timeout_seconds: float = 2.0,
         **console_overrides: Any,
     ) -> tuple[TestClient, Settings]:
@@ -306,6 +358,7 @@ def make_client(redis_url: str, redis_key_prefix: str):
             redis_key_prefix=redis_key_prefix,
             provider_base_url=provider_base_url,
             provider_api_key=provider_api_key,
+            more_providers=more_providers,
             upstream_timeout_seconds=upstream_timeout_seconds,
             **console_overrides,
         )
@@ -324,6 +377,7 @@ def make_client(redis_url: str, redis_key_prefix: str):
         )
         client.__enter__()
         clients.append(client)
+        _write_models(redis_url, redis_key_prefix, suite_models)
         return client, settings
 
     yield factory
@@ -337,6 +391,21 @@ def make_client(redis_url: str, redis_key_prefix: str):
 def app_client(make_client, capture_upstream):
     client, settings = make_client(provider_base_url=capture_upstream.base_url)
     return client, capture_upstream, settings
+
+
+@pytest.fixture
+def two_provider_client(make_client, capture_upstream, second_upstream) -> TestClient:
+    """PROVIDER_NAME answers from `capture_upstream` and SECOND_PROVIDER_NAME from
+    `second_upstream`. The suite's models are all at the first."""
+    client, _settings = make_client(
+        provider_base_url=capture_upstream.base_url,
+        more_providers={
+            SECOND_PROVIDER_NAME: ProviderSettings(
+                base_url=second_upstream.base_url, api_key=SENTINEL_SECOND_PROVIDER_KEY
+            )
+        },
+    )
+    return client
 
 
 def admin_headers(token: str = SENTINEL_ADMIN_TOKEN) -> dict[str, str]:

@@ -1,14 +1,44 @@
 from __future__ import annotations
 
-from urllib.parse import urlparse
+import re
+from functools import cached_property
+from typing import Annotated
+from urllib.parse import ParseResult, urlparse
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from llm_auth_gateway.model_table import ModelName
+
+
+def _parse_url(value: str) -> ParseResult | None:
+    """`value` split into its parts, or None where urllib refuses it.
+
+    urllib's refusals repeat part of the URL, which can be a password, and pydantic would print
+    them as the reason the start was refused.
+    """
+    try:
+        parsed = urlparse(value)
+        # Checked by urllib only when read. A password with an unencoded "/" ends the host part
+        # early and is what gets read as the port.
+        _ = parsed.port
+    except ValueError:
+        return None
+    return parsed
 
 
 def _validate_redis_url(value: str) -> None:
-    parsed = urlparse(value)
-    if parsed.scheme not in {"redis", "rediss"} or not parsed.netloc:
+    parsed = _parse_url(value)
+    if parsed is None or parsed.scheme not in {"redis", "rediss"} or not parsed.netloc:
         raise ValueError("redis URL must be an absolute redis(s) URL")
 
 
@@ -51,14 +81,56 @@ def validate_key_prefix(value: str) -> str:
     return value
 
 
+# The <NAME> of LAG_PROVIDERS__<NAME>__..., lowercased by pydantic-settings.
+ProviderName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]*$")]
+
+# "!" to "~" without the double quote and the backslash.
+_PROVIDER_KEY_PATTERN = re.compile(r"[!#-\[\]-~]{16,}")
+_MODEL_NAME = TypeAdapter(ModelName)
+
+
+class ProviderSettings(BaseModel):
+    """One provider's URL and the key it is called with.
+
+    One frozen object, so that a request cannot take the two from different providers.
+    """
+
+    base_url: str
+    api_key: str = Field(repr=False)
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    @field_validator("base_url")
+    @classmethod
+    def validate_http_url(cls, value: str) -> str:
+        parsed = _parse_url(value)
+        if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.netloc:
+            raise ValueError("base_url must be an absolute http(s) URL")
+        return value.rstrip("/")
+
+    @field_validator("api_key")
+    @classmethod
+    def validate_api_key(cls, value: str) -> str:
+        # Every provider's key is masked in every provider's answers by plain text replacement
+        # (provider.py), so a short one would damage them: with the key "none", {"level": "none"}
+        # reaches the caller as {"level": "[REDACTED]"}. A quote or a backslash is escaped in JSON
+        # that an answer holds as text, so a key with one would not be found there.
+        if not _PROVIDER_KEY_PATTERN.fullmatch(value):
+            raise ValueError(
+                "api_key must be at least 16 printable ASCII characters without spaces, \" or \\"
+            )
+        return value
+
+
 class Settings(BaseSettings):
     """Environment-only runtime settings.
 
     Dotenv loading is disabled both in model_config and in load_settings().
     """
 
-    provider_base_url: str = Field(min_length=1)
-    provider_api_key: str = Field(min_length=1)
+    # Any number of OpenAI-compatible services, each from its own two variables:
+    # LAG_PROVIDERS__<NAME>__BASE_URL and LAG_PROVIDERS__<NAME>__API_KEY (#127).
+    providers: dict[ProviderName, ProviderSettings] = Field(min_length=1)
     # HA-aware Redis target. LAG_REDIS_CANDIDATES (whitespace-separated) is the source of
     # truth for the standalone node set — the app probes ROLE and connects to the one
     # master, re-resolving on failover (see redis_master.py). LAG_REDIS_URL stays the
@@ -87,26 +159,35 @@ class Settings(BaseSettings):
     # app on the same host is same-site to the console. Comparing Origin exactly, port
     # included, is the part SameSite cannot do.
     console_allowed_origins: str = Field(min_length=1)
-    # The model names GET /v1/models lists, whitespace-separated like the origins above (#106).
-    # The operator writes them because the provider's own list cannot stand in: Azure's v1
-    # model list names base models, not the deployment names a request's `model` must carry.
-    # Empty by default -- an empty list, not a guess.
+    # Model names, whitespace-separated like the origins above, that a start puts into an empty
+    # model table while exactly one provider is connected (app.py). It moves a deployment from
+    # before the table (#127), whose callers send the provider's own names; models are added in
+    # the table otherwise.
     models: str = Field(default="")
 
     model_config = SettingsConfigDict(
         env_prefix="LAG_",
+        env_nested_delimiter="__",
         env_file=None,
         extra="ignore",
         case_sensitive=False,
+        # secret_values is worked out once.
+        frozen=True,
+        # A refused start prints the validation error, which otherwise repeats the inputs: the
+        # provider keys, the pepper and the admin token among them.
+        hide_input_in_errors=True,
     )
 
-    @field_validator("provider_base_url")
-    @classmethod
-    def validate_http_url(cls, value: str) -> str:
-        parsed = urlparse(value)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("provider_base_url must be an absolute http(s) URL")
-        return value.rstrip("/")
+    @cached_property
+    def secret_values(self) -> tuple[str, ...]:
+        """What must appear in no log line and no answer: every provider's key, the admin token
+        and the pepper.
+
+        Longest first: they are masked one after another, and masking one that another begins
+        with would leave the rest of that other one readable.
+        """
+        values = [provider.api_key for provider in self.providers.values()]
+        return tuple(sorted([*values, self.admin_token, self.secret_pepper], key=len, reverse=True))
 
     @model_validator(mode="after")
     def validate_redis_target(self) -> "Settings":
@@ -136,18 +217,20 @@ class Settings(BaseSettings):
                 "console_allowed_origins must name at least one origin "
                 "(whitespace-separated, e.g. 'https://console.example:28000')"
             )
-        for origin in origins:
-            parsed = urlparse(origin)
-            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        # An origin is refused by its position, not repeated: one with credentials holds a
+        # password.
+        for position, origin in enumerate(origins, start=1):
+            parsed = _parse_url(origin)
+            if parsed is None or parsed.scheme not in {"http", "https"} or not parsed.netloc:
                 raise ValueError(
-                    f"{origin!r} is not an absolute http(s) origin"
+                    f"origin {position} is not an absolute http(s) origin"
                 )
             # An Origin header carries scheme://host[:port] and nothing else, so anything
             # past the authority would compare equal to no browser value that ever arrives
             # -- a rule that silently refuses everything rather than refusing what it names.
             if parsed.path or parsed.query or parsed.fragment or parsed.username:
                 raise ValueError(
-                    f"{origin!r} must be scheme://host[:port] with no path, query, or "
+                    f"origin {position} must be scheme://host[:port] with no path, query, or "
                     "credentials -- an Origin header never carries them"
                 )
             # Store what was inspected, not what was typed. The two come apart in ways that
@@ -163,6 +246,20 @@ class Settings(BaseSettings):
     @property
     def console_allowed_origin_set(self) -> frozenset[str]:
         return frozenset(self.console_allowed_origins.split())
+
+    @field_validator("models")
+    @classmethod
+    def validate_models(cls, value: str) -> str:
+        # Refused by its position, like an origin above: what is no model name may be a secret
+        # pasted into the wrong variable.
+        for position, name in enumerate(value.split(), start=1):
+            try:
+                _MODEL_NAME.validate_python(name)
+            except ValidationError:
+                raise ValueError(
+                    f"LAG_MODELS: name {position} must be 1 to 200 printable ASCII characters"
+                ) from None
+        return value
 
     @property
     def listed_models(self) -> tuple[str, ...]:

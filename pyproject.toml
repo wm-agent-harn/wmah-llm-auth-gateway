@@ -7,6 +7,8 @@ requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",
     "httpx>=0.28.0",
+    # The per-call `extra` of model_validate_json (model_table.py) came with 2.12.
+    "pydantic>=2.12",
     "pydantic-settings>=2.7.0",
     "redis>=5.2.0",
     "uvicorn>=0.32.0",

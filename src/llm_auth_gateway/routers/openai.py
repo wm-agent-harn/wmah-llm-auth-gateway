@@ -16,11 +16,19 @@ from llm_auth_gateway.auth import (
     extract_unverified_kid,
 )
 from llm_auth_gateway.config import Settings
-from llm_auth_gateway.dependencies import get_provider, get_settings, get_usage_store, get_vault
+from llm_auth_gateway.dependencies import (
+    get_model_store,
+    get_providers,
+    get_settings,
+    get_usage_store,
+    get_vault,
+)
+from llm_auth_gateway.model_table import MODEL_NAME_MAX_LENGTH, ModelEntry, RedisModelStore
 from llm_auth_gateway.openai_errors import (
     INTERNAL_ERROR,
     INVALID_REQUEST_BODY,
     METHOD_NOT_ALLOWED,
+    MODEL_NOT_FOUND,
     NOT_FOUND,
     REQUEST_ID_HEADER,
     SHOULD_RETRY_HEADER,
@@ -35,6 +43,7 @@ from llm_auth_gateway.provider import (
     OpenAICompatibleProvider,
     ProviderFailure,
     is_streaming_requested,
+    sanitize_provider_json,
 )
 from llm_auth_gateway.security_headers import route_path, under
 from llm_auth_gateway.usage import RedisUsageStore, UsageEvent, UsageEventType, new_correlation_id
@@ -48,7 +57,7 @@ CHAT_COMPLETIONS_ACTION = "chat_completions"
 RESPONSES_ACTION = "responses"
 MODELS_ACTION = "models"
 # The fixed parts of a GET /v1/models entry, the OpenAI model object's shape (#106). Static, so
-# the answer depends on LAG_MODELS alone.
+# the answer changes only with the models that are served.
 MODEL_OBJECT_CREATED: Final = 0
 MODEL_OBJECT_OWNER: Final = "llm-auth-gateway"
 # Routing's two refusals, answered under /v1/* in this family's envelope (app.py).
@@ -56,6 +65,9 @@ ROUTING_ERROR_TYPES: Final = {
     status.HTTP_404_NOT_FOUND: NOT_FOUND,
     status.HTTP_405_METHOD_NOT_ALLOWED: METHOD_NOT_ALLOWED,
 }
+# The error_category of a model_not_found whose cause is the provider: the model is offered, and
+# this gateway is not connected to where it goes. Never answered, only recorded.
+PROVIDER_NOT_CONNECTED: Final = "provider_not_connected"
 # The provider refusing the gateway itself (#110): its credentials, or with a 403 its access --
 # Azure answers a blocked network or a suspended resource that way. Passed on as they are, an
 # OpenAI SDK would raise them as the caller's own key being refused.
@@ -118,8 +130,21 @@ class OpenAIRequestId:
 
 
 def _model_from_body(body: dict[str, Any]) -> str | None:
+    """The model the caller named, or None for what can be no name. An event records it, also
+    for a caller without a key, so its length is not the caller's to choose."""
     model = body.get("model")
-    return model if isinstance(model, str) else None
+    if not isinstance(model, str) or len(model) > MODEL_NAME_MAX_LENGTH:
+        return None
+    if "\x00" in model:
+        # PostgreSQL, which the events are copied to, holds it neither as text nor as JSON.
+        return None
+    try:
+        model.encode()
+    except UnicodeEncodeError:
+        # JSON can spell half a surrogate pair ("\ud800"), which neither a lookup in Redis nor
+        # an event can hold.
+        return None
+    return model
 
 
 async def _best_effort_model(request: Request) -> str | None:
@@ -226,6 +251,7 @@ async def _append_proxy_usage(
     error_category: str | None = None,
     provider_status_code: int | None = None,
     provider_usage: dict[str, object] | None = None,
+    provider: str | None = None,
 ) -> None:
     await usage_store.append(
         UsageEvent(
@@ -240,6 +266,7 @@ async def _append_proxy_usage(
             error_category=error_category,
             provider_status_code=provider_status_code,
             provider_usage=provider_usage,
+            provider=provider,
             **_identity_kwargs(source),
         )
     )
@@ -289,7 +316,8 @@ async def _proxy_endpoint(
     settings: Settings,
     vault: RedisVault,
     usage_store: RedisUsageStore,
-    provider: OpenAICompatibleProvider,
+    model_store: RedisModelStore,
+    providers: dict[str, OpenAICompatibleProvider],
 ) -> JSONResponse:
     # Minted by OpenAIRequestId and published on the request, so the app-level Redis failover
     # handler renders its 503 under the same correlation id as the usage events that did land
@@ -322,6 +350,10 @@ async def _proxy_endpoint(
     except _InvalidRequestBody as exc:
         return _error_response(exc.status_code, INVALID_REQUEST_BODY, correlation_id)
     model = _model_from_body(body)
+    # Read for every request, so a change of the table applies to the next one (#127). Before the
+    # attempt is written: during a failover that write fails, so an entry read from the node that
+    # lost its role reaches no provider.
+    entry = await model_store.get(model) if model else None
 
     await _append_proxy_usage(
         usage_store=usage_store,
@@ -348,10 +380,26 @@ async def _proxy_endpoint(
         )
         return _error_response(status.HTTP_400_BAD_REQUEST, STREAMING_UNSUPPORTED, correlation_id)
 
-    try:
-        provider_result = await provider.proxy_json(
+    if entry is None or not entry.served(providers):
+        not_connected = entry is not None and entry.offered
+        await _append_proxy_usage(
+            usage_store=usage_store,
+            event_type=UsageEventType.OUTCOME,
+            correlation_id=correlation_id,
             route=route,
-            body=body,
+            action=action,
+            model=model,
+            source=subject,
+            result=MODEL_NOT_FOUND,
+            http_status=status.HTTP_404_NOT_FOUND,
+            error_category=PROVIDER_NOT_CONNECTED if not_connected else MODEL_NOT_FOUND,
+        )
+        return _error_response(status.HTTP_404_NOT_FOUND, MODEL_NOT_FOUND, correlation_id)
+
+    try:
+        provider_result = await providers[entry.provider].proxy_json(
+            route=route,
+            body={**body, "model": entry.provider_model},
             correlation_id=correlation_id,
         )
     except ProviderFailure as exc:
@@ -366,6 +414,7 @@ async def _proxy_endpoint(
             result=exc.category,
             http_status=exc.status_code,
             error_category=exc.category,
+            provider=entry.provider,
         )
         return _error_response(exc.status_code, exc.category, correlation_id)
 
@@ -386,6 +435,7 @@ async def _proxy_endpoint(
         error_category=UPSTREAM_AUTH_ERROR if upstream_auth_failed else None,
         provider_status_code=provider_result.status_code,
         provider_usage=provider_result.usage,
+        provider=entry.provider,
     )
     if upstream_auth_failed:
         # OpenAI SDKs retry a 5xx twice by default, and the provider would refuse the same
@@ -409,7 +459,8 @@ async def chat_completions(
     settings: Annotated[Settings, Depends(get_settings)],
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
-    provider: Annotated[OpenAICompatibleProvider, Depends(get_provider)],
+    model_store: Annotated[RedisModelStore, Depends(get_model_store)],
+    providers: Annotated[dict[str, OpenAICompatibleProvider], Depends(get_providers)],
 ) -> JSONResponse:
     return await _proxy_endpoint(
         request,
@@ -418,7 +469,8 @@ async def chat_completions(
         settings=settings,
         vault=vault,
         usage_store=usage_store,
-        provider=provider,
+        model_store=model_store,
+        providers=providers,
     )
 
 
@@ -428,7 +480,8 @@ async def responses(
     settings: Annotated[Settings, Depends(get_settings)],
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
-    provider: Annotated[OpenAICompatibleProvider, Depends(get_provider)],
+    model_store: Annotated[RedisModelStore, Depends(get_model_store)],
+    providers: Annotated[dict[str, OpenAICompatibleProvider], Depends(get_providers)],
 ) -> JSONResponse:
     return await _proxy_endpoint(
         request,
@@ -437,8 +490,21 @@ async def responses(
         settings=settings,
         vault=vault,
         usage_store=usage_store,
-        provider=provider,
+        model_store=model_store,
+        providers=providers,
     )
+
+
+def _model_object(entry: ModelEntry) -> dict[str, object]:
+    # Not where the model goes, what it is called there or what it costs: those are the operator's.
+    stated = entry.model_dump(include={"max_output_tokens", "features"}, exclude_none=True)
+    return {
+        "id": entry.name,
+        "object": "model",
+        "created": MODEL_OBJECT_CREATED,
+        "owned_by": MODEL_OBJECT_OWNER,
+        **stated,
+    }
 
 
 @router.get(MODELS_ROUTE)
@@ -447,8 +513,10 @@ async def list_models(
     settings: Annotated[Settings, Depends(get_settings)],
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
+    model_store: Annotated[RedisModelStore, Depends(get_model_store)],
+    providers: Annotated[dict[str, OpenAICompatibleProvider], Depends(get_providers)],
 ) -> JSONResponse:
-    # The names are LAG_MODELS, not the provider's list (#106). Authenticated exactly like the
+    # The names are the model table's, not a provider's list (#106). Authenticated exactly like the
     # proxy routes, and a refusal is recorded exactly like theirs, so a revoked, expired or forged
     # key tried here leaves the same trace it would on the proxy routes. A success is not
     # recorded -- it reaches no provider -- so a key that still works can be checked here without
@@ -471,17 +539,9 @@ async def list_models(
             unverified_kid=extract_unverified_kid(request.headers),
         )
         return _error_response(exc.status_code, UNAUTHORIZED, correlation_id)
+    table = await model_store.table()
+    models = [_model_object(entry) for entry in table.models if entry.served(providers)]
+    # Masked like a provider's answer: an operator may have pasted a key as a model's name.
     return JSONResponse(
-        content={
-            "object": "list",
-            "data": [
-                {
-                    "id": name,
-                    "object": "model",
-                    "created": MODEL_OBJECT_CREATED,
-                    "owned_by": MODEL_OBJECT_OWNER,
-                }
-                for name in settings.listed_models
-            ],
-        }
+        content=sanitize_provider_json({"object": "list", "data": models}, settings=settings)
     )

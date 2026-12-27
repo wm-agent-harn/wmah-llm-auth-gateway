@@ -228,6 +228,7 @@ source = { editable = "." }
 dependencies = [
     { name = "fastapi" },
     { name = "httpx" },
+    { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "redis" },
     { name = "uvicorn" },
@@ -251,6 +252,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.28.0" },
     { name = "psycopg", extras = ["binary"], marker = "extra == 'admin'", specifier = ">=3.3.6" },
+    { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.7.0" },
     { name = "redis", specifier = ">=5.2.0" },
     { name = "tzdata", marker = "extra == 'admin'", specifier = ">=2026.5" },

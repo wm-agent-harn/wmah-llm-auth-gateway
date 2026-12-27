@@ -1,4 +1,4 @@
-"""GET /v1/models: the names in LAG_MODELS, to a caller holding a valid gateway key (#106).
+"""GET /v1/models: the models this gateway serves, to a caller holding a valid gateway key (#106).
 
 It is authenticated exactly like the proxy routes and a refusal is recorded like theirs, so it
 cannot become an unaudited way to test whether a leaked or revoked key still works. A success
@@ -6,14 +6,20 @@ reaches no provider and is not recorded.
 """
 from __future__ import annotations
 
+import json
+
+from redis import Redis
+
 from llm_auth_gateway.routers.openai import MODELS_ROUTE
 from tests.conftest import (
+    PROVIDER_NAME,
     admin_headers,
     gateway_headers,
     issue_gateway_secret,
     usage_events,
     v1_error,
 )
+from tests.integration.model_api_harness import PRICE
 
 
 def _model(name: str) -> dict[str, object]:
@@ -23,7 +29,9 @@ def _model(name: str) -> dict[str, object]:
 def test_listed_models_are_returned_in_the_openai_list_shape_in_order(
     make_client, capture_upstream
 ) -> None:
-    client, _settings = make_client(provider_base_url=capture_upstream.base_url, models="a b")
+    client, _settings = make_client(
+        provider_base_url=capture_upstream.base_url, suite_models=("b", "a")
+    )
     issued = issue_gateway_secret(client)
 
     response = client.get(MODELS_ROUTE, headers=gateway_headers(issued["secret"]))
@@ -34,21 +42,49 @@ def test_listed_models_are_returned_in_the_openai_list_shape_in_order(
     assert capture_upstream.state.request_count == 0
 
 
-def test_an_unset_model_list_is_an_empty_list(app_client) -> None:
-    client, upstream, _settings = app_client
+def test_a_model_states_its_limit_and_features_and_nothing_that_is_the_operators(
+    make_client, capture_upstream, raw_redis: Redis
+) -> None:
+    client, settings = make_client(provider_base_url=capture_upstream.base_url, suite_models=())
+    stated = {
+        "demo-both": {"max_output_tokens": 8000, "features": ["tools", "vision"]},
+        "demo-none-of-them": {"features": []},
+        "demo-unstated": {},
+    }
+    for name, fields in stated.items():
+        entry = {
+            "name": name,
+            "provider": PROVIDER_NAME,
+            "provider_model": f"{name}-upstream",
+            "prices": [PRICE],
+            "offered": True,
+            "revision": 1,
+        }
+        raw_redis.hset(f"{settings.redis_key_prefix}:models", name, json.dumps(entry | fields))
+    issued = issue_gateway_secret(client)
+
+    response = client.get(MODELS_ROUTE, headers=gateway_headers(issued["secret"]))
+
+    assert response.json()["data"] == [_model(name) | fields for name, fields in stated.items()]
+
+
+def test_an_empty_table_is_an_empty_list(make_client, capture_upstream) -> None:
+    client, _settings = make_client(provider_base_url=capture_upstream.base_url, suite_models=())
     issued = issue_gateway_secret(client)
 
     response = client.get(MODELS_ROUTE, headers=gateway_headers(issued["secret"]))
 
     assert response.status_code == 200
     assert response.json() == {"object": "list", "data": []}
-    assert upstream.state.request_count == 0
+    assert capture_upstream.state.request_count == 0
 
 
 def test_a_missing_wrong_or_revoked_key_is_refused_with_the_v1_401(
     make_client, capture_upstream
 ) -> None:
-    client, _settings = make_client(provider_base_url=capture_upstream.base_url, models="a b")
+    client, _settings = make_client(
+        provider_base_url=capture_upstream.base_url, suite_models=("a", "b")
+    )
     issued = issue_gateway_secret(client)
     assert client.post(
         f"/admin/secrets/{issued['kid']}/revoke", headers=admin_headers()

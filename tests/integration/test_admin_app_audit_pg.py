@@ -63,6 +63,7 @@ from llm_auth_gateway.admin_app.app import (
     LAST_USED_WAIT_SECONDS,
     ExportEndedEarly,
 )
+from llm_auth_gateway.usage import UsageEvent, UsageEventKind, UsageEventPhase
 from tests.integration.admin_app_harness import ALICE_PASSWORD, admin_settings, csrf, sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
@@ -1128,13 +1129,14 @@ _EVENT_INSERT_COLUMNS = (
 
 
 def _seed_events(dsn: str, rows: list[dict[str, Any]]) -> None:
-    """Like _seed, for many rows and every promoted column the exports write."""
+    """Like _seed, for many rows, every promoted column the exports write, and `raw`."""
     values = []
     for row in rows:
         full = {name: None for name in _EVENT_INSERT_COLUMNS} | row
         for name in ("actor", "provider_usage"):
             if full[name] is not None:
                 full[name] = Jsonb(full[name])
+        full["raw"] = Jsonb(row.get("raw", {}))
         values.append(full)
     columns = ", ".join(_EVENT_INSERT_COLUMNS)
     placeholders = ", ".join(f"%({name})s" for name in _EVENT_INSERT_COLUMNS)
@@ -1143,7 +1145,7 @@ def _seed_events(dsn: str, rows: list[dict[str, Any]]) -> None:
         with connection.cursor() as cursor:
             cursor.executemany(
                 f"insert into lag_audit.usage_events ({columns}, raw) "
-                f"values ({placeholders}, '{{}}'::jsonb)",
+                f"values ({placeholders}, %(raw)s)",
                 values,
             )
 
@@ -1184,10 +1186,15 @@ def _paged_to_the_end(client: Any, params: dict[str, Any]) -> list[dict[str, Any
 
 
 def _export_event(n: int) -> dict[str, Any]:
-    """One of a varied run of events: three kinds, Korean, JSON, empty columns, and labels that
-    need quoting -- none starting a formula."""
-    kind = ("proxy_usage", "admin_lifecycle", "console_lifecycle")[n % 3]
+    """One of a varied run of events: three kinds, Korean, JSON, empty columns, fields only `raw`
+    has, and labels that need quoting -- none starting a formula."""
+    kind = ("proxy_usage", "admin_lifecycle", "model_lifecycle")[n % 3]
     proxy = kind == "proxy_usage"
+    raw = {
+        "proxy_usage": {"provider": "azure"},
+        "admin_lifecycle": {},
+        "model_lifecycle": {"changes": json.dumps({"max_output_tokens": [n, None]})},
+    }[kind]
     return {
         # Text order is not number order ("10-0" sorts before "9-0"), inside a tie too.
         "stream_entry_id": f"{n}-{n % 2}",
@@ -1207,6 +1214,7 @@ def _export_event(n: int) -> dict[str, Any]:
         "actor": None if proxy else {"kind": "admin_ui", "id": "alice"},
         "status_after": None if proxy else "active",
         "label": f'라벨 {n}, "quoted"\nsecond line' if n % 4 == 0 else None,
+        "raw": raw,
     }
 
 
@@ -1230,6 +1238,63 @@ def test_an_audit_export_holds_every_row_the_search_pages_through_in_its_order(
     columns = list(events[0])
     assert lines[0] == columns
     assert lines[1:] == [[_as_cell(event[name]) for name in columns] for event in events]
+
+
+def _as_the_sink_copies(entry_id: str, event: UsageEvent) -> dict[str, Any]:
+    """The row wmah-data's sink makes of a stream entry: its columns where it has them, and in
+    `raw` every field as the text the stream holds."""
+    fields = event.to_redis_fields()
+    row: dict[str, Any] = {
+        name: value for name, value in fields.items() if name in _EVENT_INSERT_COLUMNS and value
+    }
+    if "actor" in row:
+        row["actor"] = json.loads(row["actor"])
+    return {**row, "stream_entry_id": entry_id, "raw": fields}
+
+
+def test_the_search_and_the_export_end_with_the_provider_and_the_changes_of_an_event(
+    audit_admin, lag_audit_dsn
+) -> None:
+    changes = {"prices": [[{"input_per_1m": "1.00"}], [{"input_per_1m": "2.00"}]]}
+    call = {"route": "/v1/responses", "phase": UsageEventPhase.OUTCOME, "model": "demo-small"}
+    _seed_events(
+        lag_audit_dsn,
+        [
+            _as_the_sink_copies(
+                "3-0",
+                UsageEvent(**call, correlation_id="c3", occurred_at=_at(1).isoformat(),
+                           provider="azure"),
+            ),
+            _as_the_sink_copies(
+                "2-0", UsageEvent(**call, correlation_id="c2", occurred_at=_at(2).isoformat())
+            ),
+            _as_the_sink_copies(
+                "1-0",
+                UsageEvent(
+                    event_kind=UsageEventKind.MODEL_LIFECYCLE,
+                    correlation_id="c1",
+                    occurred_at=_at(3).isoformat(),
+                    route="/api/models/edit",
+                    actor=ALICE,
+                    action="update",
+                    model="demo-small",
+                    changes=changes,
+                ),
+            ),
+        ],
+    )
+
+    events = audit_admin.get("/api/audit", params=_period()).json()["events"]
+    header, *lines = _csv_rows(audit_admin.get(AUDIT_EXPORT, params=_period()))
+
+    assert [(event["provider"], event["changes"]) for event in events] == [
+        ("azure", None), (None, None), (None, changes)
+    ]
+    model_event = events[-1]
+    assert (model_event["actor"], model_event["action"]) == (ALICE, "update")
+    assert (model_event["route"], model_event["model"]) == ("/api/models/edit", "demo-small")
+    assert header[-2:] == ["provider", "changes"]
+    assert [line[-2:] for line in lines] == [["azure", ""], ["", ""], ["", _as_cell(changes)]]
 
 
 def test_a_usage_summary_export_holds_every_group_past_the_summarys_cap(

@@ -66,8 +66,8 @@ export async function startGateway(options: {
     // Each log line reaches the file as it is written, so a test reading the log after a
     // request sees that request's lines.
     PYTHONUNBUFFERED: "1",
-    LAG_PROVIDER_BASE_URL: `http://${LOOPBACK_HOST}:${providerPort}`,
-    LAG_PROVIDER_API_KEY: options.providerKey,
+    LAG_PROVIDERS__E2E__BASE_URL: `http://${LOOPBACK_HOST}:${providerPort}`,
+    LAG_PROVIDERS__E2E__API_KEY: options.providerKey,
     LAG_SECRET_PEPPER: options.pepper,
     LAG_ADMIN_TOKEN: options.adminToken,
     LAG_REDIS_URL: options.redisUrl,

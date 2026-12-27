@@ -28,7 +28,7 @@ from __future__ import annotations
 import ast
 import inspect
 
-from llm_auth_gateway.routers import admin, admin_console
+from llm_auth_gateway.routers import admin, admin_console, admin_models
 
 
 def _code_without_prose(module) -> str:
@@ -61,7 +61,7 @@ def test_no_admin_route_reads_an_ambient_credential() -> None:
     check the console routes carry — so this failing is the signal to revisit #33, not a
     reason to loosen the test.
     """
-    for module in (admin, admin_console):
+    for module in (admin, admin_console, admin_models):
         code = _code_without_prose(module).lower()
         assert "cookies" not in code, (
             f"{module.__name__} now reads a cookie. A cookie is an ambient credential, so "

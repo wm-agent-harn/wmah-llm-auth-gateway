@@ -1,0 +1,78 @@
+"""The stream contract document against the code that writes the stream.
+
+The consumer is another repository and reads the document, not the code, so a field, a kind or
+an actor kind added here and not there is one nobody told it about.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import get_args
+
+from llm_auth_gateway.schemas import AuditActor
+from llm_auth_gateway.usage import UsageEvent, UsageEventKind, UsageEventPhase
+
+CONTRACT = (
+    Path(__file__).resolve().parents[2] / "docs" / "operations" / "usage-stream-contract.md"
+).read_text(encoding="utf-8")
+FIELD_ROW = re.compile(r"^\| (`[a-z_]+`(?:/`[a-z_]+`)*) \|", re.MULTILINE)
+
+
+def _written_fields() -> set[str]:
+    """Every field an event can put in the stream: a proxy outcome's, a model event's, and a
+    gap marker's, each with all it may carry."""
+    common = {"correlation_id": "c", "route": "r", "action": "a", "actor": {"kind": "k"}}
+    lifecycle = {
+        "status_after": "active",
+        "label": "l",
+        "revoked_at": "t",
+        "superseded_at": "t",
+        "superseded_by_kid": "k",
+        "replaces_kid": "k",
+    }
+    events = [
+        UsageEvent(
+            **common,
+            phase=UsageEventPhase.OUTCOME,
+            model="m",
+            provider="p",
+            result="success",
+            http_status=200,
+            error_category="e",
+            provider_status_code=200,
+            provider_usage={"total_tokens": 1},
+        ),
+        UsageEvent(**common, **lifecycle, event_kind=UsageEventKind.ADMIN_LIFECYCLE),
+        UsageEvent(
+            **common,
+            event_kind=UsageEventKind.MODEL_LIFECYCLE,
+            model="m",
+            changes={"offered": [True, False]},
+        ),
+        UsageEvent(
+            correlation_id="c",
+            route="r",
+            event_kind=UsageEventKind.LEDGER_GAP,
+            lost_event_count=1,
+            lost_window_start="t",
+        ),
+    ]
+    return {name for event in events for name in event.to_redis_fields()}
+
+
+def test_the_contract_lists_every_field_the_gateway_writes_and_counts_them() -> None:
+    section = CONTRACT.split("## 필드 전수", 1)[1].split("\n### `console_lifecycle`", 1)[0]
+    listed = [name for row in FIELD_ROW.findall(section) for name in re.findall(r"[a-z_]+", row)]
+
+    assert sorted(listed) == sorted(_written_fields())
+    assert f"## 필드 전수 ({len(listed)}종)" in CONTRACT
+
+
+def test_the_contract_names_every_event_kind_and_actor_kind() -> None:
+    (kinds_row,) = re.findall(r"^\| `event_kind` \| discriminator: .*$", CONTRACT, re.MULTILINE)
+    (actor_row,) = re.findall(r"^\| `actor` \| .*`kind`: .*$", CONTRACT, re.MULTILINE)
+
+    assert set(re.findall(r"`([a-z_]+)`", kinds_row)) - {"event_kind"} == set(UsageEventKind)
+    for kind in get_args(AuditActor.model_fields["kind"].annotation):
+        assert f"`{kind}`" in actor_row

@@ -3,12 +3,14 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from llm_auth_gateway.config import Settings, load_settings
+from llm_auth_gateway.config import ProviderSettings, Settings, load_settings
 
 
+BASE_URL_ENV = "LAG_PROVIDERS__ALPHA__BASE_URL"
+API_KEY_ENV = "LAG_PROVIDERS__ALPHA__API_KEY"
 REQUIRED_ENV = {
-    "LAG_PROVIDER_BASE_URL": "http://127.0.0.1:18080",
-    "LAG_PROVIDER_API_KEY": "provider-key-for-config-test",
+    BASE_URL_ENV: "http://127.0.0.1:18080",
+    API_KEY_ENV: "provider-key-for-config-test",
     "LAG_REDIS_URL": "redis://127.0.0.1:6379/0",
     "LAG_SECRET_PEPPER": "pepper-for-config-test",
     "LAG_ADMIN_TOKEN": "admin-token-for-config-test",
@@ -23,7 +25,11 @@ def test_load_settings_reads_required_env_and_disables_dotenv(monkeypatch: pytes
 
     settings = load_settings()
 
-    assert settings.provider_base_url == REQUIRED_ENV["LAG_PROVIDER_BASE_URL"]
+    assert settings.providers == {
+        "alpha": ProviderSettings(
+            base_url=REQUIRED_ENV[BASE_URL_ENV], api_key=REQUIRED_ENV[API_KEY_ENV]
+        )
+    }
     assert settings.redis_url == REQUIRED_ENV["LAG_REDIS_URL"]
     assert settings.upstream_timeout_seconds == 1.5
     assert Settings.model_config["env_file"] is None
@@ -38,25 +44,194 @@ def test_missing_required_env_fails_closed(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_invalid_urls_fail_validation() -> None:
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=r"base_url must be an absolute http\(s\) URL"):
         Settings(
-            provider_base_url="not-a-url",
-            provider_api_key="provider-key",
+            providers={
+                "alpha": {"base_url": "not-a-url", "api_key": "provider-key-for-url-test"}
+            },
             redis_url="redis://127.0.0.1:6379/0",
             secret_pepper="pepper-for-url-test",
             admin_token="admin-token-for-url-test",
             upstream_timeout_seconds=1,
+            console_allowed_origins="https://console.local:28000",
         )
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError, match=r"redis URL must be an absolute redis\(s\) URL"):
         Settings(
-            provider_base_url="http://127.0.0.1:18080",
-            provider_api_key="provider-key",
+            providers={
+                "alpha": {
+                    "base_url": "http://127.0.0.1:18080",
+                    "api_key": "provider-key-for-url-test",
+                }
+            },
             redis_url="file:///tmp/redis.sock",
             secret_pepper="pepper-for-url-test",
             admin_token="admin-token-for-url-test",
             upstream_timeout_seconds=1,
+            console_allowed_origins="https://console.local:28000",
         )
+
+
+def _load(monkeypatch: pytest.MonkeyPatch, changes: dict[str, str | None]) -> Settings:
+    """load_settings() on REQUIRED_ENV with `changes` made to it; None removes a variable."""
+    for name, value in {**REQUIRED_ENV, **changes}.items():
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    return load_settings()
+
+
+@pytest.mark.parametrize(
+    ("written", "name"),
+    [("AZURE", "azure"), ("MY_VLLM", "my_vllm"), ("A1", "a1"), ("API_KEY", "api_key")],
+)
+def test_a_provider_may_have_any_valid_name(
+    monkeypatch: pytest.MonkeyPatch, written: str, name: str
+) -> None:
+    settings = _load(
+        monkeypatch,
+        {
+            f"LAG_PROVIDERS__{written}__BASE_URL": "https://provider.example.com/v1/",
+            f"LAG_PROVIDERS__{written}__API_KEY": "key-of-the-added-one",
+        },
+    )
+
+    # Next to the one REQUIRED_ENV names: any number of them, each with its own two values.
+    assert set(settings.providers) == {"alpha", name}
+    assert settings.providers[name] == ProviderSettings(
+        base_url="https://provider.example.com/v1", api_key="key-of-the-added-one"
+    )
+    assert settings.providers["alpha"].api_key == REQUIRED_ENV[API_KEY_ENV]
+
+
+@pytest.mark.parametrize(
+    "api_key",
+    [
+        "".join(chr(code) for code in range(0x21, 0x7F) if chr(code) not in '"\\'),
+        # A value that is JSON too, which pydantic-settings decodes in some nested variables.
+        "1234567890123456",
+    ],
+)
+def test_a_provider_key_is_taken_as_written(
+    monkeypatch: pytest.MonkeyPatch, api_key: str
+) -> None:
+    assert _load(monkeypatch, {API_KEY_ENV: api_key}).providers["alpha"].api_key == api_key
+
+
+KEY_RULE = "at least 16 printable ASCII characters without spaces, \" or \\"
+NAME_RULE = "String should match pattern"
+
+
+@pytest.mark.parametrize(
+    ("changes", "field", "reason"),
+    [
+        ({BASE_URL_ENV: None}, "providers.alpha.base_url", "Field required"),
+        ({API_KEY_ENV: None}, "providers.alpha.api_key", "Field required"),
+        ({BASE_URL_ENV: None, API_KEY_ENV: None}, "providers", "Field required"),
+        (
+            {BASE_URL_ENV: None, API_KEY_ENV: None, "LAG_PROVIDERS": "{}"},
+            "providers",
+            "at least 1 item",
+        ),
+        (
+            {"LAG_PROVIDERS__ALPHA__REGION": "east"},
+            "providers.alpha.region",
+            "Extra inputs are not permitted",
+        ),
+        ({API_KEY_ENV: ""}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: "x" * 15}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: "key-with a-space-in-it"}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: " key-after-a-space"}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: "key-before-a-newline\n"}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: "key-around\na-newline"}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: "key-with\ta-tab-in-it"}, "providers.alpha.api_key", KEY_RULE),
+        # Escaped in a JSON string, where the masking would not find them.
+        ({API_KEY_ENV: 'key-with-a-"-in-it'}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: "key-with-a-\\-in-it"}, "providers.alpha.api_key", KEY_RULE),
+        ({API_KEY_ENV: "key-that-is-n\u00f6t-ascii"}, "providers.alpha.api_key", KEY_RULE),
+        ({BASE_URL_ENV: ""}, "providers.alpha.base_url", "base_url must be"),
+        ({BASE_URL_ENV: "ftp://provider.local"}, "providers.alpha.base_url", "base_url must be"),
+        ({BASE_URL_ENV: "http://[provider"}, "providers.alpha.base_url", "base_url must be"),
+        ({BASE_URL_ENV: "http://h:port/v1"}, "providers.alpha.base_url", "base_url must be"),
+        ({"LAG_PROVIDERS__1ST__API_KEY": "x" * 16}, "providers.1st", NAME_RULE),
+        ({"LAG_PROVIDERS___BETA__API_KEY": "x" * 16}, "providers._beta", NAME_RULE),
+        ({"LAG_PROVIDERS__MY-VLLM__API_KEY": "x" * 16}, "providers.my-vllm", NAME_RULE),
+    ],
+)
+def test_a_bad_provider_refuses_the_start_and_names_the_field(
+    monkeypatch: pytest.MonkeyPatch, changes: dict[str, str | None], field: str, reason: str
+) -> None:
+    with pytest.raises(ValidationError) as caught:
+        _load(monkeypatch, changes)
+
+    assert field in str(caught.value).splitlines()[1]
+    assert reason in str(caught.value)
+
+
+def test_the_variables_of_the_single_provider_connect_none(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(ValidationError, match="providers"):
+        _load(
+            monkeypatch,
+            {
+                BASE_URL_ENV: None,
+                API_KEY_ENV: None,
+                "LAG_PROVIDER_BASE_URL": "http://127.0.0.1:18080",
+                "LAG_PROVIDER_API_KEY": "provider-key-for-config-test",
+            },
+        )
+
+
+def test_a_providers_url_and_key_cannot_be_changed_apart() -> None:
+    provider = ProviderSettings(
+        base_url="https://provider.example.com/v1", api_key="provider-key-for-config-test"
+    )
+
+    for field in ("base_url", "api_key"):
+        with pytest.raises(ValidationError, match="frozen"):
+            setattr(provider, field, "https://other.example.com/v1")
+
+
+def test_no_provider_key_is_in_the_repr_of_the_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _load(monkeypatch, {})
+
+    assert "alpha" in repr(settings)
+    assert REQUIRED_ENV[API_KEY_ENV] not in repr(settings)
+
+
+def test_the_secret_values_are_put_together_once_from_settings_that_cannot_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _load(monkeypatch, {})
+
+    # Every value of every answer is masked with them (provider.py).
+    assert settings.secret_values is settings.secret_values
+    with pytest.raises(ValidationError, match="frozen"):
+        settings.admin_token = "another-token-for-config-test"
+    assert REQUIRED_ENV[API_KEY_ENV] not in repr(settings)
+
+
+def test_the_secret_values_are_every_provider_key_the_admin_token_and_the_pepper(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = _load(
+        monkeypatch,
+        {
+            "LAG_PROVIDERS__BETA__BASE_URL": "https://provider.example.com/v1",
+            "LAG_PROVIDERS__BETA__API_KEY": "second-key-for-config-test",
+        },
+    )
+
+    assert sorted(settings.secret_values) == sorted(
+        [
+            REQUIRED_ENV[API_KEY_ENV],
+            "second-key-for-config-test",
+            REQUIRED_ENV["LAG_ADMIN_TOKEN"],
+            REQUIRED_ENV["LAG_SECRET_PEPPER"],
+        ]
+    )
 
 
 def test_console_allowed_origins_is_required(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,6 +324,22 @@ def test_several_origins_are_split_on_whitespace(monkeypatch: pytest.MonkeyPatch
         "https://console.local:28000",
         "http://127.0.0.1:8000",
     }
+
+
+def test_a_name_in_lag_models_that_is_no_model_name_is_refused_by_its_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    longest = "m" * 200
+    assert _load(monkeypatch, {"LAG_MODELS": f"team/demo {longest}"}).listed_models == (
+        "team/demo",
+        longest,
+    )
+
+    for bad in (f"{longest}m", "d\u00e9mo", "demo\x7f", "demo\u200b"):
+        with pytest.raises(ValidationError) as excinfo:
+            _load(monkeypatch, {"LAG_MODELS": f"demo-small {bad} demo-large"})
+        assert "LAG_MODELS: name 2 must be 1 to 200 printable ASCII" in str(excinfo.value)
+        assert bad not in str(excinfo.value)
 
 
 def test_lag_models_is_optional_and_lists_nothing_when_unset(

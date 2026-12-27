@@ -19,10 +19,17 @@ from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStor
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
 from llm_auth_gateway.failover import failover_response
 from llm_auth_gateway.logging import configure_logging
+from llm_auth_gateway.model_table import (
+    ModelEntry,
+    ModelEvent,
+    ModelTableError,
+    ModelTableNotEmptyError,
+    RedisModelStore,
+)
 from llm_auth_gateway.provider import OpenAICompatibleProvider
 from llm_auth_gateway.redis_master import MasterAwareRedis, default_redis_client_factory
-from llm_auth_gateway.routers import admin, admin_console, console, openai
-from llm_auth_gateway.usage import RedisUsageStore
+from llm_auth_gateway.routers import admin, admin_console, admin_models, console, openai
+from llm_auth_gateway.usage import ModelLifecycleAction, RedisUsageStore
 from llm_auth_gateway.vault import RedisVault
 
 
@@ -46,20 +53,64 @@ async def _reselect_redis_master(request: Request, reason: str) -> None:
         )
 
 
+async def _start_model_table(settings: Settings, store: RedisModelStore) -> None:
+    """Fill an empty model table from LAG_MODELS, warn of what callers will be refused, and tell
+    the admin app which providers are connected (#127)."""
+    connected = settings.providers
+    names = settings.listed_models
+    if names and len(connected) == 1:
+        (provider,) = connected
+        entries = [
+            ModelEntry(name=name, provider=provider, provider_model=name, offered=True, revision=1)
+            for name in names
+        ]
+        event = ModelEvent(
+            ModelLifecycleAction.IMPORT,
+            actor={"kind": "gateway_start", "id": "LAG_MODELS"},
+            route="LAG_MODELS",
+        )
+        try:
+            await store.fill(entries, event)
+        except ModelTableNotEmptyError:
+            # Every start but the first: the table is the operators' from then on.
+            pass
+
+    # Each warning is in its message whole: a handler without a formatter for `extra` would show
+    # only that.
+    table = await store.table()
+    if not table.models and not table.unreadable:
+        if names:
+            _AUDIT_LOGGER.warning(
+                "lag_models_ignored: LAG_MODELS fills an empty model table only while exactly one "
+                "provider is connected"
+            )
+        _AUDIT_LOGGER.warning(
+            "lag_model_table_empty: every request is refused until a model is added"
+        )
+    not_connected = [
+        f"{entry.name} ({entry.provider})"
+        for entry in table.models
+        if entry.offered and not entry.served(connected)
+    ]
+    if not_connected:
+        _AUDIT_LOGGER.warning(
+            "lag_models_not_served: the provider of these models is not connected: %s",
+            ", ".join(not_connected),
+        )
+
+    # Last, when nothing can stop the start any more: the admin app takes a model for every
+    # provider named here.
+    await store.publish_providers(connected)
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     resolved_settings = settings or load_settings()
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
-        configure_logging(
-            secrets=[
-                resolved_settings.provider_api_key,
-                resolved_settings.admin_token,
-                resolved_settings.secret_pepper,
-            ]
-        )
+        configure_logging(secrets=resolved_settings.secret_values)
         redis_client = None
-        http_client = None
+        providers: dict[str, OpenAICompatibleProvider] = {}
         try:
             redis_client = MasterAwareRedis(
                 resolved_settings.redis_candidate_list,
@@ -71,7 +122,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 _ = await ping_result
             else:
                 _ = ping_result
-            http_client = httpx.AsyncClient(headers={})
+            for name, provider_settings in resolved_settings.providers.items():
+                providers[name] = OpenAICompatibleProvider(
+                    resolved_settings, provider_settings, httpx.AsyncClient(headers={})
+                )
             app.state.settings = resolved_settings
             app.state.redis = redis_client
             # The stores are typed to redis.asyncio.Redis; MasterAwareRedis is a duck-typed
@@ -103,11 +157,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 store_redis,
                 resolved_settings.redis_key_prefix,
             )
-            app.state.provider = OpenAICompatibleProvider(resolved_settings, http_client)
+            app.state.model_store = RedisModelStore(
+                store_redis,
+                resolved_settings.redis_key_prefix,
+                app.state.usage_store,
+            )
+            app.state.providers = providers
+            await _start_model_table(resolved_settings, app.state.model_store)
             yield
         finally:
-            if http_client is not None:
-                await http_client.aclose()
+            for provider in providers.values():
+                await provider.aclose()
             if redis_client is not None:
                 await redis_client.aclose()
 
@@ -123,6 +183,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
     app.include_router(admin.router)
     app.include_router(admin_console.router)
+    app.include_router(admin_models.router)
+    app.add_exception_handler(ModelTableError, admin_models.refused)
     app.include_router(console.router)
     app.include_router(openai.router)
     # Outside the exception handlers below, so the answers they render are covered too.
