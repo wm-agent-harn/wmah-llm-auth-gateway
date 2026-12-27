@@ -7,7 +7,7 @@ until an operator repoints it by hand. External clients connect to this pair sta
 (no reachable Sentinel), so the application must find the master itself.
 
 This module owns exactly that: probe the candidate URLs with ROLE, connect to the one
-master (fail closed on zero or many), and expose a thin facade the five stores hold instead
+master (fail closed on zero or many), and expose a thin facade the stores hold instead
 of a raw client. On failover the app calls ``reselect()`` (wired to the ReadOnly/Connection
 exception handlers in ``app.py``) which swaps the underlying connection under every store at
 once — no store code and no store references change.
@@ -167,7 +167,7 @@ async def select_master_client(
 class MasterAwareRedis:
     """Facade over the current master's client that re-resolves on failover.
 
-    The five gateway stores each keep a reference to this object (not the raw client), so a
+    The stores each keep a reference to this object (not the raw client), so a
     ``reselect()`` swaps the underlying connection under all of them at once. Every attribute
     that is not defined here is delegated to the live client, making it a drop-in for
     ``redis.asyncio.Redis`` at every call site (``pipeline``, ``hgetall``, ``xadd``, ...).

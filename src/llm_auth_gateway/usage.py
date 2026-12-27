@@ -3,13 +3,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from uuid import uuid4
 
 from redis.asyncio import Redis
+from redis.asyncio.client import Pipeline
 
 
 CANONICAL_EMPTY_PROJECT = ""
@@ -271,8 +272,27 @@ class RedisUsageStore:
         await self._flush_gap_marker()
         return entry_id
 
+    async def commit(self, pipe: Pipeline, events: Sequence[UsageEvent]) -> None:
+        """Queue `events` on the caller's open MULTI and execute it: what it holds and its events
+        are stored together, or not at all.
+
+        The exception to committing first and counting a lost event (`audit.py`), for a change
+        whose event is the only record of what it replaced (`model_table.py`).
+        """
+        entries = [event.to_redis_fields() for event in events]
+        for fields in entries:
+            pipe.xadd(self._stream_key, fields)
+        await pipe.execute()
+        for fields in entries:
+            self._log(fields)
+        await self._flush_gap_marker()
+
     async def _xadd(self, event: UsageEvent) -> str:
         fields = event.to_redis_fields()
+        self._log(fields)
+        return await self._redis.xadd(self._stream_key, fields)
+
+    def _log(self, fields: dict[str, str]) -> None:
         self._logger.info(
             "lag_usage_event",
             extra={
@@ -286,7 +306,6 @@ class RedisUsageStore:
                 "lag_error_category": fields.get("error_category"),
             },
         )
-        return await self._redis.xadd(self._stream_key, fields)
 
     async def _flush_gap_marker(self) -> None:
         """Tell the ledger what it missed -- once, and without erasing what it still owes.
