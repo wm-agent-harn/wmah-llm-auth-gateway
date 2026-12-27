@@ -4,7 +4,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 import llm_auth_gateway.app as app_module
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
 
 
 class _FakeRedisClient:
@@ -29,15 +29,23 @@ class _FakeHttpClient:
 
 def test_lifespan_closes_initialized_clients_when_startup_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     redis_client = _FakeRedisClient()
-    http_client = _FakeHttpClient()
+    http_clients: list[_FakeHttpClient] = []
+
+    def new_http_client(**_kwargs: object) -> _FakeHttpClient:
+        http_clients.append(_FakeHttpClient())
+        return http_clients[-1]
 
     monkeypatch.setattr(app_module, "default_redis_client_factory", lambda *_args, **_kwargs: redis_client)
-    monkeypatch.setattr(app_module.httpx, "AsyncClient", lambda **_kwargs: http_client)
+    monkeypatch.setattr(app_module.httpx, "AsyncClient", new_http_client)
     monkeypatch.setattr(app_module, "RedisVault", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")))
 
     settings = Settings(
-        provider_base_url="http://127.0.0.1:18080",
-        provider_api_key="provider-key-for-startup-test",
+        providers={
+            name: ProviderSettings(
+                base_url="http://127.0.0.1:18080", api_key="provider-key-for-startup-test"
+            )
+            for name in ("alpha", "beta")
+        },
         redis_url="redis://127.0.0.1:6379/0",
         secret_pepper="pepper-for-startup-test",
         admin_token="admin-token-for-startup-test",
@@ -50,5 +58,6 @@ def test_lifespan_closes_initialized_clients_when_startup_fails(monkeypatch: pyt
         with TestClient(app_module.create_app(settings)):
             pass
 
-    assert http_client.closed is True
+    # One client per provider, so a stalled provider cannot use up another's connections.
+    assert [http_client.closed for http_client in http_clients] == [True, True]
     assert redis_client.closed is True

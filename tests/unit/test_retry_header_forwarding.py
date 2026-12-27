@@ -12,7 +12,7 @@ import asyncio
 import httpx
 import pytest
 
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
 from llm_auth_gateway.provider import OpenAICompatibleProvider, forwarded_retry_headers
 
 
@@ -99,10 +99,12 @@ def test_provider_result_carries_the_forwarded_headers_on_any_status() -> None:
 
     async def main() -> None:
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider_settings = ProviderSettings(
+            base_url="https://provider.example.com/v1", api_key="provider-key-123456"
+        )
         provider = OpenAICompatibleProvider(
             Settings(
-                provider_base_url="https://provider.example.com/v1",
-                provider_api_key="provider-key-123456",
+                providers={"alpha": provider_settings},
                 redis_url="redis://localhost:6379/0",
                 secret_pepper="pepper-sentinel-value-for-hmac",
                 admin_token="admin-token-sentinel-value",
@@ -110,6 +112,7 @@ def test_provider_result_carries_the_forwarded_headers_on_any_status() -> None:
                 console_allowed_origins="https://testserver",
                 redis_key_prefix="lagtest",
             ),
+            provider_settings,
             client=client,
         )
         try:

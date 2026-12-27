@@ -7,7 +7,7 @@ from typing import Any
 
 import httpx
 
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
 from llm_auth_gateway.logging import redact_gateway_secrets
 from llm_auth_gateway.openai_errors import (
     INVALID_PROVIDER_JSON,
@@ -53,18 +53,16 @@ class ProviderFailure(Exception):
 
 
 def sanitize_provider_json(value: Any, *, settings: Settings) -> Any:
-    secrets = [
-        settings.provider_api_key,
-        settings.admin_token,
-        settings.secret_pepper,
-    ]
+    secrets = settings.secret_values
     if isinstance(value, str):
         return redact_gateway_secrets(value, secrets=secrets)
     if isinstance(value, list):
         return [sanitize_provider_json(item, settings=settings) for item in value]
     if isinstance(value, dict):
         return {
-            str(key): sanitize_provider_json(item, settings=settings)
+            redact_gateway_secrets(str(key), secrets=secrets): sanitize_provider_json(
+                item, settings=settings
+            )
             for key, item in value.items()
         }
     return value
@@ -123,8 +121,14 @@ def build_provider_headers(*, provider_api_key: str, correlation_id: str) -> dic
 
 
 class OpenAICompatibleProvider:
-    def __init__(self, settings: Settings, client: httpx.AsyncClient | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        provider_settings: ProviderSettings,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
         self._settings = settings
+        self._provider_settings = provider_settings
         self._client = client or httpx.AsyncClient(headers={})
         self._client.headers.clear()
 
@@ -152,10 +156,10 @@ class OpenAICompatibleProvider:
     ) -> ProviderResult:
         try:
             response = await self._client.post(
-                provider_url(self._settings.provider_base_url, route),
+                provider_url(self._provider_settings.base_url, route),
                 json=body,
                 headers=build_provider_headers(
-                    provider_api_key=self._settings.provider_api_key,
+                    provider_api_key=self._provider_settings.api_key,
                     correlation_id=correlation_id,
                 ),
                 timeout=httpx.Timeout(self._settings.upstream_timeout_seconds),

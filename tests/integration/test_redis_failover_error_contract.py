@@ -14,7 +14,7 @@ import pytest
 from redis.exceptions import ConnectionError as RedisConnectionError, ReadOnlyError
 
 from llm_auth_gateway.failover import FAILOVER_ERROR_CODE, RETRY_AFTER_SECONDS
-from llm_auth_gateway.provider import CHAT_COMPLETIONS_ROUTE
+from llm_auth_gateway.provider import CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE
 from llm_auth_gateway.routers.openai import MODELS_ROUTE
 from llm_auth_gateway.usage import UsageEventType
 
@@ -71,6 +71,51 @@ def test_proxy_failover_keeps_the_openai_envelope(app_client, error: type[Except
     # No auto-retry (RFC 9110 9.2.2): one attempt at the store, and the provider was never
     # reached, so nothing upstream was charged for a request the gateway had to drop.
     assert store.calls == ["get_secret_record"]
+    assert capture_upstream.state.request_count == 0
+
+
+def _assert_failover_503(response) -> None:
+    error_body = response.json()["error"]
+    assert response.status_code == 503
+    assert error_body["type"] == error_body["code"] == FAILOVER_ERROR_CODE
+    assert response.headers["x-request-id"] == error_body["correlation_id"]
+    assert response.headers["retry-after"] == str(RETRY_AFTER_SECONDS)
+
+
+@pytest.mark.parametrize("route", [CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE])
+@pytest.mark.parametrize("error", REDIS_FAILOVER_ERRORS)
+def test_a_model_lookup_that_meets_a_failover_reaches_no_provider(
+    app_client, error: type[Exception], route: str
+) -> None:
+    client, capture_upstream, _settings = app_client
+    secret = issue_gateway_secret(client)["secret"]
+    store = RaisingStore(error)
+    client.app.state.model_store = store
+
+    response = client.post(route, headers=gateway_headers(secret), json=chat_payload())
+    listing = client.get(MODELS_ROUTE, headers=gateway_headers(secret))
+
+    _assert_failover_503(response)
+    _assert_failover_503(listing)
+    assert store.calls == ["get", "table"]
+    assert capture_upstream.state.request_count == 0
+
+
+@pytest.mark.parametrize("route", [CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE])
+@pytest.mark.parametrize("error", REDIS_FAILOVER_ERRORS)
+def test_a_model_read_from_a_node_that_takes_no_writes_reaches_no_provider(
+    app_client, error: type[Exception], route: str
+) -> None:
+    # A demoted node still answers the key read and the lookup, from what may be an old table.
+    client, capture_upstream, _settings = app_client
+    secret = issue_gateway_secret(client)["secret"]
+    store = FailOnNthAppend(client.app.state.usage_store, fail_on=1, error=error)
+    client.app.state.usage_store = store
+
+    response = client.post(route, headers=gateway_headers(secret), json=chat_payload())
+
+    _assert_failover_503(response)
+    assert store.appends == 1
     assert capture_upstream.state.request_count == 0
 
 

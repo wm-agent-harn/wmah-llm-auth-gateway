@@ -3,13 +3,16 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
 
 
 def _settings(**overrides: object) -> Settings:
     base: dict[str, object] = {
-        "provider_base_url": "http://provider.local",
-        "provider_api_key": "provider-key",
+        "providers": {
+            "alpha": ProviderSettings(
+                base_url="http://provider.local", api_key="provider-key-for-redis-test"
+            )
+        },
         "secret_pepper": "pepper-sentinel-value",
         "admin_token": "admin-token-sentinel-value",
         "upstream_timeout_seconds": 1.0,
@@ -51,3 +54,20 @@ def test_requires_a_redis_target() -> None:
 def test_rejects_non_redis_scheme() -> None:
     with pytest.raises(ValidationError):
         _settings(redis_candidates="http://a:1")
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        # urllib repeats the password of each in its own refusal: the first two when it splits
+        # the URL, the last when it reads what follows the colon as a port.
+        "redis://:[redis-password-sentinel]@h:6379/0",
+        "redis://:redis-password-sentinel\u2100@h:6379/0",
+        "redis://:redis-password-sentinel/x@h:6379/0",
+    ],
+)
+def test_a_url_urllib_refuses_is_refused_without_its_password(url: str) -> None:
+    with pytest.raises(ValidationError, match="redis URL must be an absolute") as caught:
+        _settings(redis_url=url)
+
+    assert "redis-password-sentinel" not in str(caught.value)

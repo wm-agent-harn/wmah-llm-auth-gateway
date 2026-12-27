@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
 from llm_auth_gateway.routers import admin
 from llm_auth_gateway.vault import (
     DEFAULT_SECRET_TTL_SECONDS,
@@ -176,8 +176,11 @@ class InMemoryVault:
 
 def _settings() -> Settings:
     return Settings(
-        provider_base_url="https://provider.example.com/v1",
-        provider_api_key="provider-secret-value",
+        providers={
+            "alpha": ProviderSettings(
+                base_url="https://provider.example.com/v1", api_key="provider-secret-value"
+            )
+        },
         redis_url="redis://localhost:6379/0",
         secret_pepper="pepper-sentinel-value-for-hmac",
         admin_token="admin-token-sentinel-value",

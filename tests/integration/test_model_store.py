@@ -54,6 +54,13 @@ async def _open(redis_url: str, prefix: str, **login: str) -> AsyncIterator[Redi
 
 
 @pytest.fixture
+def app_client(make_client, capture_upstream):
+    """The shared one with an empty table, which the tests here compare whole."""
+    client, settings = make_client(provider_base_url=capture_upstream.base_url, suite_models=())
+    return client, capture_upstream, settings
+
+
+@pytest.fixture
 def run(redis_url: str, redis_key_prefix: str) -> Callable[..., Any]:
     """Runs `use(store)` with a store of its own connection."""
 

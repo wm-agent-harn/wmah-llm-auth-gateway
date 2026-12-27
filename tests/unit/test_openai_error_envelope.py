@@ -14,18 +14,19 @@ from fastapi.routing import APIRoute
 
 from llm_auth_gateway.openai_errors import (
     ERROR_MESSAGES,
+    MODEL_NOT_FOUND,
     NOT_FOUND,
     STREAMING_UNSUPPORTED,
     UNAUTHORIZED,
     UPSTREAM_AUTH_ERROR,
 )
-from llm_auth_gateway.routers.openai import _error_response, router
+from llm_auth_gateway.routers.openai import MODELS_ROUTE, _error_response, router
 
 
 # Every category the gateway itself answers on /v1/*, read off the code paths: auth, streaming,
 # body parsing, the two provider failures, the provider refusing the gateway's credentials, a
-# non-JSON provider answer, routing's 404 and 405, and an exception nothing handled. The
-# failover 503 keeps failover.py's own message.
+# non-JSON provider answer, routing's 404 and 405, a model that is not served, and an exception
+# nothing handled. The failover 503 keeps failover.py's own message.
 V1_ERROR_TYPES = [
     "unauthorized",
     "streaming_unsupported",
@@ -36,6 +37,7 @@ V1_ERROR_TYPES = [
     "invalid_provider_json",
     "not_found",
     "method_not_allowed",
+    "model_not_found",
     "internal_error",
 ]
 OLD_UNIFORM_MESSAGE = "request rejected by LLM Auth Gateway"
@@ -121,3 +123,14 @@ def test_the_not_found_message_names_every_endpoint_the_v1_router_serves() -> No
     assert served
     for endpoint in served:
         assert endpoint in ERROR_MESSAGES[NOT_FOUND]
+
+
+def test_the_model_not_found_message_names_the_field_and_where_the_names_are_listed() -> None:
+    message = ERROR_MESSAGES[MODEL_NOT_FOUND]
+
+    assert '"model"' in message
+    assert f"GET {MODELS_ROUTE}" in message
+    # One sentence for every cause: a caller is not told that a name exists but is stopped, or
+    # that its provider is not connected.
+    for cause in ("stopped", "provider", "connected", "unknown"):
+        assert cause not in message.lower()

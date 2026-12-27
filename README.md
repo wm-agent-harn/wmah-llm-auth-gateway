@@ -255,6 +255,7 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 | `unauthorized` | 401 | key가 없거나 받아들여지지 않습니다. 없음·형식 오류·폐기·교체·만료를 **구분해 알려 주지 않습니다** — 유출된 key가 아직 쓸 수 있는지 응답으로 떠볼 수 없게 하기 위함입니다. 콘솔에서 key 상태를 보거나 새로 발급하세요 |
 | `streaming_unsupported` | 400 | `stream: true` 요청입니다. `stream: false`로 보내고, LangChain은 `disable_streaming=True` |
 | `invalid_request_body` | 422 (UTF-8이 아니면 400) | body가 JSON 객체가 아닙니다 |
+| `model_not_found` | 404 | body에 `model`이 없거나, 이 게이트웨이가 제공하지 않는 이름입니다. Provider에는 보내지 않았습니다. `GET /v1/models`가 돌려주는 이름으로 고쳐 보내세요. 쓰던 이름이 그 목록에서 사라졌으면 운영자에게 알려 주세요 |
 | `upstream_timeout` | 504 | Provider가 `LAG_UPSTREAM_TIMEOUT_SECONDS` 안에 답하지 않았습니다. 잠시 뒤 재시도 |
 | `upstream_network_error` | 502 | Provider에 닿지 못했습니다. 잠시 뒤 재시도 |
 | `upstream_auth_error` | 502 | Provider가 **게이트웨이의** 자격 증명이나 접근을 거부했습니다(Provider의 401·403). 호출자의 key 문제가 아니므로 key를 다시 발급하지 말고 `x-request-id`를 운영자에게 알려 주세요 |

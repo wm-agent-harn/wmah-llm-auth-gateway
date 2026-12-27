@@ -4,7 +4,7 @@ import asyncio
 
 import httpx
 
-from llm_auth_gateway.config import Settings
+from llm_auth_gateway.config import ProviderSettings, Settings
 from llm_auth_gateway.openai_errors import ERROR_MESSAGES
 from llm_auth_gateway.provider import OpenAICompatibleProvider
 
@@ -15,10 +15,12 @@ def test_provider_non_dict_json_becomes_structured_error() -> None:
 
     async def main() -> None:
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        provider_settings = ProviderSettings(
+            base_url="https://provider.example.com/v1", api_key="provider-key-123456"
+        )
         provider = OpenAICompatibleProvider(
             Settings(
-                provider_base_url="https://provider.example.com/v1",
-                provider_api_key="provider-key-123456",
+                providers={"alpha": provider_settings},
                 redis_url="redis://localhost:6379/0",
                 secret_pepper="pepper-sentinel-value-for-hmac",
                 admin_token="admin-token-sentinel-value",
@@ -26,6 +28,7 @@ def test_provider_non_dict_json_becomes_structured_error() -> None:
                 console_allowed_origins="https://testserver",
                 redis_key_prefix="lagtest",
             ),
+            provider_settings,
             client=client,
         )
         try:

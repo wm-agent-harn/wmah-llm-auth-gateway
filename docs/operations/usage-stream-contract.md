@@ -37,10 +37,10 @@
 
 | 필드 | 주 사용 kind | 설명 |
 |---|---|---|
-| `model` | proxy·model_lifecycle | 요청 모델. `model_lifecycle`에서는 바뀐 모델의 이름 |
-| `result` | proxy | 처리 결과 (`success`/`auth_failure`/…) |
+| `model` | proxy·model_lifecycle | 요청 모델. 200자를 넘거나 NUL 문자가 든 값은 모델 이름일 수 없으므로 싣지 않는다. `model_lifecycle`에서는 바뀐 모델의 이름 |
+| `result` | proxy | 처리 결과: `success` \| `provider_error` \| `auth_failure` \| `unsupported_stream` \| `model_not_found` \| `upstream_timeout` \| `upstream_network_error` |
 | `http_status` | proxy | gateway 응답 상태 코드 (숫자의 str) |
-| `error_category` | proxy | 실패 분류 |
+| `error_category` | proxy | 실패 분류. `result=model_not_found`(404)에서는 `model_not_found`(표에 없거나, 중지됐거나, 읽을 수 없는 이름) \| `provider_not_connected`(제공 중인 모델이지만 그 provider가 이 게이트웨이에 연결되어 있지 않음). 호출자는 둘을 구분할 수 없다 |
 | `provider_status_code` | proxy | provider 응답 상태 코드 |
 | `provider_usage` | proxy(성공) | provider 토큰 사용량 dict의 JSON 문자열 |
 | `actor` | lifecycle | 수행 주체 dict `{kind, id}`의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`). `kind`: `bootstrap_admin_bearer`(`/admin/*` bearer, id 고정 `bootstrap_admin`) \| `console_user`(개발자 콘솔, id=username) \| `admin_ui`(관리 앱 운영자, id=운영자명 — #62) \| `gateway_start`(게이트웨이 시작 때 빈 모델 표를 채움, id 고정 `LAG_MODELS` — #127). 값 추가 근거는 아래 「actor.kind 값 추가」 |
