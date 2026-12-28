@@ -151,7 +151,11 @@ test("a model added on screen is called at once at its own provider; stopped, it
   await expect(provider.locator("option:enabled")).toHaveText(["alpha", "beta"])
   await provider.selectOption("beta")
   await form.getByLabel("Provider 쪽 이름").fill("beta-deployment")
-  await form.getByLabel("최대 출력 토큰 (선택)").fill("8000")
+  const maxOutput = form.getByLabel("최대 출력 토큰 (선택)")
+  await expect(maxOutput).toHaveAccessibleDescription(
+    "호출자에게 알려 주는 값. Claude 모델은 요청에 최대 출력이 없으면 이 값(21,333까지)을 보냄"
+  )
+  await maxOutput.fill("8000")
   await form.getByRole("checkbox", { name: "vision" }).check()
   await form.getByRole("checkbox", { name: "tools" }).check()
   await form.getByLabel("입력", { exact: true }).fill("1.00")

@@ -251,7 +251,8 @@ export function ModelDialog({
                   }
                 />
                 <FieldDescription id={`${id}-max-output-note`}>
-                  알려 주기만 하고 요청을 막지 않음
+                  호출자에게 알려 주는 값. Claude 모델은 요청에 최대 출력이
+                  없으면 이 값(21,333까지)을 보냄
                 </FieldDescription>
               </Field>
             </div>
