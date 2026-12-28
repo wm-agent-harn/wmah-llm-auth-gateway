@@ -469,9 +469,18 @@ def test_use_on_either_side_of_a_price_change_is_priced_as_of_its_day(
     assert (after["before"], after["after"]) == (_priced(USD="0.0015"), _priced(USD="0.002"))
 
 
-@pytest.mark.parametrize("write_price", [True, False])
+@pytest.mark.parametrize(
+    ("write_price", "together"),
+    [
+        # In millionths, 999,999,999,999 + 45,270 for the ones that wrote nothing, and
+        # 2 * 5,324 + 5,306 + 5,270 = 21,224 for the four that did.
+        (True, _priced(USD="1000000.066493") | {"unmeasured_requests": 14}),
+        (False, _priced(USD="1000000.045269") | {"unpriced_requests": 4,
+                                                 "unmeasured_requests": 14}),
+    ],
+)
 def test_only_a_token_count_that_can_be_trusted_is_priced(
-    audit_admin, lag_audit_dsn, store_models, write_price: bool
+    audit_admin, lag_audit_dsn, store_models, write_price: bool, together: dict[str, Any]
 ) -> None:
     price = dict(usage_tokens.PRICE)
     if not write_price:
@@ -495,8 +504,11 @@ def test_only_a_token_count_that_can_be_trusted_is_priced(
         expected |= dict.fromkeys(usage_tokens.WROTE_TO_THE_CACHE, unpriced)
 
     rows = _read(audit_admin, SUMMARY)["rows"]
+    (model,) = _read(audit_admin, SUMMARY, by="model")["rows"]
 
     assert {row["key"]: _money(row) for row in rows} == expected
+    # In one group, one that wrote to the cache takes no other's price away.
+    assert _money(model) == together
 
 
 # --- response times -------------------------------------------------------------------------
