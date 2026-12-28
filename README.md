@@ -150,6 +150,8 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 - **`KIND`를 빠뜨리면 동작하는 것처럼 보입니다.** OpenAI 호환 서비스로 보고 부르는데, Claude API에도 시험용 호환 경로가 있어
   답이 오기 때문입니다. 그 답에는 대화를 이어 갈 추론이 없고, `reasoning_effort`와 캐시도 듣지 않습니다. 모델을 더한 뒤 그
   모델로 `POST /v1/responses`를 불러 `400 responses_unsupported`가 오면 맞게 연결된 것입니다.
+- **key**: workspace 하나에 묶인 API key를 씁니다. 조직 범위의 key는 요청마다 workspace를 헤더로 적어야 하는데 게이트웨이는 그
+  헤더를 보내지 않으므로, 모든 요청이 Provider의 400이 됩니다.
 - **시간**: `LAG_UPSTREAM_TIMEOUT_SECONDS`를 600초보다 조금 짧게 잡습니다. 30초면 추론이 긴 답이 `504`로 끊깁니다. 요청에 최대
   출력이 없을 때의 상한인 21,333 토큰을 다 쓰는 데 600초쯤 걸리고(초당 약 35 토큰으로 본 값), OpenAI SDK도 기본으로 600초를
   기다립니다. 게이트웨이가 더 오래 기다리면 호출자가 먼저 포기하고 같은 요청을 다시 보냅니다. 게이트웨이 앞의 프록시는
@@ -481,8 +483,9 @@ Claude가 들어주지 못하는 필드나 값은 보내지 않고 `400 unsuppor
 | 메시지의 `content` | 글만. 이미지, 음성, 파일은 받지 않습니다 |
 | 그 밖의 모든 필드(`seed`, `top_logprobs`, `functions`, user와 system 메시지의 `name` 등) | 없음 |
 
-**`json_schema`의 schema**는 고치지 않고 그대로 보냅니다. 아래에 어긋나면 어느 Claude 모델이든 Provider의 400입니다.
-`strict: true`인 도구의 `parameters`도 같습니다.
+**`json_schema`의 schema**에서 게이트웨이가 바꾸는 것은 하나입니다: `json_schema`에 `description`이 있으면 그 글을 schema의
+`description`으로, 이미 있으면 그 앞에 붙여 보냅니다. 나머지는 그대로 가므로, 아래에 어긋나면 어느 Claude 모델이든 Provider의
+400입니다. `strict: true`인 도구의 `parameters`도 같습니다.
 
 - 모든 객체에 `"additionalProperties": false`가 있어야 합니다.
 - OpenAI의 strict에서는 되지만 여기서는 안 됩니다: 숫자의 범위(`minimum`, `maximum`, `multipleOf`), 배열의

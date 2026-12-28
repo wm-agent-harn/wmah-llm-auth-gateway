@@ -60,6 +60,7 @@ CONNECTING = "#### Claude API 연결"
         "`parallel_tool_calls: false`",
         # What a schema may hold, and that some models have to be told to think.
         '`"additionalProperties": false`',
+        "`json_schema`에 `description`이 있으면",
         "`nullable`",
         "`minLength`",
         "게이트웨이로는 켤 수 없습니다",
@@ -95,6 +96,8 @@ def test_every_field_the_gateway_knows_for_claude_is_in_the_readme(name: str) ->
         '__BASE_URL="https://api.anthropic.com"',
         # Without the kind it seems to work, so there is a way to tell.
         "`400 responses_unsupported`",
+        # A key of the whole organization needs a header the gateway does not send.
+        "workspace 하나에 묶인 API key",
         "`LAG_UPSTREAM_TIMEOUT_SECONDS`",
         "600초",
         "`max_output_tokens`",
