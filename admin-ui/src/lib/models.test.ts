@@ -165,8 +165,27 @@ describe("the form", () => {
     }
   )
 
+  it("sends the cache write amount only when it is typed", () => {
+    const amounts = {
+      input_per_1m: "1.00",
+      cached_input_per_1m: "0.10",
+      output_per_1m: "4.00",
+    }
+    const without = typed(emptyForm(["alpha"]), amounts)
+    expect(added(without).price).toStrictEqual(price(TODAY, "USD"))
+    for (const blank of ["", " "])
+      expect(
+        added(typed(without, { cache_write_per_1m: blank })).price
+      ).toStrictEqual(price(TODAY, "USD"))
+    expect(
+      added(typed(without, { cache_write_per_1m: " 1.25 " })).price
+    ).toStrictEqual({ ...price(TODAY, "USD"), cache_write_per_1m: "1.25" })
+  })
+
   it.each([
     [{ output_per_1m: "5.00" }, { output_per_1m: "" }],
+    [{ cache_write_per_1m: "1.25" }, { cache_write_per_1m: "" }],
+    [{}, { cache_write_per_1m: " " }],
     [{ effective_from: LATER }, { effective_from: TODAY }],
     [{}, { output_per_1m: " " }],
   ])("states no price when %o became %o again", (first, then) => {
@@ -275,6 +294,34 @@ describe("a correction", () => {
     const stated = change(opened, { output_per_1m: "5.00" })
     expect(sent(back(corrected(stated)))).toEqual(sent(stated))
     expect(sent(stated)).not.toHaveProperty("correct_price")
+  })
+
+  it("starts from the cache write amount of its price, and takes it away when it is cleared", () => {
+    const written = { ...current, cache_write_per_1m: "1.25" }
+    const prices = [first, written, later]
+    const edited = (form: ModelForm) =>
+      editOf(form, { ...model, prices }, NOW).price
+    const form = corrected(opened)
+    expect(priceOf(form, prices, NOW).cache_write_per_1m).toBe("1.25")
+    expect(edited(form)).toStrictEqual(written)
+    const cleared = typed(form, { cache_write_per_1m: "" }, prices)
+    expect(priceOf(cleared, prices, NOW).cache_write_per_1m).toBe("")
+    expect(edited(cleared)).toStrictEqual(current)
+    // Typed and cleared before the correction, it counts as untyped: nothing is taken away.
+    const retyped = ["1.50", ""].reduce(
+      (before, cache_write_per_1m) =>
+        typed(before, { cache_write_per_1m }, prices),
+      opened
+    )
+    expect(edited(corrected(retyped))).toStrictEqual(written)
+    // Another day's price has none: it is not given this one's.
+    expect(
+      edited(typed(form, { effective_from: FIRST }, prices))
+    ).toStrictEqual(first)
+    // Nor is a new price, which starts out blank.
+    expect(edited(typed(opened, { output_per_1m: "5.00" }, prices))).toEqual(
+      amounts(TODAY, ["", "", "5.00"])
+    )
   })
 
   it("sends back no part of a price that a newer version added", () => {

@@ -49,6 +49,7 @@ import { useApi } from "@/session"
 const AMOUNTS = [
   { name: "input_per_1m", label: "입력" },
   { name: "cached_input_per_1m", label: "캐시 입력" },
+  { name: "cache_write_per_1m", label: "캐시 쓰기" },
   { name: "output_per_1m", label: "출력" },
 ] as const satisfies readonly { name: keyof ModelPrice; label: string }[]
 
@@ -287,20 +288,35 @@ export function ModelDialog({
               <FieldDescription id={`${id}-price-note`}>
                 100만 토큰당 금액 · 하나라도 바꾸면 저장
               </FieldDescription>
-              <div className="grid gap-4 sm:grid-cols-3">
+              <div className="grid gap-4 sm:grid-cols-4">
                 {AMOUNTS.map(({ name, label }) => (
                   <Field key={name}>
-                    <FieldLabel htmlFor={`${id}-${name}`}>{label}</FieldLabel>
+                    <FieldLabel htmlFor={`${id}-${name}`}>
+                      {label}
+                      {name === "cache_write_per_1m" && " (선택)"}
+                    </FieldLabel>
                     <Input
                       id={`${id}-${name}`}
-                      value={price[name]}
+                      value={price[name] ?? ""}
                       inputMode="decimal"
                       autoComplete="off"
                       aria-invalid={invalid(`price.${name}`)}
+                      aria-describedby={
+                        name === "cache_write_per_1m"
+                          ? `${id}-cache-write-note`
+                          : undefined
+                      }
                       onChange={(event) => setPrice(name, event.target.value)}
                     />
                   </Field>
                 ))}
+                <FieldDescription
+                  id={`${id}-cache-write-note`}
+                  className="sm:col-span-full"
+                >
+                  캐시 쓰기를 따로 과금하지 않는 모델은 입력과 같은 값 · 비우면
+                  캐시에 쓴 요청은 「단가 없음」
+                </FieldDescription>
                 <Field>
                   <FieldLabel htmlFor={`${id}-currency`}>통화</FieldLabel>
                   <Input
@@ -315,7 +331,7 @@ export function ModelDialog({
                     }
                   />
                 </Field>
-                <Field className="sm:col-span-2">
+                <Field className="sm:col-span-3">
                   <FieldLabel htmlFor={`${id}-from`}>
                     적용 시작일 (UTC)
                   </FieldLabel>
@@ -421,7 +437,7 @@ function PriceHistory({
                 <TableCell>{PERIOD_LABELS[period.when]}</TableCell>
                 {AMOUNTS.map(({ name }) => (
                   <TableCell key={name} className="text-right tabular-nums">
-                    {period[name]}
+                    {period[name] ?? "—"}
                   </TableCell>
                 ))}
                 <TableCell>{period.currency}</TableCell>

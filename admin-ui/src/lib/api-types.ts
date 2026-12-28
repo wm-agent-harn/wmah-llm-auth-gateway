@@ -61,6 +61,8 @@ export type ModelPrice = {
   currency: string
   input_per_1m: string
   cached_input_per_1m: string
+  // Left out when the model has none: a request that wrote to the cache then has no price.
+  cache_write_per_1m?: string
   output_per_1m: string
 }
 

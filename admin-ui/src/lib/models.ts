@@ -133,6 +133,9 @@ function untypedPrice(
     currency: row?.currency ?? prices.at(-1)?.currency ?? DEFAULT_CURRENCY,
     input_per_1m: row?.input_per_1m ?? "",
     cached_input_per_1m: row?.cached_input_per_1m ?? "",
+    ...(row?.cache_write_per_1m && {
+      cache_write_per_1m: row.cache_write_per_1m,
+    }),
     output_per_1m: row?.output_per_1m ?? "",
   }
 }
@@ -157,7 +160,7 @@ export function withPricePart(
   const price = { ...form.price }
   delete price[part]
   const without = { ...form, price }
-  if (value === untypedPrice(without, prices, now)[part]) return without
+  if (value === (untypedPrice(without, prices, now)[part] ?? "")) return without
   return { ...form, price: { ...price, [part]: value } }
 }
 
@@ -189,9 +192,12 @@ export function definitionOf(
   // Without an amount too: left out, it would be saved as no change.
   if (
     form.correct_price ||
-    typed.some(([part, value]) => value !== untyped[part])
-  )
-    definition.price = { ...untyped, ...Object.fromEntries(typed) }
+    typed.some(([part, value]) => value !== (untyped[part] ?? ""))
+  ) {
+    const price: ModelPrice = { ...untyped, ...Object.fromEntries(typed) }
+    if (!price.cache_write_per_1m) delete price.cache_write_per_1m
+    definition.price = price
+  }
   return definition
 }
 
