@@ -1,13 +1,9 @@
 """Audit search and usage summary against a real PostgreSQL (#64, plan §4 #16, §3 B⑮), and
 the CSV exports and the keys' last use read from it (#95).
 
-The schema is not restated here: a disposable postgres:17 gets wmah-data's own
-`V003__lag_audit_schema.sql`, read from the sibling checkout -- WMAH_DATA_MIGRATION_DIR, or
-`../wmah-data/migration` next to this repository. Without docker or that file the tests
-skip; LAG_ADMIN_REQUIRE_PG=1 turns the skip into a failure.
-
-As in production, the app connects as a role that OWNS lag_audit, so the INSERT refusal
-proven below comes from the read-only transaction alone, not from a missing privilege.
+The database is audit_pg_harness.py's. As in production, the app connects as a role that OWNS
+lag_audit, so the INSERT refusal proven below comes from the read-only transaction alone, not
+from a missing privilege.
 """
 
 from __future__ import annotations
@@ -19,7 +15,6 @@ import importlib.resources
 import io
 import json
 import logging
-import os
 import socket
 import threading
 import time
@@ -73,79 +68,16 @@ from tests.conftest import (
     make_settings,
 )
 from tests.integration.admin_app_harness import ALICE_PASSWORD, admin_settings, csrf, sign_in
-
-REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
-MIGRATION_DIR_ENV = "WMAH_DATA_MIGRATION_DIR"
-V003 = "V003__lag_audit_schema.sql"
-POSTGRES_IMAGE = os.environ.get("LAG_TEST_POSTGRES_IMAGE", "postgres:17")
-SUPERUSER_PASSWORD = "pg_root_local_pw"  # throwaway container only
-APP_PASSWORD = "wm_user_local_pw"  # throwaway container only
+from tests.integration.audit_pg_harness import (
+    APP_PASSWORD,
+    EVENT_INSERT_COLUMNS,
+    SUPERUSER_PASSWORD,
+    seed_events,
+)
 
 NOW = datetime.now(UTC).replace(microsecond=0)
 ALICE = {"kind": "admin_ui", "id": "alice"}
 BOOTSTRAP = {"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"}
-
-
-def _unavailable(reason: str) -> None:
-    if os.environ.get(REQUIRE_ENV) == "1":
-        pytest.fail(f"{REQUIRE_ENV}=1 but {reason}")
-    pytest.skip(reason)
-
-
-def _migration_file() -> Path:
-    raw = os.environ.get(MIGRATION_DIR_ENV, "").strip()
-    directory = (
-        Path(raw) if raw else Path(__file__).resolve().parents[2].parent / "wmah-data" / "migration"
-    )
-    return directory / V003
-
-
-@pytest.fixture(scope="session")
-def lag_audit_dsn() -> Iterator[str]:
-    """A wm_user DSN for a database holding exactly wmah-data's lag_audit schema."""
-    migration = _migration_file()
-    if not migration.is_file():
-        _unavailable(f"{migration} is not there (set {MIGRATION_DIR_ENV})")
-    try:
-        from docker.errors import DockerException
-        from testcontainers.core.container import DockerContainer
-    except ImportError:
-        _unavailable("testcontainers is not installed")
-    try:
-        container = (
-            DockerContainer(POSTGRES_IMAGE)
-            .with_env("POSTGRES_PASSWORD", SUPERUSER_PASSWORD)
-            .with_env("POSTGRES_DB", "wm_db")
-            .with_exposed_ports(5432)
-        )
-        container.start()
-    except DockerException as exc:
-        _unavailable(f"docker could not start {POSTGRES_IMAGE}: {type(exc).__name__}")
-    try:
-        host, port = container.get_container_host_ip(), container.get_exposed_port(5432)
-        root = f"postgresql://postgres:{SUPERUSER_PASSWORD}@{host}:{port}/wm_db"
-        _wait_until_ready(root)
-        with psycopg.connect(root, autocommit=True) as connection:
-            connection.execute(f"create role wm_user login password '{APP_PASSWORD}'")
-            connection.execute("grant create on database wm_db to wm_user")
-        app_dsn = f"postgresql://wm_user:{APP_PASSWORD}@{host}:{port}/wm_db"
-        with psycopg.connect(app_dsn, autocommit=True) as connection:
-            connection.execute(migration.read_text())
-        yield app_dsn
-    finally:
-        container.stop()
-
-
-def _wait_until_ready(dsn: str) -> None:
-    deadline = time.monotonic() + 60
-    while True:
-        try:
-            with psycopg.connect(dsn, connect_timeout=2):
-                return
-        except psycopg.OperationalError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.5)
 
 
 def _seed(dsn: str, rows: list[dict[str, Any]]) -> None:
@@ -183,13 +115,6 @@ def _at(minutes_ago: int) -> datetime:
 
 def _period(**params: Any) -> dict[str, Any]:
     return {"since": _at(120).isoformat(), "until": _at(-1).isoformat(), **params}
-
-
-@pytest.fixture
-def audit_admin(make_admin_client, lag_audit_dsn):
-    client, _settings = make_admin_client(database_url=lag_audit_dsn)
-    sign_in(client)
-    return client
 
 
 # --- §4 #16 ---------------------------------------------------------------------------------
@@ -306,6 +231,52 @@ def test_a_cursor_this_app_did_not_issue_is_refused(audit_admin) -> None:
     for cursor in ("not-base64!", "e30", "eyJ0IjoiMjAyNi0xMC0wMVQwMDowMDowMCIsImlkIjoiYQB4In0"):
         response = audit_admin.get("/api/audit", params=_period(cursor=cursor))
         assert (response.status_code, response.json()) == (400, {"error": "invalid_cursor"})
+
+
+def test_a_request_id_finds_its_events_in_the_search_the_histogram_and_the_export(
+    audit_admin, lag_audit_dsn
+) -> None:
+    def event(n: int, correlation_id: str, **fields: Any) -> dict[str, Any]:
+        return {"stream_entry_id": f"{n}-0", "event_kind": "proxy_usage", "kid": "k1",
+                "occurred_at": _at(20 - n), "correlation_id": correlation_id, **fields}
+
+    seed_events(
+        lag_audit_dsn,
+        [
+            event(1, "call-1", phase="attempt"),
+            event(2, "call-2", phase="attempt"),
+            event(3, "call-1", phase="outcome"),
+            event(4, "call-2", phase="outcome"),
+            # A reissue files both of its keys' events under one id.
+            event(5, "reissue", event_kind="admin_lifecycle", action="supersede"),
+            event(6, "reissue", event_kind="admin_lifecycle", action="issue", kid="k2"),
+        ],
+    )
+    chart = {"bucket": "hour", "tz": "UTC"}
+
+    def found(**filters: Any) -> list[str]:
+        """The ids the search lists, after checking the other two hold the same events."""
+        params = _period(**filters)
+        listed = audit_admin.get("/api/audit", params=params)
+        histogram = audit_admin.get("/api/audit/histogram", params={**params, **chart})
+        assert listed.status_code == histogram.status_code == 200, (listed.text, histogram.text)
+        ids = [item["stream_entry_id"] for item in listed.json()["events"]]
+        header, *lines = _csv_rows(audit_admin.get(AUDIT_EXPORT, params=params))
+        assert [line[header.index("stream_entry_id")] for line in lines] == ids
+        assert sum(point["count"] for point in histogram.json()["points"]) == len(ids)
+        return ids
+
+    assert found(correlation_id="call-1") == ["3-0", "1-0"]
+    assert found(correlation_id="reissue") == ["6-0", "5-0"]
+    # Together with another filter, and for ids no event has: a part of one is not a match.
+    assert found(correlation_id="reissue", kid="k2") == ["6-0"]
+    assert found(correlation_id="call-1", kid="k2") == found(correlation_id="call") == []
+    for path in ("/api/audit", "/api/audit/histogram", AUDIT_EXPORT):
+        nul = audit_admin.get(path, params=_period(**chart, correlation_id="a\x00b"))
+        assert (nul.status_code, nul.json()) == (400, {"error": "invalid_filter"}), path
+        for refused in ("", "c" * 201):
+            response = audit_admin.get(path, params=_period(**chart, correlation_id=refused))
+            assert response.status_code == 422, (path, refused)
 
 
 # --- summary --------------------------------------------------------------------------------
@@ -1168,33 +1139,6 @@ UTF8_BOM_BYTES = b"\xef\xbb\xbf"
 TIE = 7
 # The characters a spreadsheet starts a formula with (OWASP "CSV Injection"), by hand.
 FORMULA_STARTS = ["=", "+", "-", "@", "\t", "\r"]
-_EVENT_INSERT_COLUMNS = (
-    "stream_entry_id", "event_kind", "phase", "occurred_at", "route", "kid", "owner", "team",
-    "project", "model", "result", "http_status", "provider_usage", "action", "actor",
-    "status_after", "label",
-)
-
-
-def _seed_events(dsn: str, rows: list[dict[str, Any]]) -> None:
-    """Like _seed, for many rows, every promoted column the exports write, and `raw`."""
-    values = []
-    for row in rows:
-        full = {name: None for name in _EVENT_INSERT_COLUMNS} | row
-        for name in ("actor", "provider_usage"):
-            if full[name] is not None:
-                full[name] = Jsonb(full[name])
-        full["raw"] = Jsonb(row.get("raw", {}))
-        values.append(full)
-    columns = ", ".join(_EVENT_INSERT_COLUMNS)
-    placeholders = ", ".join(f"%({name})s" for name in _EVENT_INSERT_COLUMNS)
-    with psycopg.connect(dsn, autocommit=True) as connection:
-        connection.execute("truncate lag_audit.usage_events")
-        with connection.cursor() as cursor:
-            cursor.executemany(
-                f"insert into lag_audit.usage_events ({columns}, raw) "
-                f"values ({placeholders}, %(raw)s)",
-                values,
-            )
 
 
 def _csv_rows(response: Any) -> list[list[str]]:
@@ -1271,7 +1215,7 @@ def test_an_audit_export_holds_every_row_the_search_pages_through_in_its_order(
 ) -> None:
     # A third of the events are proxy outcomes: the filtered export spans chunks too.
     count = 3 * EXPORT_CHUNK_ROWS + EXPORT_CHUNK_ROWS // 2
-    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(count)])
+    seed_events(lag_audit_dsn, [_export_event(n) for n in range(count)])
     params = _period(**filters)
 
     events = _paged_to_the_end(audit_admin, params)
@@ -1292,7 +1236,7 @@ def _as_the_sink_copies(entry_id: str, event: UsageEvent) -> dict[str, Any]:
     `raw` every field as the text the stream holds."""
     fields = event.to_redis_fields()
     row: dict[str, Any] = {
-        name: value for name, value in fields.items() if name in _EVENT_INSERT_COLUMNS and value
+        name: value for name, value in fields.items() if name in EVENT_INSERT_COLUMNS and value
     }
     if "actor" in row:
         row["actor"] = json.loads(row["actor"])
@@ -1304,7 +1248,7 @@ def test_the_search_and_the_export_end_with_the_provider_and_the_changes_of_an_e
 ) -> None:
     changes = {"prices": [[{"input_per_1m": "1.00"}], [{"input_per_1m": "2.00"}]]}
     call = {"route": "/v1/responses", "phase": UsageEventPhase.OUTCOME, "model": "demo-small"}
-    _seed_events(
+    seed_events(
         lag_audit_dsn,
         [
             _as_the_sink_copies(
@@ -1390,7 +1334,7 @@ def test_a_cell_that_would_start_a_formula_is_neutralized_and_quoting_round_trip
          "label": value, "project": value}
         for name, value in {**typed, **safe}.items()
     ]
-    _seed_events(
+    seed_events(
         lag_audit_dsn,
         [{**{k: v for k, v in row.items() if k != "id"}, "stream_entry_id": row["id"]}
          for row in rows],
@@ -1706,7 +1650,7 @@ class _LockAfterTheFirstPiece:
 def test_a_database_failure_after_an_export_has_started_cuts_its_response_short(
     make_admin_client, lag_audit_dsn, caplog
 ) -> None:
-    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
+    seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
     wrappers: list[_LockAfterTheFirstPiece] = []
 
     def wrap(app: Any) -> _LockAfterTheFirstPiece:
@@ -1737,7 +1681,7 @@ def test_a_database_failure_after_an_export_has_started_cuts_its_response_short(
 def test_an_export_holds_its_slot_until_its_last_chunk_not_just_its_first(
     make_admin_client, lag_audit_dsn
 ) -> None:
-    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
+    seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
     wrappers: list[_LockAfterTheFirstPiece] = []
 
     def wrap(app: Any) -> _LockAfterTheFirstPiece:
@@ -1968,7 +1912,7 @@ class _RevokeAfterTheFirstPiece:
 def test_a_table_refused_after_an_export_has_started_cuts_its_response_short(
     make_admin_client, lag_audit_dsn, caplog
 ) -> None:
-    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
+    seed_events(lag_audit_dsn, [_export_event(n) for n in range(EXPORT_CHUNK_ROWS + 1)])
     wrappers: list[_RevokeAfterTheFirstPiece] = []
 
     def wrap(app: Any) -> _RevokeAfterTheFirstPiece:
@@ -2110,7 +2054,7 @@ def test_an_export_whose_client_goes_away_mid_file_gives_its_slot_back(
     lag_audit_dsn, redis_url, redis_key_prefix, ui_dist, phase: str
 ) -> None:
     rows = 2 * EXPORT_CHUNK_ROWS + EXPORT_CHUNK_ROWS // 2
-    _seed_events(lag_audit_dsn, [_export_event(n) for n in range(rows)])
+    seed_events(lag_audit_dsn, [_export_event(n) for n in range(rows)])
     settings = admin_settings(
         redis_url=redis_url, redis_key_prefix=redis_key_prefix, ui_dist=ui_dist,
         database_url=lag_audit_dsn,

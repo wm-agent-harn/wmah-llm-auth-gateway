@@ -372,6 +372,7 @@ class RedisUsageStore:
         owner: str | None = None,
         team: str | None = None,
         project: str | None = None,
+        correlation_id: str | None = None,
         limit: int = 100,
     ) -> list[dict[str, object | str | int | None]]:
         """The newest `limit` events that match every filter given, oldest of them first.
@@ -387,6 +388,8 @@ class RedisUsageStore:
         async for entry_id, fields in self._newest_first():
             event = _normalize_event(entry_id, fields)
             if event_kind is not None and event["event_kind"] != event_kind:
+                continue
+            if correlation_id is not None and event["correlation_id"] != correlation_id:
                 continue
             if action is not None and event.get("action") != action:
                 continue

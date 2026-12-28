@@ -5,6 +5,9 @@ from tests.integration.admin_app_harness import (  # noqa: F401
     ui_dist,
 )
 
+# The audit database it reads, in a real PostgreSQL.
+from tests.integration.audit_pg_harness import audit_admin, lag_audit_dsn  # noqa: F401
+
 # The gateway with a Claude model (#128).
 from tests.integration.claude_harness import (  # noqa: F401
     claude_gateway,

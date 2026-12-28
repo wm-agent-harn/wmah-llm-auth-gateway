@@ -178,7 +178,7 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 | `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. 선택 body `{"ttl_days": N}`으로 새 key의 기간을 정하며, 생략하면 기존 key의 기간을 물려받습니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
-| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
+| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project`, `correlation_id`([요청 번호](#x-request-id와-재시도)) exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `GET`·`POST /admin/models`, `POST /admin/models/edit`·`/stop`·`/resume`, `GET /admin/models/export`, `POST /admin/models/import` | admin bearer | 호출자에게 제공할 모델의 목록, 추가, 수정, 중지, 다시 제공, 내보내기, 가져오기입니다. [모델 관리](#모델-관리) 참조 |
 | `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. 요청은 body의 `model`에 적힌 모델의 Provider 한 곳으로만 가고, 제공하지 않는 모델이면 어디에도 보내지 않고 `404 model_not_found`로 답합니다. OpenAI 호환 Provider에는 body를 그대로 보냅니다. 바꾸는 것은 `model`(그 Provider가 아는 이름으로)과, 대화에 Claude의 답이 있을 때 거기 붙은 게이트웨이의 `reasoning_details` 항목을 빼는 것뿐입니다. Claude 모델이면 요청과 답을 Claude API의 형식과 서로 바꿉니다([Claude 모델을 부를 때](#claude-모델을-부를-때)). Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값과 JSON 객체의 필드 이름에 게이트웨이 자신의 비밀값(연결된 모든 Provider의 key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·402·403은 게이트웨이의 자격 증명, 결제, 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. Claude 모델은 이 경로로 부를 수 없습니다(`400 responses_unsupported`). |
@@ -342,10 +342,21 @@ Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)�
 ### `x-request-id`와 재시도
 
 - **`x-request-id`**: 모든 `/v1/*` 응답(성공·오류·404·failover 503)에 붙습니다. 오류 body의 `correlation_id`,
-  게이트웨이가 Provider에 보낸 `X-Request-ID`, `/admin/usage` usage 이벤트의 `correlation_id`와 같은
-  값이므로 문의할 때 이 값 하나면 운영자가 그 요청을 찾습니다. OpenAI Python SDK에서는 결과의
+  게이트웨이가 Provider에 보낸 `X-Request-ID`, 그 요청이 남긴 usage 이벤트의 `correlation_id`와 같은
+  값이므로 문의할 때는 이 값 하나를 알려 주세요. OpenAI Python SDK에서는 결과의
   `_request_id`, 예외의 `request_id`입니다. 클라이언트가 보낸 `X-Request-ID`는 쓰지 않고, Provider가 붙인
   자기 request id도 전달하지 않습니다.
+- **운영자가 이 값으로 요청 찾기**: [관리 앱](#관리-앱)의 감사 화면에서 「요청 번호」로 거릅니다. 기간은 여기서도
+  필수이고, 방금 보낸 요청은 1분쯤 뒤에 나옵니다. stream에 남은 최근 7일은 `/admin/usage`로 바로 찾습니다.
+  한 요청의 이벤트는 `attempt`와 `outcome` 둘이라, `limit=2`면 둘을 찾은 자리에서 읽기를 멈춥니다.
+  `LAG_URL`과 `LAG_ADMIN_TOKEN`은 [`curl`로 관리하기](#curl로-관리하기)와 같습니다.
+
+  ```bash
+  curl -sS "$LAG_URL/admin/usage?correlation_id=<x-request-id>&limit=2" -H "Authorization: Bearer $LAG_ADMIN_TOKEN"
+  ```
+
+  번호가 맞아도 이벤트가 없는 응답이 있습니다: `invalid_request_body`, 404 `not_found`, `method_not_allowed`, 성공한
+  `GET /v1/models`. Redis 전환 중의 `redis_unavailable`은 이벤트가 일부만 남거나 없습니다.
 - **재시도**: 게이트웨이는 재시도하지 않습니다(자동 retry는 범위 밖). Provider 응답 헤더 중 `retry-after`와
   `retry-after-ms` **두 개만**, 값이 0 이상 정수(초·밀리초)이거나 `retry-after`가 IMF-fixdate 형식
   HTTP-date일 때 그대로 전달하고, 그 밖의 값과 다른 헤더는 버립니다. `x-ratelimit-*`도 전달하지 않습니다
@@ -803,7 +814,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 
 | 경로 | 추가 파라미터 | 응답 |
 |---|---|---|
-| `/api/audit` | `event_kind`·`action`·`kid`·`owner`·`team`·`actor_kind`·`actor_id`(정확히 일치), `limit`(1~200), `cursor` | `{"events": [...], "next_cursor"}` 최신순 |
+| `/api/audit` | `event_kind`·`action`·`kid`·`owner`·`team`·`actor_kind`·`actor_id`·`correlation_id`(정확히 일치), `limit`(1~200), `cursor` | `{"events": [...], "next_cursor"}` 최신순 |
 | `/api/audit/histogram` | `bucket=hour\|6h\|day`, `tz=<IANA>`, `/api/audit`와 같은 필터 | `{"bucket", "tz", "points": [{"start", "count"}]}` |
 | `/api/usage/summary` | `by=kid\|owner` | `{"by", "rows": [{"key", "requests", "successes", "total_tokens"}]}` |
 | `/api/usage/timeseries` | `bucket=hour\|day`, `tz=<IANA>`, 선택 `kid`·`owner` | `{"bucket", "tz", "points": [{"start", "requests", "successes", "total_tokens"}]}` |

@@ -124,6 +124,27 @@ def test_query_filters_action_across_mixed_feed() -> None:
     asyncio.run(_query_with_mixed_feed())
 
 
+def test_a_query_by_correlation_id_returns_that_requests_events_alone() -> None:
+    def entry(number: int, correlation_id: str, phase: UsageEventPhase):
+        event = UsageEvent(correlation_id=correlation_id, route="/v1/responses", phase=phase, kid="k")
+        return f"{number}-0", event.to_redis_fields()
+
+    attempt, outcome = UsageEventPhase.ATTEMPT, UsageEventPhase.OUTCOME
+    entries = [
+        entry(1, "asked", attempt),
+        entry(2, "other", attempt),
+        entry(3, "asked", outcome),
+        entry(4, "other", outcome),
+    ]
+    store = RedisUsageStore(FakeRedis(entries), "lagtest")
+
+    def found(**filters: str) -> list[object]:
+        return [event["id"] for event in asyncio.run(store.query(**filters))]
+
+    assert found(correlation_id="asked") == ["1-0", "3-0"]
+    assert found(correlation_id="asked", kid="another") == found(correlation_id="ask") == []
+
+
 def _attempts(count: int) -> list[tuple[str, dict[str, str]]]:
     fields = UsageEvent(
         correlation_id="corr",

@@ -932,10 +932,11 @@ def _add_audit_routes(app: FastAPI) -> None:
         team: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
         actor_kind: Annotated[str | None, Query(min_length=1, max_length=64)] = None,
         actor_id: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+        correlation_id: FilterQuery = None,
         cursor: Annotated[str | None, Query(min_length=1, max_length=512)] = None,
     ) -> dict[str, Any]:
         since, until = _period(since, until)
-        filters = (event_kind, action, kid, owner, team, actor_kind, actor_id)
+        filters = (event_kind, action, kid, owner, team, actor_kind, actor_id, correlation_id)
         if any("\x00" in value for value in filters if value is not None):
             raise ApiError(400, "invalid_filter")
         try:
@@ -954,6 +955,7 @@ def _add_audit_routes(app: FastAPI) -> None:
                 team=team,
                 actor_kind=actor_kind,
                 actor_id=actor_id,
+                correlation_id=correlation_id,
                 cursor=position,
             )
         )
@@ -970,6 +972,7 @@ def _add_audit_routes(app: FastAPI) -> None:
         team: FilterQuery = None,
         actor_kind: KindQuery = None,
         actor_id: FilterQuery = None,
+        correlation_id: FilterQuery = None,
     ) -> StreamingResponse:
         """Every event /api/audit pages through for the same period and filters, as one CSV
         file, read EXPORT_CHUNK_ROWS at a time (AuditReader.export_chunks)."""
@@ -982,6 +985,7 @@ def _add_audit_routes(app: FastAPI) -> None:
             "team": team,
             "actor_kind": actor_kind,
             "actor_id": actor_id,
+            "correlation_id": correlation_id,
         }
         _no_nul(*filters.values())
         filename = _export_name("audit", since, until)
@@ -1008,6 +1012,7 @@ def _add_audit_routes(app: FastAPI) -> None:
         team: FilterQuery = None,
         actor_kind: KindQuery = None,
         actor_id: FilterQuery = None,
+        correlation_id: FilterQuery = None,
     ) -> dict[str, Any]:
         """Events per bucket of the period, under the same filters as /api/audit."""
         since, until = _period(since, until)
@@ -1020,6 +1025,7 @@ def _add_audit_routes(app: FastAPI) -> None:
             "team": team,
             "actor_kind": actor_kind,
             "actor_id": actor_id,
+            "correlation_id": correlation_id,
         }
         _no_nul(*filters.values())
         try:

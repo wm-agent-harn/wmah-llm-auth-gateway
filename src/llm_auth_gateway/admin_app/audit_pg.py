@@ -149,6 +149,7 @@ _FILTER_COLUMNS = (
     ("team", "team"),
     ("actor->>'kind'", "actor_kind"),
     ("actor->>'id'", "actor_id"),
+    ("correlation_id", "correlation_id"),
 )
 FILTER_NAMES = tuple(name for _column, name in _FILTER_COLUMNS)
 
@@ -378,6 +379,7 @@ class AuditSearch:
     team: str | None = None
     actor_kind: str | None = None
     actor_id: str | None = None
+    correlation_id: str | None = None
     cursor: AuditCursor | None = None
 
 
