@@ -16,6 +16,13 @@ import { resolve } from "node:path"
 
 import { UI_ROOT } from "../e2e-shared/lane.ts"
 
+// What both lanes share (../e2e-shared/gateway.ts), under the names this lane's files use.
+export {
+  GENERATED_SECRET_BYTES,
+  HEALTH_PATH,
+  LOOPBACK_HOST,
+} from "../e2e-shared/gateway.ts"
+
 export const CONSOLE_REQUIRE_E2E_ENV = "LAG_CONSOLE_REQUIRE_E2E"
 // Set by global setup for the test workers: the running lane, as JSON. It carries the
 // lane's admin token, which lives in this process tree's environment and nowhere on disk.
@@ -34,20 +41,7 @@ export const CONSOLE_OUTPUT_DIR_PREFIX = "lag-console-e2e-results-"
 
 // --- the gateway ------------------------------------------------------------------------------
 
-// Every variable the gateway reads (config.py, env_prefix LAG_): cleared from the inherited
-// environment so a developer's own settings cannot leak into the lane.
-export const GATEWAY_ENV_PREFIX = "LAG_"
-// The gateway listens on the loopback address; the browser reaches it as localhost, which is
-// a secure context over plain http, so the Secure session cookie is kept and
-// navigator.clipboard exists.
-export const LOOPBACK_HOST = "127.0.0.1"
-export const BROWSER_HOST = "localhost"
 export const CONSOLE_KEY_PREFIX = "lagconsolee2e"
-// Nothing in the lane calls the provider; the gateway only needs a timeout to start.
-export const UPSTREAM_TIMEOUT_SECONDS = 5
-export const GATEWAY_LOG = "gateway.log"
-// Byte length of each generated secret (provider key, pepper, admin token) before encoding.
-export const GENERATED_SECRET_BYTES = 32
 // The gateway's expiring-soon threshold (page.py), read from the package the lane runs rather
 // than written here again: the lane checks the page against the gateway's own number.
 export const EXPIRING_SOON_CONSTANT = "CONSOLE_EXPIRING_SOON_DAYS"
@@ -61,7 +55,6 @@ export const SECRET_VALUE_CHARS = "[A-Za-z0-9_-]+"
 // --- console paths and the page's fixed words ---------------------------------------------------
 
 export const CONSOLE_PATH = "/console"
-export const HEALTH_PATH = "/healthz"
 export const CONSOLE_SESSION_PATH = `${CONSOLE_PATH}/session`
 export const CONSOLE_KEYS_PATH = `${CONSOLE_PATH}/keys`
 export const CONSOLE_LOGOUT_PATH = `${CONSOLE_PATH}/logout`

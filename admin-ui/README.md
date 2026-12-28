@@ -10,7 +10,7 @@ its own origin.
 | `npm run build` | Typecheck, then build into `dist/` (not committed) |
 | `npm run typecheck` · `npm run lint` | `tsc -b` · ESLint |
 | `npm test` | Unit tests (Vitest) on the pure functions in `src/lib/`, and on the rules the sources keep: motion, and the theme's contrast (`src/index.css`) |
-| `npm run e2e` | The browser lane (Playwright): real backend, docker Redis and docker PostgreSQL |
+| `npm run e2e` | The browser lane (Playwright): real backend, real gateway with two fake providers, docker Redis and docker PostgreSQL |
 | `npm run e2e:console` | The developer console's browser lane (`console-e2e/`): the real gateway over docker Redis, driven at `/console` |
 | `npm run dev` | Vite dev server; set `LAG_ADMIN_DEV_BACKEND=http://127.0.0.1:<LAG_ADMIN_PORT>` to forward `/api` and `/auth` to a running backend |
 
@@ -21,19 +21,26 @@ Without one of them `npm run e2e` reports the lane as SKIPPED and exits 0;
 stream (`<prefix>:usage:stream`): actor `{kind: admin_ui, id: <operator>}` and the app's
 own route.
 
+The lane also runs the real gateway, on the same Redis and with the same pepper, connected to
+two fake providers, `alpha` and `beta` (#127): `models.spec.ts` adds a model on the models
+screen and calls it the way a caller would. A fake provider is an HTTP server in the lane's own
+process that answers every chat completion and tells the specs what reached it
+(`e2e-shared/provider.ts`). No real provider is ever called.
+
 The console lane (#81) shares this toolchain, and has its own config
 (`playwright.console.config.ts`), global setup, runner and flag, so neither lane collects the
-other's specs. What both lanes stand on — the docker, Redis and process plumbing, the timings,
-the flag check and the availability check — lives in `e2e-shared/`, which belongs to neither;
-the console lane imports nothing from `e2e/` or `src/` (#83), so the gateway's console is
-never tested through the admin app's code, and ESLint (`no-restricted-imports`) refuses such
-an import in `console-e2e/`, `e2e-shared/` and the console config. Its expiring-soon
-threshold comes from the gateway's own `CONSOLE_EXPIRING_SOON_DAYS`, read by global setup
-from the package the lane runs. Both lanes stop a backend that dies while starting at once,
-with its log, whether it exited or was killed by a signal. It starts the
-gateway with `uv run uvicorn --factory llm_auth_gateway.app:create_app` over a docker Redis,
-with a provider key, pepper and admin token generated for the run and never written to disk,
-and makes its console accounts and keys through the gateway's admin API. It needs docker,
+other's specs. What both lanes stand on — the docker, Redis and process plumbing, the gateway,
+the timings, the flag check and the availability check — lives in
+`e2e-shared/`, which belongs to neither; the console lane imports nothing from `e2e/` or `src/`
+(#83), so the gateway's console is never tested through the admin app's code, and ESLint
+(`no-restricted-imports`) refuses such an import in `console-e2e/`, `e2e-shared/` and the
+console config. Its expiring-soon threshold comes from the gateway's own
+`CONSOLE_EXPIRING_SOON_DAYS`, read by global setup from the package the lane runs. Both lanes
+stop a backend that dies while starting at once, with its log, whether it exited or was killed
+by a signal. It starts the gateway with
+`uv run uvicorn --factory llm_auth_gateway.app:create_app` over a docker Redis, with a
+provider key, pepper and admin token generated for the run and never written to disk, and
+makes its console accounts and keys through the gateway's admin API. It needs docker,
 `uv` and the Playwright chromium build — no PostgreSQL, no migration, no UI build. Without
 one of them `npm run e2e:console` reports the lane as SKIPPED and exits 0;
 `LAG_CONSOLE_REQUIRE_E2E=1` makes that a failure. Every page fails on any CSP refusal, and
@@ -62,7 +69,7 @@ directory once Playwright exits. Both lanes do this through the same functions i
 `e2e-shared/lane.ts`. What a failure said is in the list reporter's output. Traces, screenshots
 and videos are off in both lanes — the admin lane kept `trace: "retain-on-failure"` under
 `test-results/` until #87 — so an admin-lane failure is read from that output and the backend
-log in the work dir the run prints. (A direct `npx playwright test [--config
+and gateway logs in the work dir the run prints. (A direct `npx playwright test [--config
 playwright.console.config.ts]` run makes its own temp directory; teardown still deletes the
 artifacts, and Playwright's `.last-run.json` is left in it.)
 

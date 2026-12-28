@@ -2,7 +2,8 @@ import { defineConfig, devices } from "@playwright/test"
 
 import { laneOutputDir, OUTPUT_DIR_ENV, OUTPUT_DIR_PREFIX } from "./e2e/lane.ts"
 
-// The browser lane: real backend, real Redis, real PostgreSQL (e2e/global-setup.ts).
+// The browser lane: real backend, real gateway, real Redis, real PostgreSQL
+// (e2e/global-setup.ts).
 // One worker, in order — the specs measure the shared audit stream before and after each
 // action, and a second worker's reads would land inside that window.
 //
@@ -28,8 +29,8 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     // No traces, screenshots or videos, as in the console lane: each would write those raw keys
-    // and passwords to disk. A failure is read from the list reporter's output and the backend
-    // log in the run's work dir.
+    // and passwords to disk. A failure is read from the list reporter's output and the logs in
+    // the run's work dir.
     trace: "off",
     screenshot: "off",
     video: "off",

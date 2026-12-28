@@ -65,7 +65,10 @@ export async function runtimeProblems(): Promise<string[]> {
 }
 
 export function uvCacheDir(): string {
-  return execFileSync("uv", ["cache", "dir"], { encoding: "utf-8" }).trim()
+  // Playwright's FORCE_COLOR would otherwise put colour codes into the path.
+  return execFileSync("uv", ["cache", "dir", "--color", "never"], {
+    encoding: "utf-8",
+  }).trim()
 }
 
 // --- failure artifacts -----------------------------------------------------------------------
