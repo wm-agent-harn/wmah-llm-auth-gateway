@@ -5,10 +5,11 @@ table is the only copy (wmah-data V003). Columns are the ones that migration def
 the sink promotes, and two it leaves in `raw` (RAW_EVENT_COLUMNS); empty values arrive as NULL.
 
 Every query is bounded by a period (`since` <= occurred_at < `until`), which the
-occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. The
-one exception, last_used(), names its kids instead and reads the (kid, occurred_at) index.
+occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. Two
+differ: latency() looks for a request's start from an hour before the period, and last_used()
+names its kids instead and reads the (kid, occurred_at) index.
 
-The chart reads (`timeseries`, `histogram`) put each row into a bucket aligned in the
+The trend reads (`timeseries`, `histogram`) put each row into a bucket aligned in the
 operator's time zone, and return every bucket of the period -- the empty ones as zeros, so
 an axis has no holes. The bucket starts are computed here (`bucket_starts`), from the same
 rule the SQL applies, which is also where a period too long for its bucket is refused.
@@ -89,13 +90,15 @@ _EVENT_SELECT_SQL = ", ".join(
 # Of those, the ones read as jsonb: an export writes them as compact JSON text.
 JSON_EVENT_COLUMNS = frozenset({"provider_usage", "actor", "changes"})
 
-# The grouping column is chosen from this map and never from the request text.
+# What a row is grouped by is chosen from this map and never from the request text. A request
+# whose key was refused names no model: anybody can send one, and enough made-up names would
+# push the real ones past SUMMARY_MAX_ROWS.
 SUMMARY_GROUPS = {
     "kid": "kid",
     "owner": "owner",
     "team": "team",
     "project": "project",
-    "model": "model",
+    "model": "case when result is distinct from 'auth_failure' then model end",
 }
 # The `by` values the routes take: the keys above, as TimeseriesGroup below is made.
 SummaryGroup = Literal[tuple(SUMMARY_GROUPS)]
@@ -127,7 +130,7 @@ BUCKET_SQL = {
     "day": "date_trunc('day', occurred_at, %(tz)s)",
     "6h": "date_bin('6 hours', occurred_at, %(origin)s)",
 }
-# The buckets each chart read takes: the endpoints' parameter types, and the one source of
+# The buckets each trend read takes: the endpoints' parameter types, and the one source of
 # the value tuples below.
 UsageBucket = Literal["hour", "day"]
 HistogramBucket = Literal["hour", "6h", "day"]
@@ -545,7 +548,8 @@ order by past_limit, requests desc, key
 
         Counted are the requests the provider answered below 400 and the ones it let time out.
         A refusal is quick whatever the model, and would make it look fast. An attempt is looked
-        for from an hour before the period: far longer than any request takes.
+        for from an hour before the period: far longer than any request takes. A time below
+        zero, from a clock set back in between, says nothing and is left out.
 
         A GROUP BY brings the two events together, not a join of the table with itself: on a
         table with no statistics yet, one just restored, PostgreSQL ran that join as a nested
@@ -568,7 +572,7 @@ from (
       and occurred_at >= %(since)s - interval '1 hour' and occurred_at < %(until)s
     group by correlation_id, model
 ) as requests
-where took_ms is not null
+where took_ms >= 0
 group by model
 order by answers desc, model
 limit %(limit)s

@@ -471,7 +471,7 @@ export function usageSummaryExportUrl(period: Period, by: SummaryBy): string {
   return `${USAGE_SUMMARY_EXPORT_PATH}?${usageSummaryParams(period, by)}`
 }
 
-/** A chart read: the period, the bucket and the zone the buckets are aligned in. */
+/** A trend read: the period, the bucket and the zone the buckets are aligned in. */
 export function bucketParams(
   period: Period,
   bucket: UsageBucket | HistogramBucket,

@@ -250,6 +250,9 @@ def test_a_request_id_finds_its_events_in_the_search_the_histogram_and_the_expor
             # A reissue files both of its keys' events under one id.
             event(5, "reissue", event_kind="admin_lifecycle", action="supersede"),
             event(6, "reissue", event_kind="admin_lifecycle", action="issue", kid="k2"),
+            # An import, every model it changed.
+            event(7, "import", event_kind="model_lifecycle", action="import", kid=None),
+            event(8, "import", event_kind="model_lifecycle", action="import", kid=None),
         ],
     )
     chart = {"bucket": "hour", "tz": "UTC"}
@@ -268,6 +271,7 @@ def test_a_request_id_finds_its_events_in_the_search_the_histogram_and_the_expor
 
     assert found(correlation_id="call-1") == ["3-0", "1-0"]
     assert found(correlation_id="reissue") == ["6-0", "5-0"]
+    assert found(correlation_id="import") == ["8-0", "7-0"]
     # Together with another filter, and for ids no event has: a part of one is not a match.
     assert found(correlation_id="reissue", kid="k2") == ["6-0"]
     assert found(correlation_id="call-1", kid="k2") == found(correlation_id="call") == []

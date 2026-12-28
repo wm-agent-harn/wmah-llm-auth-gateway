@@ -41,8 +41,6 @@ const EPSILON_PX = 0.5
 
 // Another period, for the groupings: a day further back than any the trends are read over.
 const GROUPS_END_HOURS_AGO = 300 * HOURS_PER_DAY
-// audit_pg.py SUMMARY_MAX_ROWS: the named groups a summary gives a row each.
-const NAMED_ROWS = 200
 
 const CARDS = "요청 수, 오류율, 토큰의 추이"
 
@@ -290,7 +288,7 @@ test.describe("by each grouping", () => {
     for (const [choice, named] of [
       ["소유자별", 1],
       ["팀별", 2],
-      ["프로젝트별", NAMED_ROWS],
+      ["프로젝트별", PROJECTS + 1],
     ] as const) {
       await page.getByRole("radio", { name: choice }).check()
       await expect(count.locator("..")).toHaveText(
@@ -304,7 +302,7 @@ test.describe("by each grouping", () => {
         choice === "프로젝트별" ? 1 : 0
       )
     }
-    // Past the 200th: the last four of the projects that tie.
+    // The summary gives 200 names a row: the last four of the projects that tie are past it.
     expect(await shown(page, '[data-usage-row="other"]')).toEqual(
       cells("그 밖의 4개", 4, 4, "100.0%\n성공 4건")
     )
@@ -370,6 +368,7 @@ test.describe("by each grouping", () => {
     )
     await readPeriod(page, 2, GROUPS_END_HOURS_AGO)
     await (await read).finished()
+    await settle(page)
     await expect(times).toHaveText("불러오는 중")
     release()
     await expect(times).toContainText("3초")

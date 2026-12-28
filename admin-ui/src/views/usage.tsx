@@ -380,7 +380,8 @@ export function UsageView() {
           <p role="status" className="text-sm text-muted-foreground">
             {shownBy?.label ?? summary.data.by}{" "}
             <span data-testid="usage-row-count">
-              {rows.filter((row) => row.key !== null).length}
+              {rows.filter((row) => row.key !== null).length +
+                (summary.data.other?.folded ?? 0)}
             </span>
             개 · 요청순
           </p>

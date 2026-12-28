@@ -49,7 +49,7 @@ def _seed_more_groups_than_rows(dsn: str) -> None:
         _event(
             f"{i}-{j}",
             START + timedelta(minutes=j),
-            result=("auth_failure", "success", "provider_error", "success")[j],
+            result=("upstream_timeout", "success", "provider_error", "success")[j],
             provider_usage={"total_tokens": i} if j else None,
             **{by: f"{by}-{i:03d}" for by in GROUPINGS},
         )
@@ -151,6 +151,27 @@ def test_requests_with_no_name_keep_their_place_and_nothing_folded_is_no_other(
                      "total": {"requests": 0, "successes": 0, "total_tokens": 0}}
 
 
+def test_the_model_a_refused_key_asked_for_is_no_models_row(audit_admin, lag_audit_dsn) -> None:
+    refused = {"result": "auth_failure", "kid": "claimed"}
+    seed_events(
+        lag_audit_dsn,
+        [
+            _event("real", START, kid="k1", model="demo-small"),
+            _event("made-up-1", START, model="made-up", **refused),
+            _event("made-up-2", START, model="demo-small", **refused),
+        ],
+    )
+
+    by_model, by_kid = (_read(audit_admin, SUMMARY, by=by) for by in ("model", "kid"))
+
+    # Still counted, so every grouping has the same total.
+    assert [(row["key"], row["requests"], row["successes"]) for row in by_model["rows"]] == [
+        (None, 2, 0), ("demo-small", 1, 1)
+    ]
+    assert [(row["key"], row["requests"]) for row in by_kid["rows"]] == [("claimed", 2), ("k1", 1)]
+    assert by_model["total"] == by_kid["total"]
+
+
 def test_the_other_groups_and_the_total_stop_at_bigint_too(audit_admin, lag_audit_dsn) -> None:
     seed_events(
         lag_audit_dsn,
@@ -189,10 +210,13 @@ def test_latency_is_the_time_between_attempt_and_outcome(audit_admin, lag_audit_
             *_call("two", "demo-small", at, 2),
             *_call("four", "demo-small", at, 4),
             # Refused or never reached: quick, and no answer of the model's.
-            *_call("refused", "demo-small", at, 0.01, 400, result="provider_error"),
+            *_call("refused", "demo-small", at, 0.01, 401, result="provider_error"),
+            *_call("bad-request", "demo-small", at, 0.01, 400, result="provider_error"),
             *_call("no-answer", "demo-small", at, 0.01, None, result="upstream_network_error"),
             _event("alone", at, correlation_id="alone", model="demo-small",
                    provider_status_code=200),
+            # The clock was set back while it ran.
+            *_call("clock", "demo-small", at, -1),
             # Waited for in full, so it counts.
             *_call("timeout", "demo-large", at, 60, None, result="upstream_timeout"),
             # A request is of the period it ends in: here the second of the three.
