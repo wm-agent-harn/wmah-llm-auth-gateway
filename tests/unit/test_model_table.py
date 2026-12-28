@@ -115,6 +115,8 @@ def _refused(raw: str | bytes) -> list[dict[str, Any]]:
                         "1000000000.000001", "7731e999999995",
                         # Small enough and short enough, once rounded to 28 digits.
                         "1E-999999999", "0E+999999999", "0.1234560000000000000000000000000001")),
+        *(("price.cache_write_per_1m", {"cache_write_per_1m": value})
+          for value in ("-0.7731", "0.1234567", "free-7731", "")),
         *(("price.currency", {"currency": value}) for value in ("usd", "US", "USDX", "\u20a97", 1)),
         *(("price.effective_from", {"effective_from": value})
           for value in ("2030-13-01", "7731", "2030-01-01T00:00:00", 7731, None)),
@@ -376,6 +378,31 @@ def test_sending_an_applied_price_unchanged_is_no_correction() -> None:
     assert _rows(_repriced(_price("2030-01-01", input_per_1m="1.0"))) == [
         ("2030-01-01", "1.00"), ("2030-06-15", "2.00"), ("2030-09-01", "3.00")
     ]
+
+
+@pytest.mark.parametrize(
+    ("sent", "kept"),
+    [
+        ({"cache_write_per_1m": "1.25"}, {"cache_write_per_1m": "1.25"}),
+        # Free is a price; none stated is no field at all, which an older version can import.
+        ({"cache_write_per_1m": "0"}, {"cache_write_per_1m": "0"}),
+        ({"cache_write_per_1m": None}, {}),
+        ({}, {}),
+    ],
+)
+def test_a_cache_write_price_is_stored_only_when_there_is_one(
+    sent: dict[str, Any], kept: dict[str, Any]
+) -> None:
+    entry = added(None, _definition(price=PRICE | sent), connected=CONNECTED)
+    (imported,) = parse_table_file(_file(_file_entry(prices=[PRICE | sent])))
+
+    assert _dumped(entry)["prices"] == _dumped(imported)["prices"] == [PRICE | kept]
+
+
+def test_a_correction_that_leaves_the_cache_write_price_out_clears_it() -> None:
+    stored = [PRICE | {"cache_write_per_1m": "1.25"}]
+
+    assert _dumped(_repriced(PRICE, stored, correct_price=True))["prices"] == [PRICE]
 
 
 # --- an entry a newer version wrote -----------------------------------------------------------
