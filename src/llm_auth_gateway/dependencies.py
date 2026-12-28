@@ -6,7 +6,7 @@ from llm_auth_gateway.config import Settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
 from llm_auth_gateway.model_table import RedisModelStore
-from llm_auth_gateway.provider import OpenAICompatibleProvider
+from llm_auth_gateway.provider import Provider
 from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import RedisVault
 
@@ -43,5 +43,5 @@ def get_model_store(request: Request) -> RedisModelStore:
     return request.app.state.model_store
 
 
-def get_providers(request: Request) -> dict[str, OpenAICompatibleProvider]:
+def get_providers(request: Request) -> dict[str, Provider]:
     return request.app.state.providers

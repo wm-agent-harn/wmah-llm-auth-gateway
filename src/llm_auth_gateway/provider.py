@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import email.utils
 import re
+from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -15,6 +16,7 @@ from llm_auth_gateway.openai_errors import (
     UPSTREAM_TIMEOUT,
     openai_error_body,
 )
+from llm_auth_gateway.reasoning_details import without_own_reasoning_details
 from llm_auth_gateway.wire_json import read_json, write_json
 
 
@@ -48,6 +50,10 @@ class ProviderResult:
     usage: dict[str, Any] | None
     # Upstream headers to pass on to the client: forwarded_retry_headers(), nothing else.
     headers: dict[str, str] = field(default_factory=dict)
+    # For the usage event only: what is wrong with an answer, where its status does not say it.
+    error_category: str | None = None
+    # The provider's own status, where the caller gets another one.
+    provider_status_code: int | None = None
 
 
 class ProviderFailure(Exception):
@@ -55,6 +61,22 @@ class ProviderFailure(Exception):
         self.category = category
         self.status_code = status_code
         super().__init__(category)
+
+
+class RequestRefused(Exception):
+    """A request that is not sent, because the provider's API has no way to take it (#128).
+
+    `param` is the place in it and `advice` what to do about that (openai_errors.py); neither
+    holds a value the caller sent.
+    """
+
+    def __init__(
+        self, error_type: str, param: str | None = None, advice: str | None = None
+    ) -> None:
+        self.error_type = error_type
+        self.param = param
+        self.advice = advice
+        super().__init__(error_type)
 
 
 def sanitize_provider_json(value: Any, *, settings: Settings) -> Any:
@@ -125,7 +147,9 @@ def build_provider_headers(*, provider_api_key: str, correlation_id: str) -> dic
     }
 
 
-class OpenAICompatibleProvider:
+class Provider(ABC):
+    """A connected provider: its URL, its key and the client it is called with."""
+
     def __init__(
         self,
         settings: Settings,
@@ -140,6 +164,48 @@ class OpenAICompatibleProvider:
     async def aclose(self) -> None:
         await self._client.aclose()
 
+    @abstractmethod
+    async def proxy_json(
+        self,
+        *,
+        route: str,
+        body: dict[str, Any],
+        correlation_id: str,
+        max_output_tokens: int | None = None,
+    ) -> ProviderResult:
+        """The provider's answer to `body`, sent to the gateway's `route`, in that route's shape.
+        `max_output_tokens` is what the model table states. Raises ProviderFailure, and
+        RequestRefused before anything is sent."""
+
+    async def _post(
+        self,
+        *,
+        route: str,
+        content: bytes,
+        correlation_id: str,
+        api_headers: dict[str, str] | None = None,
+    ) -> httpx.Response:
+        timeout = self._settings.upstream_timeout_seconds
+        try:
+            return await self._client.post(
+                provider_url(self._provider_settings.base_url, route),
+                content=content,
+                headers=build_provider_headers(
+                    provider_api_key=self._provider_settings.api_key,
+                    correlation_id=correlation_id,
+                )
+                | (api_headers or {}),
+                timeout=httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT_SECONDS, timeout)),
+            )
+        except httpx.ConnectTimeout as exc:
+            raise ProviderFailure(UPSTREAM_NETWORK_ERROR, 502) from exc
+        except httpx.TimeoutException as exc:
+            raise ProviderFailure(UPSTREAM_TIMEOUT, 504) from exc
+        except httpx.RequestError as exc:
+            raise ProviderFailure(UPSTREAM_NETWORK_ERROR, 502) from exc
+
+
+class OpenAICompatibleProvider(Provider):
     async def chat_completions(
         self,
         *,
@@ -158,25 +224,14 @@ class OpenAICompatibleProvider:
         route: str,
         body: dict[str, Any],
         correlation_id: str,
+        max_output_tokens: int | None = None,
     ) -> ProviderResult:
-        timeout = self._settings.upstream_timeout_seconds
-        try:
-            response = await self._client.post(
-                provider_url(self._provider_settings.base_url, route),
-                content=write_json(body),
-                headers=build_provider_headers(
-                    provider_api_key=self._provider_settings.api_key,
-                    correlation_id=correlation_id,
-                ),
-                timeout=httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT_SECONDS, timeout)),
-            )
-        except httpx.ConnectTimeout as exc:
-            raise ProviderFailure(UPSTREAM_NETWORK_ERROR, 502) from exc
-        except httpx.TimeoutException as exc:
-            raise ProviderFailure(UPSTREAM_TIMEOUT, 504) from exc
-        except httpx.RequestError as exc:
-            raise ProviderFailure(UPSTREAM_NETWORK_ERROR, 502) from exc
-
+        if route == CHAT_COMPLETIONS_ROUTE:
+            # A conversation may have begun with a Claude model (#128).
+            body = without_own_reasoning_details(body)
+        response = await self._post(
+            route=route, content=write_json(body), correlation_id=correlation_id
+        )
         try:
             response_body = sanitize_provider_json(
                 read_json(response.content), settings=self._settings

@@ -3,8 +3,9 @@
 팀 내부용 LLM Auth Gateway(LAG)는 Provider 원본 secret을 gateway 런타임에만 두고,
 개발자/애플리케이션에는 owner/team 범위의 gateway-issued secret만 발급합니다. MVP는
 OpenAI 호환 `POST /v1/chat/completions` / `POST /v1/responses` 비스트리밍 프록시, 기본 30일 TTL(관리자 발급은 1~365일)을 갖는 Redis 기반
-gateway key lifecycle 기록, 그리고 `/admin/usage` 운영 조회면을 검증합니다. OpenAI 호환 Provider는 몇 곳이든
-연결할 수 있고, 호출자에게 제공할 모델은 운영자가 재시작 없이 더합니다([모델 관리](#모델-관리)). 개발자가 자기 key를 발급·폐기하는
+gateway key lifecycle 기록, 그리고 `/admin/usage` 운영 조회면을 검증합니다. OpenAI 호환 서비스와 Claude API를 몇 곳이든
+연결할 수 있고, 호출자에게 제공할 모델은 운영자가 재시작 없이 더합니다([모델 관리](#모델-관리)). 호출자는 Claude 모델도 같은
+`/v1/chat/completions`로 부릅니다([Claude 모델을 부를 때](#claude-모델을-부를-때)). 개발자가 자기 key를 발급·폐기하는
 콘솔(`/console`)과, 별도 프로세스인 관리자용 웹 화면([관리 앱](#관리-앱))도 이 저장소에 있습니다. Runtime-vault는
 별도 shared component인 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 external bootstrap only로 담당하며,
 LAG 프로세스는 계속 env-only consumer로 유지합니다.
@@ -51,8 +52,9 @@ pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실�
 
 | 변수 | 필수 | 기본값 | 목적 |
 |---|---|---|---|
-| `LAG_PROVIDERS__<NAME>__BASE_URL` | 하나 이상 | — | OpenAI 호환 Provider 한 곳의 base URL. **LAG가 여기에 `/v1/...` 라우트를 직접 덧붙입니다**([Provider 연결](#provider-연결)) |
+| `LAG_PROVIDERS__<NAME>__BASE_URL` | 하나 이상 | — | Provider 한 곳의 base URL. **LAG가 여기에 `/v1/...` 라우트를 직접 덧붙입니다**([Provider 연결](#provider-연결)) |
 | `LAG_PROVIDERS__<NAME>__API_KEY` | 위와 한 쌍 | — | 그 Provider의 원본 secret. 공백, `"`, `\` 없는 ASCII 16자 이상. 클라이언트 예시에 넣지 않습니다. Azure OpenAI upstream이면 **Azure API key**입니다 |
+| `LAG_PROVIDERS__<NAME>__KIND` | 선택 | `openai-compatible` | 그 Provider의 API 종류. Claude API면 `anthropic`이고, 그 밖의 값이면 기동이 실패합니다 |
 | `LAG_REDIS_URL` | 조건부 | (빈 값) | 내부 Redis URL(단일 노드/개발용; `LAG_REDIS_CANDIDATES` 미주입 시 fallback) |
 | `LAG_REDIS_CANDIDATES` | 조건부 | (빈 값) | HA용 Redis 후보 URL 목록(공백 구분). 앱이 ROLE로 master를 판별해 접속하고 failover 시 재판별합니다. 설정 시 `LAG_REDIS_URL`보다 우선 |
 | `LAG_SECRET_PEPPER` | 필수 | — | gateway secret verifier용 HMAC pepper. 16자 이상 |
@@ -76,8 +78,9 @@ Redis 대상은 **`LAG_REDIS_CANDIDATES`와 `LAG_REDIS_URL` 중 최소 하나**�
 
 ### Provider 연결
 
-Provider마다 변수 두 개를 둡니다. OpenAI 호환 서비스면 무엇이든, 몇 곳이든 됩니다. Provider를 더하거나 바꾸면
-재시작해야 하고, 모델은 재시작 없이 더합니다([모델 관리](#모델-관리)).
+Provider마다 변수 두 개를 둡니다. OpenAI 호환 서비스면 무엇이든, 몇 곳이든 됩니다. Claude API는 변수가 하나 더
+있습니다([Claude API 연결](#claude-api-연결)). Provider를 더하거나 바꾸면 재시작해야 하고, 모델은 재시작 없이
+더합니다([모델 관리](#모델-관리)).
 
 ```bash
 export LAG_PROVIDERS__AZURE__BASE_URL="https://{resource}.openai.azure.com/openai/v1"
@@ -96,8 +99,10 @@ export LAG_PROVIDERS__MY_VLLM__API_KEY="$(openssl rand -hex 16)"   # 인증이 �
   못하므로 받지 않습니다. 인증이 없는 서버에는 위처럼 임의의 긴 문자열을 넣습니다.
 - 두 변수 중 하나가 없거나 규칙에 어긋나거나 Provider가 하나도 없으면 기동이 실패합니다. 오류는 어느 설정인지만
   말하고 값은 말하지 않습니다.
+- **동시 호출**: Provider 하나에 한꺼번에 나가는 요청은 100건까지이고, 그보다 많으면 줄을 섭니다. 줄에서
+  `LAG_UPSTREAM_TIMEOUT_SECONDS`가 지나면 `504 upstream_timeout`입니다.
 
-**`BASE_URL`은 LAG가 `/v1/chat/completions`·`/v1/responses` 라우트를 직접 덧붙이는 base**입니다.
+**`BASE_URL`은 LAG가 `/v1/chat/completions`·`/v1/responses`(Claude API면 `/v1/messages`) 라우트를 직접 덧붙이는 base**입니다.
 Azure OpenAI의 v1 surface를 upstream으로 쓰는 실배포는 placeholder 리소스명 기준으로
 `https://{resource}.openai.azure.com/openai/v1` 형태를 씁니다.
 
@@ -134,6 +139,25 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 그 계열은 **원리적으로 도달할 수 없습니다**. 현재 MVP 범위(`/v1/chat/completions`, `/v1/responses`)에는
 영향이 없습니다.
 
+#### Claude API 연결
+
+```bash
+export LAG_PROVIDERS__ANTHROPIC__KIND="anthropic"
+export LAG_PROVIDERS__ANTHROPIC__BASE_URL="https://api.anthropic.com"
+export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
+```
+
+- **`KIND`를 빠뜨리면 동작하는 것처럼 보입니다.** OpenAI 호환 서비스로 보고 부르는데, Claude API에도 시험용 호환 경로가 있어
+  답이 오기 때문입니다. 그 답에는 대화를 이어 갈 추론이 없고, `reasoning_effort`와 캐시도 듣지 않습니다. 모델을 더한 뒤 그
+  모델로 `POST /v1/responses`를 불러 `400 responses_unsupported`가 오면 맞게 연결된 것입니다.
+- **시간**: `LAG_UPSTREAM_TIMEOUT_SECONDS`를 600초보다 조금 짧게 잡습니다. 30초면 추론이 긴 답이 `504`로 끊깁니다. 요청에 최대
+  출력이 없을 때의 상한인 21,333 토큰을 다 쓰는 데 600초쯤 걸리고(초당 약 35 토큰으로 본 값), OpenAI SDK도 기본으로 600초를
+  기다립니다. 게이트웨이가 더 오래 기다리면 호출자가 먼저 포기하고 같은 요청을 다시 보냅니다. 게이트웨이 앞의 프록시는
+  게이트웨이보다 길게 기다려야 합니다. 이 값은 모든 Provider에 적용됩니다.
+- **모델**: [모델 표](#모델-관리)에 더할 때 `max_output_tokens`를 적습니다. 요청에 최대 출력이 없으면 이 값(21,333까지)을
+  보냅니다. 이미지 입력은 받지 않으므로 `features`에 `vision`은 적지 않습니다.
+- **되돌릴 때**: Claude를 모르는 이전 버전은 `KIND`가 있으면 기동하지 않습니다. 이 변수 셋을 먼저 지웁니다.
+
 자세한 secret 경계, 로컬 E2E 주입 절차, 운영 secret store 기준은
 [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md)에
 문서화되어 있습니다.
@@ -156,8 +180,8 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
 | `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `GET`·`POST /admin/models`, `POST /admin/models/edit`·`/stop`·`/resume`, `GET /admin/models/export`, `POST /admin/models/import` | admin bearer | 호출자에게 제공할 모델의 목록, 추가, 수정, 중지, 다시 제공, 내보내기, 가져오기입니다. [모델 관리](#모델-관리) 참조 |
-| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. 요청은 body의 `model`에 적힌 모델의 Provider 한 곳으로만 가고, 제공하지 않는 모델이면 어디에도 보내지 않고 `404 model_not_found`로 답합니다. 보내는 body에서 바꾸는 것은 `model` 하나입니다(그 Provider가 아는 이름으로). Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값과 JSON 객체의 필드 이름에 게이트웨이 자신의 비밀값(연결된 모든 Provider의 key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·402·403은 게이트웨이의 자격 증명, 결제, 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
-| `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
+| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. 요청은 body의 `model`에 적힌 모델의 Provider 한 곳으로만 가고, 제공하지 않는 모델이면 어디에도 보내지 않고 `404 model_not_found`로 답합니다. OpenAI 호환 Provider에는 body를 그대로 보냅니다. 바꾸는 것은 `model`(그 Provider가 아는 이름으로)과, 대화에 Claude의 답이 있을 때 거기 붙은 게이트웨이의 `reasoning_details` 항목을 빼는 것뿐입니다. Claude 모델이면 요청과 답을 Claude API의 형식과 서로 바꿉니다([Claude 모델을 부를 때](#claude-모델을-부를-때)). Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값과 JSON 객체의 필드 이름에 게이트웨이 자신의 비밀값(연결된 모든 Provider의 key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·402·403은 게이트웨이의 자격 증명, 결제, 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
+| `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. Claude 모델은 이 경로로 부를 수 없습니다(`400 responses_unsupported`). |
 | `GET /v1/models` | `Authorization: Bearer <gateway-issued-secret>` | 지금 제공하는 모델을 이름순으로, OpenAI list 형식으로 반환합니다. Provider의 목록을 프록시하지 않습니다. 인증 실패는 usage에 `action=models`로 기록되고 성공은 기록되지 않습니다. |
 | `/v1/*` 공통 | — | 모든 응답에 `x-request-id` 헤더, 모든 오류가 OpenAI 형식 envelope(`message`·`type`·`param`·`code` + `correlation_id`)입니다. 등록되지 않은 `/v1/*` 경로도 같은 envelope의 `404 not_found`입니다. [클라이언트 빠른 시작](#클라이언트-빠른-시작) 참조 |
 | `POST /admin/console/users` | admin bearer | 콘솔 계정을 만듭니다(`username`, `team` 필수). 임시 비밀번호(`temporary_password`)는 이 응답에서 한 번만 반환됩니다. |
@@ -189,6 +213,8 @@ export OPENAI_API_KEY="lag_sk_..."   # 개발자 콘솔(/console)에서 발급�
 - `OPENAI_API_KEY`는 Provider key가 아니라 **이 게이트웨이가 발급한 key**(`lag_sk_...`)입니다. 콘솔에서
   발급하며 30일 뒤 만료됩니다.
 - `model`에는 `GET /v1/models`가 돌려주는 이름을 넣습니다. 아래 예시의 `<model-name>`이 그 자리입니다.
+- Claude 모델이면 [Claude 모델을 부를 때](#claude-모델을-부를-때)도 읽으세요. 받지 않는 값이 있고, 대화를 이어 가는
+  법이 다릅니다. 아래 예시의 `client.responses`는 쓸 수 없습니다.
 
 **curl**
 
@@ -267,8 +293,10 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 ### 오류 형식
 
 `/v1/*`에서 게이트웨이가 내는 오류는 모두 OpenAI와 같은 모양에 `correlation_id`를 더한 것입니다.
-`type`과 `code`는 같은 값이고 `param`은 언제나 `null`입니다. `message`는 오류 종류마다 정해진 영어 한
-문장(이유와 다음 행동)이며 요청에서 온 값을 담지 않습니다. OpenAI SDK는 `message`를 예외 문자열에 넣으므로
+`type`과 `code`는 같은 값입니다. `param`은 요청의 어느 자리가 문제인지이고, `unsupported_parameter`와 게이트웨이가
+찾아낸 `reasoning_details_rejected`에만 있습니다. 나머지는 `null`입니다. `message`는 오류 종류마다 정해진 영어 한
+문장(이유와 다음 행동)이며 요청에서 온 값을 담지 않습니다. `unsupported_parameter`의 문장에만 그 자리의 이름과 고치는 법이
+들어갑니다. OpenAI SDK는 `message`를 예외 문자열에 넣으므로
 (openai-python 3.x 기준 `Error code: 400 - Streaming is not supported by this gateway: ...`, 이전 버전은
 오류 body 전체를 넣습니다) 예외만 보고 이유를 알 수 있습니다.
 
@@ -282,10 +310,13 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 | `streaming_unsupported` | 400 | `stream: true` 요청입니다. `stream: false`로 보내고, LangChain은 `disable_streaming=True` |
 | `invalid_request_body` | 422 (UTF-8이 아니면 400) | body가 게이트웨이가 읽을 수 있는 JSON 객체가 아닙니다. 만 겹 가까이 겹쳤거나, 4,300자리가 넘는 정수나 `1e999`처럼 범위를 넘는 숫자, `NaN`이 들어 있어도 같습니다 |
 | `model_not_found` | 404 | body에 `model`이 없거나, 이 게이트웨이가 제공하지 않는 이름입니다. Provider에는 보내지 않았습니다. `GET /v1/models`가 돌려주는 이름으로 고쳐 보내세요. 쓰던 이름이 그 목록에서 사라졌으면 운영자에게 알려 주세요 |
+| `unsupported_parameter` | 400 | 그 모델의 Provider가 받지 않는 필드나 값이 요청에 있습니다. Provider에는 보내지 않았습니다. 어느 자리이고 어떻게 고치는지는 `message`에 있고, 자리는 `param`에도 있습니다 |
+| `reasoning_details_rejected` | 400 | 대화에 든 `reasoning_details`가 그 앞의 메시지, system, 도구 정의와 맞지 않습니다. 앞의 내용을 받은 그대로 보내거나, 저장해 둔 기록까지 모든 assistant 메시지에서 `reasoning_details`를 빼고 보내세요 |
+| `responses_unsupported` | 400 | 그 모델은 `POST /v1/responses`로 부를 수 없습니다. `POST /v1/chat/completions`로 부르세요 |
 | `upstream_timeout` | 504 | Provider가 `LAG_UPSTREAM_TIMEOUT_SECONDS` 안에 답하지 않았습니다. 잠시 뒤 재시도 |
 | `upstream_network_error` | 502 | Provider에 닿지 못했습니다. 연결의 한 단계(TCP, TLS)가 5초(`LAG_UPSTREAM_TIMEOUT_SECONDS`가 더 짧으면 그 값) 안에 끝나지 않은 경우도 여기에 듭니다. 잠시 뒤 재시도 |
 | `upstream_auth_error` | 502 | Provider가 **게이트웨이의** 자격 증명, 결제, 접근을 거부했습니다(Provider의 401·402·403). 호출자의 key 문제가 아니므로 key를 다시 발급하지 말고 `x-request-id`를 운영자에게 알려 주세요 |
-| `invalid_provider_json` | Provider의 상태 코드 | Provider 응답이 게이트웨이가 읽을 수 있는 JSON 객체가 아닙니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
+| `invalid_provider_json` | Provider의 상태 코드(Claude 모델은 200 대신 502) | Provider 응답이 게이트웨이가 읽을 수 있는 JSON 객체가 아닙니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
 | `not_found` | 404 | 게이트웨이에 없는 경로입니다(`/v1/embeddings` 등). 서비스하는 것은 `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`뿐입니다 |
 | `method_not_allowed` | 405 | 그 경로가 받지 않는 메서드입니다. `Allow` 헤더를 보세요 |
 | `internal_error` | 500 | 게이트웨이 내부 오류입니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
@@ -295,10 +326,17 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 중지된 이름(또는 [읽을 수 없는 항목](#백업과-복구))이고, `provider_not_connected`면 제공 중인 모델이지만 그 Provider가 이 게이트웨이에 연결되어 있지 않은
 것입니다(이름이 바뀌었거나 빠졌습니다). 호출자에게는 둘을 구분해 알려 주지 않습니다.
 
-Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)는 상태 코드와 body를 **그대로** 전달합니다.
-그 body는 이 표가 아니라 Provider의 형식입니다. 401, 402, 403만 예외로, 위 표의 `upstream_auth_error`로 바꿔
-답하고 Provider의 body는 전달하지 않습니다. Provider가 준 상태 코드는 usage 이벤트의
-`provider_status_code`에 남습니다. 운영자는 그 값으로 원인을 나눠 봅니다 — 401은 Provider key나 endpoint, 402는 결제,
+Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)는 상태 코드를 그대로 전달합니다. body는 Provider의
+종류에 따라 다릅니다.
+
+- **OpenAI 호환 Provider**: body도 **그대로**입니다. 이 표가 아니라 Provider의 형식입니다.
+- **Claude**: 위의 모양에 담습니다. `message`와 `type`은 Provider가 쓴 것이고, `code`는 Provider가 준 세부 코드(없으면
+  `type`과 같은 값), `param`은 `null`입니다. `message`에 나오는 이름과 번호는 Claude API의 것입니다. `messages.2`는
+  Claude에 보낸 요청의 번호라 호출자가 보낸 `messages`의 번호와 다를 수 있습니다(이어진 user와 tool 메시지를 하나로
+  합쳐 보냅니다). 그 문구가 권하는 설정이 이 게이트웨이에는 없을 수도 있습니다.
+
+401, 402, 403만 예외로, 위 표의 `upstream_auth_error`로 바꿔 답하고 Provider의 body는 전달하지 않습니다. Provider가 준
+상태 코드는 usage 이벤트의 `provider_status_code`에 남습니다. 운영자는 그 값으로 원인을 나눠 봅니다 — 401은 Provider key나 endpoint, 402는 결제,
 403은 자격 증명이 유효해도 네트워크 규칙이나 리소스 정지로 접근이 막힌 경우일 수 있습니다.
 
 ### `x-request-id`와 재시도
@@ -326,14 +364,164 @@ Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)�
 {"object": "list", "data": [{"id": "demo-small", "object": "model", "created": 0, "owned_by": "llm-auth-gateway", "max_output_tokens": 8000, "features": ["tools"]}]}
 ```
 
-- `max_output_tokens`와 `features`는 운영자가 적어 둔 모델에만 있습니다. 알려 주기만 할 뿐 게이트웨이가 요청을
-  막지는 않습니다. 가격과 Provider는 담지 않습니다.
+- `max_output_tokens`와 `features`는 운영자가 적어 둔 모델에만 있습니다. 알려 주는 값이고, 게이트웨이가 이 값으로 요청을
+  막지는 않습니다. Claude 모델에서는 `max_output_tokens`가 기본값으로도 쓰입니다. 요청에 최대 출력
+  (`max_completion_tokens`나 `max_tokens`)이 없으면 이 값과 21,333 가운데 작은 쪽을, 이 값이 없으면 21,333을 보냅니다.
+  가격과 Provider는 담지 않습니다.
 - upstream의 `/v1/models`를 프록시하지 않습니다. Azure v1 목록은 deployment 이름이 아니라 base model
   전체라 이 게이트웨이로 쓸 수 없는 이름이 섞이기 때문입니다.
 - 인증 실패는 프록시 라우트와 똑같이 usage에 `action=models`, `result=auth_failure` 쌍(attempt·outcome)으로
   기록됩니다. 그래서 폐기·만료·위조된 key로 이 경로를 두드린 흔적은 프록시 경로와 똑같이 남습니다.
   성공 호출은 Provider에 닿지 않으므로 기록하지 않습니다 — 따라서 **아직 유효한** key로 이 경로를 부른 일은
   usage에 남지 않습니다. 인증된 요청이 본문 오류(`invalid_request_body`)로 끝날 때와 같은 한계입니다.
+
+### Claude 모델을 부를 때
+
+주소, key, 요청과 답의 형식은 다른 모델과 같습니다. 다른 점은 아래 네 가지입니다. `POST /v1/chat/completions`로만 부를 수
+있고, `/v1/responses`는 `400 responses_unsupported`입니다. 어느 모델이 Claude인지는 `GET /v1/models`에 나오지 않으므로
+모르면 운영자에게 물어보세요.
+
+#### 1. assistant 메시지를 받은 그대로 돌려보냅니다
+
+Claude의 추론은 assistant 메시지의 `reasoning_details`에 담겨 옵니다(없는 답도 있습니다). 게이트웨이만 쓰는 값이고 형식은
+예고 없이 바뀔 수 있으니, 풀어 보거나 고치지 말고 받은 메시지를 통째로 대화에 넣으면 됩니다.
+
+```python
+import json
+
+from openai import OpenAI
+
+client = OpenAI()
+tools = [
+    {
+        "type": "function",
+        "function": {
+            "name": "get_weather",
+            "description": "도시의 지금 날씨",
+            "parameters": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        },
+    }
+]
+
+
+def get_weather(city: str) -> str:
+    return f"{city}: 맑음, 21도"
+
+
+messages = [{"role": "user", "content": "서울과 부산 중 어디가 더 따뜻해?"}]
+while True:
+    completion = client.chat.completions.create(
+        model="<model-name>", messages=messages, tools=tools
+    )
+    message = completion.choices[0].message
+    messages.append(message)  # 새로 만들지 않고 받은 객체 그대로
+    if not message.tool_calls:
+        break
+    for call in message.tool_calls:
+        result = get_weather(**json.loads(call.function.arguments))
+        messages.append({"role": "tool", "tool_call_id": call.id, "content": result})
+print(message.content)
+```
+
+- 대화를 저장할 때는 `reasoning_details`도 함께 저장합니다. `message.model_dump()`에 들어 있습니다.
+- **앞에 보낸 메시지, system, 도구 정의를 바꾸지 마세요.** 추론은 그 앞의 내용에 묶여 있습니다. 바꾸면 모델에 따라
+  `400 reasoning_details_rejected`가 나거나, 오류 없이 낡은 추론을 그대로 쓰고 비용도 듭니다. system에 넣은 날짜가 바뀌거나,
+  길어진 대화의 앞을 잘라 낼 때 흔히 생깁니다.
+- 바꿔야 하거나 이미 `400 reasoning_details_rejected`가 났으면, 저장해 둔 것까지
+  모든 assistant 메시지에서 `reasoning_details`를 지웁니다. 대화는 이어지고 그때까지의 추론만 잃습니다.
+- 모든 메시지에서 필드를 잃으면 오류가 나지 않습니다. 답이 나빠질 수 있을 뿐이라 알아채기 어렵습니다. 어떤 클라이언트가
+  잃는지는 아래 표에 있습니다.
+- 중간의 메시지에서만 잃으면 `400 reasoning_details_rejected`가 날 수 있습니다. 모두 남기거나 모두 뺍니다.
+- 대화 중에 모델을 다른 Provider의 것으로 바꿔도 됩니다. 게이트웨이가 자기 항목을 빼고 보냅니다.
+
+| 대화에 넣는 것 | `reasoning_details` |
+|---|---|
+| OpenAI SDK(Python, Node)가 준 메시지 객체. Python은 `.model_dump()`한 것도 | 남습니다 |
+| OpenAI SDK의 답에서 `role`, `content`, `tool_calls`만 골라 다시 만든 메시지 | **잃습니다** |
+| Vercel AI SDK와 `@openrouter/ai-sdk-provider`의 `response.messages` | 남습니다 |
+| Vercel AI SDK와 `@ai-sdk/openai-compatible`이나 `@ai-sdk/openai`의 `response.messages` | **잃습니다** |
+
+위 표는 가짜 Claude API를 연결한 게이트웨이로 확인했습니다(openai-python 3.76.1, openai-node 7.82.1, `ai` 7.1.21,
+`@openrouter/ai-sdk-provider` 3.1.0, `@ai-sdk/openai-compatible` 3.0.112, `@ai-sdk/openai` 4.0.145). LangChain
+`ChatOpenAI`는 시험하지 않았습니다. LiteLLM 문서는 받은 메시지를 그대로 돌려보내게 할 수 없다고 설명하니, 도구를 여러 번
+쓰는 대화라면 필드가 남는지 먼저 확인하세요.
+
+#### 2. 받지 않는 값은 이름을 대고 거절합니다
+
+Claude가 들어주지 못하는 필드나 값은 보내지 않고 `400 unsupported_parameter`로 답합니다. 어느 필드인지는 오류 문장과
+`param`에 있습니다. `null`은 보내지 않은 것과 같습니다.
+
+| 필드 | 받는 값 |
+|---|---|
+| `max_completion_tokens`, `max_tokens` | 정수. 둘 다 보내면 값이 같아야 합니다. 추론에 쓴 토큰도 이 한도에 듭니다 |
+| `stop`, `tools`, `parallel_tool_calls` | OpenAI 형식 그대로. 도구는 `function`만 |
+| `tool_choice` | `auto`, `none`, `required`, 함수 하나 지정 |
+| `reasoning_effort` | `low`, `medium`, `high`, `xhigh`, `max`, 그리고 추론을 끄는 `none`. `minimal`은 받지 않습니다. 도구를 주고받는 중에 `none`으로 바꾸거나 되돌리지 마세요. 오류 없이 그 차례의 추론이 빠집니다 |
+| `response_format` | `text`, 그리고 `schema`가 있는 `json_schema`. `json_object`는 받지 않습니다. Claude는 schema 없이 JSON만 쓰게 할 수 없습니다. schema의 조건은 표 아래에 있습니다 |
+| `temperature`, `top_p`, `n` | `1` |
+| `presence_penalty`, `frequency_penalty` | `0` |
+| `logprobs`, `store`, `stream` | `false` |
+| `logit_bias`, `modalities`, `verbosity` | `{}`, `["text"]`, `"medium"` |
+| `service_tier` | `"auto"`, `"default"` |
+| 메시지의 `content` | 글만. 이미지, 음성, 파일은 받지 않습니다 |
+| 그 밖의 모든 필드(`seed`, `top_logprobs`, `functions`, user와 system 메시지의 `name` 등) | 없음 |
+
+**`json_schema`의 schema**는 고치지 않고 그대로 보냅니다. 아래에 어긋나면 어느 Claude 모델이든 Provider의 400입니다.
+`strict: true`인 도구의 `parameters`도 같습니다.
+
+- 모든 객체에 `"additionalProperties": false`가 있어야 합니다.
+- OpenAI의 strict에서는 되지만 여기서는 안 됩니다: 숫자의 범위(`minimum`, `maximum`, `multipleOf`), 배열의
+  길이(`maxItems`, 2 이상의 `minItems`), 재귀 `$ref`.
+
+모델이나 키워드에 따라 다른 것도 있습니다.
+
+- `nullable`처럼 JSON Schema에 없는 키워드는 최신 모델에서 400입니다. `"type": ["string", "null"]`처럼 적습니다.
+- `minLength`와 `maxLength`는 400이 나지 않지만 답의 길이를 제한하지도 않습니다. 길이는 직접 확인하세요.
+
+아래는 **말없이 받고 Claude에 보내지 않습니다.** 답의 뜻을 바꾸지 않는 것들입니다.
+
+- 꼬리표인 `user`, `safety_identifier`, `prompt_cache_key`, `metadata`
+- 이름표인 `json_schema`의 `name`, tool 메시지의 `name`
+- `json_schema`의 `strict`. Claude는 이 값과 상관없이 답을 schema에 맞춥니다
+- `tools` 없이, 또는 `tool_choice: "none"`과 함께 보낸 `parallel_tool_calls: false`. 부를 도구가 없어 뜻이 없습니다
+- user, system, tool 메시지의 빈 글과 assistant 메시지의 공백뿐인 글
+- 돌려보낸 `arguments`에 같은 key가 두 번 있을 때 앞쪽 값. `arguments`는 JSON 객체여야 하고, 빈 문자열은 `{}`로 봅니다.
+  깨진 것이 기록에 있으면 400이니 그 호출과 결과를 함께 뺍니다
+- assistant 메시지와 그 `tool_calls` 안의 모르는 필드. 다른 모델이 쓴 기록도 이어 갈 수 있게 하기 위함입니다
+
+모델마다 다른 것(추론 단계, 추론 끄기, 도구를 꼭 부르게 하는 `tool_choice`, assistant 메시지로 끝나는 대화)은
+게이트웨이가 막지 않습니다. 안 되는 모델이면 Provider의 400이 옵니다.
+
+스스로 추론하지 않는 이전 모델도 있습니다. 그런 모델의 추론은 게이트웨이로는 켤 수 없습니다. `reasoning_effort`를 보내도
+켜지지 않습니다.
+
+#### 3. system 메시지는 맨 앞에 둡니다
+
+맨 앞의 system(`developer`도 같습니다)은 모든 모델이 받습니다. 대화 중간의 것은 그다음 답이 나오기 전까지의 user와 tool
+메시지 뒤로 옮겨 보냅니다. 여기에는 두 가지 한계가 있습니다.
+
+- 대화 중간의 system을 받지 않는 모델이 있습니다. Provider의 400이 옵니다.
+- 도구 결과 바로 뒤의 system을 무시하는 모델이 있습니다. 오류는 없습니다.
+
+#### 4. 답이 어떻게 끝났는지 봅니다
+
+| `finish_reason` | 뜻과 할 일 |
+|---|---|
+| `stop`, `tool_calls` | 완성된 답 |
+| `length` | 완성되지 않은 답입니다. 최대 출력이나 문맥의 한도에 닿았거나, `json_schema` 또는 `strict: true`인 도구의 schema에 맞추지 못했습니다. `content`가 비어 있을 수 있고, JSON으로 읽으면 안 됩니다. 한도에 닿은 답에는 쓰다 만 마지막 도구 호출이 빠져 있고, 그 밖의 답에는 도구 호출이 하나도 남지 않습니다 |
+| `content_filter` | Claude가 거절했습니다. `content`는 `null`이고 설명은 `message.refusal`에 있습니다. 그 질문과 답을 대화에서 빼세요. 남겨 두면 다음 질문도 거절되기 쉽습니다 |
+
+- **시간**: 추론이 긴 답은 몇 분이 걸립니다. 클라이언트의 대기 시간(OpenAI SDK는 600초)을 줄이지 마세요. SDK는 시간
+  초과(504)와 끊긴 연결에 같은 요청을 기본 두 번 더 보내므로, 긴 답을 부를 때는 `OpenAI(max_retries=0)`으로 끕니다.
+  그러면 한도 초과(429)와 과부하(529)도 SDK가 다시 보내지 않으니, `retry-after`를 보고 직접 다시 보내세요.
+- **`usage`**: `prompt_tokens`는 입력 전체이고, 그 가운데 캐시에서 읽은 것이 `cached_tokens`, 캐시에 쓴 것이
+  `cache_write_tokens`입니다. `completion_tokens`에는 추론에 쓴 `reasoning_tokens`가 들어 있습니다.
+- **캐시**: 게이트웨이가 언제나 켭니다. 같은 앞부분을 5분 안에 다시 보내면 입력 비용이 크게 줄고, 한 번뿐인 호출은 조금
+  늘어납니다.
 
 ## 모델 관리
 
@@ -346,7 +534,7 @@ Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)�
 | `name` | 필수 | 호출자가 쓰는 이름. 공백 없는 출력 가능한 ASCII 1~200자이고 대소문자를 구분합니다. 나중에 바꿀 수 없습니다 |
 | `provider` | 필수 | 연결된 Provider의 이름([Provider 연결](#provider-연결)) |
 | `provider_model` | 필수 | 그 Provider가 아는 이름. Azure면 deployment 이름입니다. 글자 규칙은 `name`과 같습니다 |
-| `max_output_tokens`, `features` | 선택 | `GET /v1/models`로 호출자에게 알려 줄 내용. 1 이상 1,000,000,000 이하의 정수와, `tools`·`json_schema`·`vision`·`reasoning` 가운데 해당하는 것의 목록 |
+| `max_output_tokens`, `features` | 선택 | `GET /v1/models`로 호출자에게 알려 줄 내용. 1 이상 1,000,000,000 이하의 정수와, `tools`·`json_schema`·`vision`·`reasoning` 가운데 해당하는 것의 목록. Claude 모델은 요청에 최대 출력이 없으면 `max_output_tokens`(21,333까지)를 보냅니다 |
 | `price` | 선택 | 가격 한 줄. 아래 [가격](#가격) |
 
 모든 변경은 누가 무엇을 어떻게 바꿨는지(`changes`)와 함께 `model_lifecycle` 이벤트로 남습니다
@@ -402,7 +590,7 @@ curl -sS "$LAG_URL/admin/models" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" -d 
 ```
 
 **더한 뒤에는 자기 key로 한 번 불러 보세요.** 게이트웨이는 `provider_model`이 맞는지 확인하지 않습니다. 이름이
-틀렸으면 Provider의 오류가 그대로 오고, Provider가 key를 거부하면 `502 upstream_auth_error`가 옵니다.
+틀렸으면 Provider의 오류가 오고, Provider가 key를 거부하면 `502 upstream_auth_error`가 옵니다.
 
 ```bash
 curl -sS "$LAG_URL/v1/chat/completions" -H "Authorization: Bearer <gateway-issued-secret>" \
@@ -738,11 +926,11 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 - Gateway key lifecycle authority는 durable Redis metadata입니다. 기본 TTL은 약 30일(admin 발급 시 기간 지정 가능 — 범위는 [API 요약](#api-요약))이며, issue/reissue/revoke 이후 상태가 admin metadata에 그대로 남아야 합니다.
 - Redis는 MVP의 내부 vault-like registry입니다. 운영에서는 private network, ACL/TLS, backup/dump 접근통제가 필요합니다.
 - Shared runtime-vault Phase 1은 [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault)가 담당하는 external bootstrap utility입니다. 같은 Redis deployment를 쓰더라도 `runtime_vault` namespace와 별도 ACL user를 사용하며, LAG는 그 API/UI/auth surface를 호스팅하지 않습니다.
-- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, 한 모델을 여러 Provider에 나누거나 다른 Provider로 넘기는 라우팅, OpenAI 호환이 아닌 Provider, 운영 dashboard(Grafana·`wmah-ops-console` 소관), in-app sentinel logic.
+- MVP 비범위: SSO/OAuth/RBAC, content filtering, KMS/Vault/HA, streaming(chat completions·Responses SSE 모두), stored-response 조회/삭제 표면(`GET`/`DELETE /v1/responses/{response_id}`), 자동 retry, 한 모델을 여러 Provider에 나누거나 다른 Provider로 넘기는 라우팅, OpenAI 호환 서비스와 Claude API가 아닌 Provider, Claude 모델의 이미지 입력, 운영 dashboard(Grafana·`wmah-ops-console` 소관), in-app sentinel logic.
 - **관리자용 웹 화면은 범위 안입니다**(#62 결정으로 이전의 비범위를 번복). 게이트웨이와 별도 프로세스인 [관리 앱](#관리-앱)이며, `/admin/*` bearer 경로(`curl` + `LAG_ADMIN_TOKEN`)도 그대로 둡니다. **개발자 셀프서비스 콘솔**(`/console`)은 또 다른 별개의 화면입니다: 개발자가 자기 계정으로 로그인해 **자기 키만** 발급·폐기하는 화면이고, 관리자 기능은 노출하지 않습니다.
 - 콘솔에는 **자기 비밀번호 변경 폼**도 있습니다(`POST /console/password`). 관리자가 발급한 임시 비밀번호를 받은 개발자가 `curl` 없이 화면에서 바로 바꿀 수 있습니다. 변경이 성공하면 `auth_epoch`가 재발급되어 **그 사용자의 모든 세션이 즉시 무효화**되므로(변경을 수행한 탭 포함), 화면은 로그인 폼으로 되돌아가 그 이유와 함께 새 비밀번호로 다시 로그인하도록 안내합니다. 비밀번호 정책(최소 12자·최대 1024자)은 `schemas.py`의 `CONSOLE_PASSWORD_MIN_LENGTH` / `CONSOLE_PASSWORD_MAX_LENGTH` 한 곳에서 나오며 폼도 같은 값을 렌더링하므로, 화면이 서버가 강제하지 않는 정책을 약속할 수 없습니다.
 - 콘솔의 **로그아웃**은 `POST /console/logout`이 2xx로 답할 때만 페이지를 새로 불러옵니다(#83). 누르는 순간 화면의 1회성 secret과 드러낸 비밀번호를 지우고, 그 전에 나간 요청의 응답은 무엇도 화면에 쓰지 못하게 하며, 요청 동안 버튼을 막고 「로그아웃하는 중입니다.」를 알립니다. 거절되거나 응답이 없으면 서버 session이 살아 있을 수 있으므로 로그인 화면으로 가지 않고 로그인한 화면을 유지한 채 「로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요.」를 알리고 버튼을 돌려줍니다. 이때 key 목록을 다시 읽습니다 — 로그아웃 전에 나간 응답(폐기 성공, 방금 발급한 key 등)은 버려졌으므로 목록을 서버 상태에 맞추고, session이 이미 끝났다면 그 자리에서 로그인 화면으로 돌아갑니다.
-- `/v1/responses` 요청 body는 `model`을 그 Provider가 아는 이름으로 바꾸는 것 말고는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
+- `/v1/responses` 요청 body(Claude 모델은 받지 않습니다)는 `model`을 그 Provider가 아는 이름으로 바꾸는 것 말고는 검사/변형 없이 passthrough합니다. Responses API의 provider 측 저장(`store`, 기본 true)은 호출자 책임입니다.
 - 외부 Provider 자격 증명 없이 AC-7 완료를 주장하지 않습니다. Provider E2E blocker는 완료 보고와 별개로 유지합니다.
 
 ## 테스트 매트릭스
@@ -753,7 +941,8 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 | Unit | `uv run pytest tests/unit -q` |
 | Redis integration | `LAG_TEST_REQUIRE_REDIS=1 uv run pytest tests/integration -q` |
 | Security | `LAG_TEST_REQUIRE_REDIS=1 uv run pytest tests/security -q` |
-| Provider E2E | `uv run pytest tests/e2e -q` |
+| Provider E2E | `uv run pytest tests/e2e -q -rs` |
+| Claude 요청과 답의 모양(SDK 타입과 대조) | `uv run --with anthropic==2.25.0 --with openai==3.76.1 pytest tests/e2e/test_claude_shapes.py -q` |
 | 관리 앱 감사(PG) | `LAG_ADMIN_REQUIRE_PG=1 uv run pytest tests/integration -q` |
 | 관리 앱 UI | `cd admin-ui && npm ci && npm run build && npm test` |
 | 관리 앱 브라우저 E2E | `cd admin-ui && LAG_ADMIN_REQUIRE_E2E=1 npm run e2e` |
@@ -783,7 +972,8 @@ Enter 제출(이동 없음, 꾹 누른 Enter는 1건), 한 번에 하나인 발�
 PostgreSQL과 migration은 필요 없고 Docker·`uv`·Chromium만 있으면 됩니다. 없으면 SKIP하며,
 `LAG_CONSOLE_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다.
 
-실제 OpenAI 호환 Provider credential이 없으면 Provider E2E(AC-7)는 **BLOCKED**입니다.
+실제 OpenAI 호환 Provider credential이 없으면 Provider E2E(AC-7)는 **BLOCKED**입니다. Claude API의 실제 호출도
+key가 없으면 BLOCKED입니다([실행 방법](docs/operations/secret-boundary-and-e2e.md#claude-api-실제-호출)).
 BLOCKED는 PASSED가 아니며, 이 README는 streaming, 운영 dashboard,
 in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니다.
 

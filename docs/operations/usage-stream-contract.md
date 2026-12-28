@@ -38,11 +38,11 @@
 | 필드 | 주 사용 kind | 설명 |
 |---|---|---|
 | `model` | proxy·model_lifecycle | 요청 모델. 200자를 넘거나 NUL 문자가 든 값은 모델 이름일 수 없으므로 싣지 않는다. `model_lifecycle`에서는 바뀐 모델의 이름 |
-| `result` | proxy | 처리 결과: `success` \| `provider_error` \| `auth_failure` \| `unsupported_stream` \| `model_not_found` \| `upstream_timeout` \| `upstream_network_error` |
+| `result` | proxy | 처리 결과: `success` \| `provider_error` \| `auth_failure` \| `unsupported_stream` \| `model_not_found` \| `upstream_timeout` \| `upstream_network_error`, 그리고 provider의 API가 받을 수 없어 보내지 않은 요청(#128)의 `unsupported_parameter` \| `reasoning_details_rejected` \| `responses_unsupported`. `success`는 답을 받았다는 뜻이고, 그 답이 완성됐다는 뜻은 아니다(`error_category`) |
 | `http_status` | proxy | gateway 응답 상태 코드 (숫자의 str) |
-| `error_category` | proxy | 실패 분류. `result=model_not_found`(404)에서는 `model_not_found`(표에 없거나, 중지됐거나, 읽을 수 없는 이름) \| `provider_not_connected`(제공 중인 모델이지만 그 provider가 이 게이트웨이에 연결되어 있지 않음). 호출자는 둘을 구분할 수 없다 |
-| `provider_status_code` | proxy | provider 응답 상태 코드 |
-| `provider_usage` | proxy(성공) | provider 토큰 사용량 dict의 JSON 문자열 |
+| `error_category` | proxy | 실패의 분류, 또는 **성공한 이벤트에서 답이 완성되지 않은 까닭**(#128, 아래 「`error_category`의 뜻이 넓어짐」). 까닭은 Claude 모델의 답에만 있다: `max_tokens` \| `model_context_window_exceeded` \| `schema_enforcement_failed` \| `refusal`(종류를 알면 `refusal:<종류>`) \| provider가 새로 만든 값 \| `unknown_stop_reason`(값이 소문자, 숫자, `_`로 된 64자 이내가 아님). 보내지 않은 요청에서는 `result`와 같은 `unsupported_parameter` \| `reasoning_details_rejected` \| `responses_unsupported`. `result=provider_error`에서는 `upstream_auth_error`, `invalid_provider_json`(Claude의 답을 읽을 수 없음), `reasoning_details_rejected`(대화의 앞이 바뀌었다고 Claude가 거절함)이고, 그 밖의 Claude 오류에는 provider가 준 `error_code`가 있으면(소문자, 숫자, `_`로 된 64자 이내) 그 값이다. 같은 429라도 `enforced_spend_limit_reached`는 월 지출 한도라 운영자가 풀어야 하고, 값이 없는 것은 대개 기다리면 된다. OpenAI 호환 provider의 오류에는 401·402·403 말고는 싣지 않는다. `result=model_not_found`(404)에서는 `model_not_found`(표에 없거나, 중지됐거나, 읽을 수 없는 이름) \| `provider_not_connected`(제공 중인 모델이지만 그 provider가 이 게이트웨이에 연결되어 있지 않음). 호출자는 둘을 구분할 수 없다 |
+| `provider_status_code` | proxy | provider 응답 상태 코드. 호출자가 다른 코드를 받았으면 `http_status`와 다르다: provider의 401·402·403과 Claude의 읽을 수 없는 답은 `http_status`가 502다 |
+| `provider_usage` | proxy(성공) | provider 토큰 사용량 dict의 JSON 문자열. Claude 모델이면 provider의 원본이 아니라 호출자가 받은 OpenAI 모양이다(#128): `prompt_tokens`(캐시에서 읽고 쓴 것 포함), `completion_tokens`, `total_tokens`, `prompt_tokens_details`의 `cached_tokens`·`cache_write_tokens`, `completion_tokens_details`의 `reasoning_tokens`. 거절된 답에도 있으나, 과금되었다는 뜻은 아니다 |
 | `actor` | lifecycle | 수행 주체 dict `{kind, id}`의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`). `kind`: `bootstrap_admin_bearer`(`/admin/*` bearer, id 고정 `bootstrap_admin`) \| `console_user`(개발자 콘솔, id=username) \| `admin_ui`(관리 앱 운영자, id=운영자명 — #62) \| `gateway_start`(게이트웨이 시작 때 빈 모델 표를 채움, id 고정 `LAG_MODELS` — #127). 값 추가 근거는 아래 「actor.kind 값 추가」 |
 | `action` | lifecycle·proxy | 행위 (`issue`/`revoke`/`supersede`/`responses`/`models` 등; lifecycle 필수) |
 | `status_after` | lifecycle | 행위 이후 키 상태 (lifecycle 필수) |
@@ -177,6 +177,23 @@ append 가 실패한 이벤트는 stream 에 없으므로 PG 에도 없다. 그 
 | **이 레포** | **같이 넓혔다** | `usage.py`(`UsageEventKind`·`_normalize_event` 분기), `schemas.py`(`UsageEventKind`·`AuditActor.kind`·응답 union). 관리 앱의 감사 조회는 `provider`와 `changes`를 `raw`에서 읽는다(`admin_app/audit_pg.py` `RAW_EVENT_COLUMNS`) |
 
 **코드를 되돌릴 때**: 이전 코드의 `/admin/usage`는 모르는 kind가 하나라도 응답에 들면 전체가 실패한다. 되돌린 뒤 `model_lifecycle` 이벤트가 stream에서 트림될 때까지(기본 7일)는 `event_kind=proxy_usage`나 `admin_lifecycle`로 조회한다.
+
+### `error_category`의 뜻이 넓어짐 (2026-12-28 재측정, #128)
+
+Claude 모델이 들어오면서 필드는 그대로(29종)이고 값의 뜻이 바뀐다. 의미 변경이므로 읽는 쪽을 모두 origin/dev(wmah-data `faf4863` · wmah-ops-console `3c68089` · wmah-infra `441ee17`)에서 다시 쟀다. **`wmah-data`에 먼저 들어가야 할 변경은 없다.**
+
+- `error_category`가 처음으로 `result=success`인 이벤트에 실린다. **「`error_category`가 있으면 실패」로 읽으면 안 된다.** 실패는 `result`로 가린다.
+- Claude의 오류에 provider가 준 `error_code`가 실린다. **값의 목록은 닫혀 있지 않다**: provider가 언제든 새 값을 더한다.
+- `result`에 값 셋이 는다. 보내지 않은 요청이라 `provider`와 `provider_status_code`가 없다.
+- `provider_status_code`가 200인데 `result=provider_error`, `http_status=502`인 이벤트가 생긴다.
+
+| 축 | 결과 | 근거 |
+|---|---|---|
+| wmah-data sink | 무영향 | `result`·`error_category`는 화이트리스트 없는 승격 텍스트(`src/lag_usage_sink.py:88-89`, 공백만 아니면 그대로 `:273-275`), `provider_usage`는 dict 그대로 승격(`:95`) |
+| PG `lag_audit.usage_events` | 무영향 | `result text`·`error_category text`(`migration/V003__lag_audit_schema.sql:29,31`), `provider_usage jsonb`(`:33`). 값 CHECK 없음 |
+| ops-console read-model | 집계 불변, 이름은 원문 | `error_category`를 읽는 질의는 **마지막 성공 뒤의** outcome만 센다(`server/overview.ts:51-57`). 그래서 까닭이 실린 성공은 들어가지 않는다. 새 `result`는 한국어 이름이 없어 값 그대로 나온다(`:82`) |
+| Grafana / sql_exporter | 무영향 | `wmah-infra/observability`에 `lag_audit`·`usage_events`·`error_category` 참조 0건 |
+| **이 레포** | 무영향 | `schemas.py`의 `result`·`error_category`는 열린 문자열이다. 관리 화면은 `result`만 보고 실패를 표시하고(`admin-ui/src/lib/audit.ts` `isFailedProxyOutcome`), 토큰 합계는 `provider_usage`의 `total_tokens`를 더하므로(`admin_app/audit_pg.py`) Claude의 답도 든다 |
 
 ### actor.kind 값 추가 (`admin_ui`, 2026-10-10 실측, #63)
 

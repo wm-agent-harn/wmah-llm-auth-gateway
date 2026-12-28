@@ -274,6 +274,11 @@ def test_the_start_that_the_refusals_below_change_gets_as_far_as_redis() -> None
             id="key with a newline",
         ),
         pytest.param(
+            {"LAG_PROVIDERS__ALPHA__KIND": START_SENTINEL},
+            "providers.alpha.kind",
+            id="key as the kind",
+        ),
+        pytest.param(
             {"LAG_PROVIDERS__ALPHA__TOKEN": f"{START_SENTINEL}-in-an-unknown-field"},
             "providers.alpha.token",
             id="key in an unknown field",

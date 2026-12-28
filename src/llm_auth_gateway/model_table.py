@@ -15,7 +15,7 @@ A refusal is a ModelTableError, whose `code` is the `error` both APIs answer wit
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from decimal import Decimal
@@ -47,8 +47,6 @@ _LOGGER = logging.getLogger("llm_auth_gateway.audit")
 
 Feature = Literal["tools", "json_schema", "vision", "reasoning"]
 FEATURES: tuple[str, ...] = get_args(Feature)
-# The value of every provider in `{prefix}:providers`, until there is a second kind (#128).
-PROVIDER_KIND = "openai-compatible"
 
 MODEL_NAME_MAX_LENGTH = 200
 # Printable ASCII without spaces: no two names that only look the same.
@@ -483,11 +481,12 @@ class RedisModelStore:
                 except WatchError:
                     continue
 
-    async def publish_providers(self, names: Iterable[str]) -> None:
-        """Replace the list of connected providers. The gateway's to call, once it can serve."""
+    async def publish_providers(self, kinds: Mapping[str, str]) -> None:
+        """Replace the list of connected providers, each name with its kind. The gateway's to call,
+        once it can serve."""
         async with self._redis.pipeline(transaction=True) as pipe:
             pipe.delete(self.providers_key)
-            pipe.hset(self.providers_key, mapping=dict.fromkeys(names, PROVIDER_KIND))
+            pipe.hset(self.providers_key, mapping=dict(kinds))
             await pipe.execute()
 
     async def connected_providers(self) -> list[str]:

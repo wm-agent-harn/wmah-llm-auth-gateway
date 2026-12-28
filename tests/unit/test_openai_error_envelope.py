@@ -2,8 +2,8 @@
 
 The OpenAI SDKs parse `error.{message,type,param,code}` and put `message` into the exception
 text, so the message is what a developer reads first. These pin the shape, that every category
-the gateway answers has its own sentence, and that the sentence is a fixed string -- nothing of
-the request, and one sentence for every reason a key is refused.
+the gateway answers has its own sentence, and that the sentence is a fixed string -- of the
+request it repeats a field's name at most, and one sentence covers every reason a key is refused.
 """
 from __future__ import annotations
 
@@ -16,17 +16,22 @@ from llm_auth_gateway.openai_errors import (
     ERROR_MESSAGES,
     MODEL_NOT_FOUND,
     NOT_FOUND,
+    REASONING_DETAILS_REJECTED,
     STREAMING_UNSUPPORTED,
     UNAUTHORIZED,
+    UNSUPPORTED_PARAMETER,
     UPSTREAM_AUTH_ERROR,
+    field_name,
+    openai_error_body,
 )
 from llm_auth_gateway.routers.openai import MODELS_ROUTE, _error_response, router
 
 
 # Every category the gateway itself answers on /v1/*, read off the code paths: auth, streaming,
 # body parsing, the two provider failures, the provider refusing the gateway's credentials, a
-# non-JSON provider answer, routing's 404 and 405, a model that is not served, and an exception
-# nothing handled. The failover 503 keeps failover.py's own message.
+# non-JSON provider answer, routing's 404 and 405, a model that is not served, an exception
+# nothing handled, and the three refusals of a request that a provider's own API has no way to
+# take (#128). The failover 503 keeps failover.py's own message.
 V1_ERROR_TYPES = [
     "unauthorized",
     "streaming_unsupported",
@@ -39,6 +44,9 @@ V1_ERROR_TYPES = [
     "method_not_allowed",
     "model_not_found",
     "internal_error",
+    "unsupported_parameter",
+    "reasoning_details_rejected",
+    "responses_unsupported",
 ]
 OLD_UNIFORM_MESSAGE = "request rejected by LLM Auth Gateway"
 
@@ -78,13 +86,40 @@ def test_each_message_is_one_plain_english_sentence_with_a_reason_and_a_next_ste
     assert reason and next_step
 
 
-@pytest.mark.parametrize("error_type", V1_ERROR_TYPES)
-def test_code_equals_type_and_param_is_null_for_every_category(error_type: str) -> None:
+@pytest.mark.parametrize("error_type", [t for t in V1_ERROR_TYPES if t != UNSUPPORTED_PARAMETER])
+def test_code_equals_type_and_param_is_null_unless_a_place_is_given(error_type: str) -> None:
     error = json.loads(_error_response(400, error_type, "corr-1").body)["error"]
 
     assert error["type"] == error["code"] == error_type
     assert error["param"] is None
     assert error["message"] == ERROR_MESSAGES[error_type]
+
+
+def test_an_unsupported_parameter_is_named_and_its_value_is_not() -> None:
+    # openai-python shows only the message, so the name has to be in there too.
+    refused = {
+        name: openai_error_body(
+            UNSUPPORTED_PARAMETER, "corr-1", param=field_name(name), advice="leave it out"
+        )["error"]
+        for name in ("seed", "x" * 64, "x" * 65, "", "a b", "seed\n", "s\u00e9ed", '"} {param}')
+    }
+
+    named = {name: error["param"] for name, error in refused.items()}
+    assert named == dict.fromkeys(refused, "unknown field") | {"seed": "seed", "x" * 64: "x" * 64}
+    assert refused["seed"] == {
+        "message": 'This model does not accept the request\'s "seed" as sent: leave it out.',
+        "type": "unsupported_parameter",
+        "param": "seed",
+        "code": "unsupported_parameter",
+        "correlation_id": "corr-1",
+    }
+
+
+def test_refused_reasoning_details_can_say_where_they_are() -> None:
+    error = openai_error_body(REASONING_DETAILS_REJECTED, "corr-1", param="messages[2]")["error"]
+
+    assert error["param"] == "messages[2]"
+    assert error["message"] == ERROR_MESSAGES[REASONING_DETAILS_REJECTED]
 
 
 def test_the_streaming_message_says_to_send_stream_false_and_names_the_langchain_switch() -> None:

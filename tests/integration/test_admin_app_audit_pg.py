@@ -63,7 +63,15 @@ from llm_auth_gateway.admin_app.app import (
     LAST_USED_WAIT_SECONDS,
     ExportEndedEarly,
 )
+from llm_auth_gateway.claude_answer import chat_completion
 from llm_auth_gateway.usage import UsageEvent, UsageEventKind, UsageEventPhase
+from tests.claude_fake import answer
+from tests.conftest import (
+    UNUSED_PROVIDER_BASE_URL,
+    UNUSED_REDIS_KEY_PREFIX,
+    UNUSED_REDIS_URL,
+    make_settings,
+)
 from tests.integration.admin_app_harness import ALICE_PASSWORD, admin_settings, csrf, sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
@@ -344,6 +352,45 @@ def test_the_summary_counts_outcomes_and_tokens_per_key_and_per_owner(
         ],
     }
     assert audit_admin.get("/api/usage/summary", params=_period(by="team")).status_code == 422
+
+
+def test_the_summary_counts_a_claude_answers_tokens(audit_admin, lag_audit_dsn) -> None:
+    # What the gateway records of a Claude answer has the total an OpenAI one has; the Messages
+    # API gives none, and the tokens it read from or wrote to the cache beside its input.
+    completion = chat_completion(
+        json.dumps(
+            answer(
+                usage={
+                    "input_tokens": 10,
+                    "cache_creation_input_tokens": 20,
+                    "cache_read_input_tokens": 100,
+                    "output_tokens": 20,
+                    "output_tokens_details": {"thinking_tokens": 8},
+                }
+            )
+        ).encode(),
+        settings=make_settings(
+            redis_url=UNUSED_REDIS_URL,
+            redis_key_prefix=UNUSED_REDIS_KEY_PREFIX,
+            provider_base_url=UNUSED_PROVIDER_BASE_URL,
+        ),
+        created=0,
+    )
+    outcome = {"event_kind": "proxy_usage", "phase": "outcome", "result": "success", "kid": "k1"}
+    usages = [completion.body["usage"], {"total_tokens": 5}]
+    _seed(
+        lag_audit_dsn,
+        [
+            outcome | {"id": f"{n}-0", "occurred_at": _at(10), "provider_usage": usage}
+            for n, usage in enumerate(usages, start=1)
+        ],
+    )
+
+    summary = audit_admin.get("/api/usage/summary", params=_period(by="kid"))
+
+    assert summary.json()["rows"] == [
+        {"key": "k1", "requests": 2, "successes": 2, "total_tokens": 155}
+    ]
 
 
 BIGINT_MAX = 2**63 - 1

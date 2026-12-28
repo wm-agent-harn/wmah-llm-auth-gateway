@@ -14,6 +14,7 @@ from fastapi.responses import JSONResponse, Response
 from redis.exceptions import ConnectionError as RedisConnectionError, ReadOnlyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from llm_auth_gateway.claude_provider import AnthropicProvider
 from llm_auth_gateway.config import Settings, load_settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
@@ -26,7 +27,7 @@ from llm_auth_gateway.model_table import (
     ModelTableNotEmptyError,
     RedisModelStore,
 )
-from llm_auth_gateway.provider import OpenAICompatibleProvider
+from llm_auth_gateway.provider import OpenAICompatibleProvider, Provider
 from llm_auth_gateway.redis_master import MasterAwareRedis, default_redis_client_factory
 from llm_auth_gateway.routers import admin, admin_console, admin_models, console, openai
 from llm_auth_gateway.usage import ModelLifecycleAction, RedisUsageStore
@@ -100,7 +101,7 @@ async def _start_model_table(settings: Settings, store: RedisModelStore) -> None
 
     # Last, when nothing can stop the start any more: the admin app takes a model for every
     # provider named here.
-    await store.publish_providers(connected)
+    await store.publish_providers({name: one.kind for name, one in connected.items()})
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -110,7 +111,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         configure_logging(secrets=resolved_settings.secret_values)
         redis_client = None
-        providers: dict[str, OpenAICompatibleProvider] = {}
+        providers: dict[str, Provider] = {}
         try:
             redis_client = MasterAwareRedis(
                 resolved_settings.redis_candidate_list,
@@ -123,7 +124,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             else:
                 _ = ping_result
             for name, provider_settings in resolved_settings.providers.items():
-                providers[name] = OpenAICompatibleProvider(
+                provider_class = (
+                    AnthropicProvider
+                    if provider_settings.kind == "anthropic"
+                    else OpenAICompatibleProvider
+                )
+                providers[name] = provider_class(
                     resolved_settings, provider_settings, httpx.AsyncClient(headers={})
                 )
             app.state.settings = resolved_settings

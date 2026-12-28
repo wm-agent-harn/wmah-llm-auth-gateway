@@ -13,7 +13,7 @@ def _finite(literal: str) -> float:
     return number
 
 
-def read_json(raw: bytes) -> Any:
+def read_json(raw: bytes | str) -> Any:
     """json.loads, with a ValueError for everything it cannot give back: also for a nesting too
     deep, and for 1e999, NaN and Infinity, which it would read and no JSON writer could write."""
     try:
