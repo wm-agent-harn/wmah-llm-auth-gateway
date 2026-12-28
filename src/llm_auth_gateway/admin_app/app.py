@@ -86,7 +86,7 @@ from llm_auth_gateway.console_sessions import (
     RedisUserLockout,
 )
 from llm_auth_gateway.logging import configure_logging
-from llm_auth_gateway.model_table import ModelTableError, RedisModelStore
+from llm_auth_gateway.model_table import ModelTableError, Price, RedisModelStore
 from llm_auth_gateway.redis_master import (
     MasterAwareRedis,
     NoRedisMasterError,
@@ -908,6 +908,13 @@ async def _started(stream: AsyncGenerator[str, None]) -> AsyncGenerator[str, Non
     return resumed()
 
 
+async def _prices(request: Request) -> dict[str, list[Price]]:
+    """The prices of every model that has one. Read for each summary, so that a price filled in
+    or corrected shows in the amounts at once; an entry that cannot be read has none."""
+    table = await request.app.state.model_store.table()
+    return {entry.name: entry.prices for entry in table.models if entry.prices}
+
+
 def _no_nul(*values: str | None) -> None:
     # PostgreSQL text cannot hold U+0000: refused here rather than met as a driver error.
     if any("\x00" in value for value in values if value is not None):
@@ -1090,7 +1097,9 @@ def _add_audit_routes(app: FastAPI) -> None:
         by: SummaryGroup = "kid",
     ) -> dict[str, Any]:
         since, until = _period(since, until)
-        return await request.app.state.audit.summary(by=by, since=since, until=until)
+        return await request.app.state.audit.summary(
+            by=by, since=since, until=until, prices=await _prices(request)
+        )
 
     @app.get(f"{API_PREFIX}/usage/latency")
     async def usage_latency(request: Request, since: datetime, until: datetime) -> dict[str, Any]:
@@ -1109,15 +1118,24 @@ def _add_audit_routes(app: FastAPI) -> None:
         by: SummaryGroup = "kid",
     ) -> Response:
         """Every row of /api/usage/summary for the same period and grouping, the ones it folds
-        too, as one CSV file. One statement: there is one row per group."""
+        too, as one CSV file. One statement: there is one row per group.
+
+        An amount has a column per currency, empty in a row that has none in it: a 0 there
+        would say that it was free."""
         since, until = _period(since, until)
         filename = _export_name(f"usage-by-{by}", since, until)
         async with _export_slot(request):
-            rows = await request.app.state.audit.summary_rows(
-                by=by, since=since, until=until, limit=None
+            groups, total = await request.app.state.audit.summary_rows(
+                by=by, since=since, until=until, limit=None, prices=await _prices(request)
             )
+        currencies = {f"cost_{currency}": currency for currency in total.cost.amounts()}
+        rows = [
+            {"key": group.key, **group.counts()}
+            | {name: group.cost.amounts().get(of) for name, of in currencies.items()}
+            for group in groups
+        ]
         return Response(
-            UTF8_BOM + csv_text(SUMMARY_COLUMNS, rows, header=True),
+            UTF8_BOM + csv_text((*SUMMARY_COLUMNS, *currencies), rows, header=True),
             media_type=CSV_MEDIA_TYPE,
             headers={"content-disposition": attachment(filename)},
         )
