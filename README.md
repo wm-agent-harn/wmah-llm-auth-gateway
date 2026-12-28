@@ -648,9 +648,13 @@ curl -sS "$LAG_URL/admin/models/resume" -H "Authorization: Bearer $LAG_ADMIN_TOK
 
 `price`는 토큰 1,000,000개당 금액입니다. 입력, 캐시된 입력, 출력 세 금액이 모두 있어야 하고, 0 이상
 1,000,000,000 이하에 소수점 아래 6자리까지입니다. 캐시된 입력의 가격이 따로 없는 Provider면 입력 금액을 그대로 다시
-적고, 아예 없는 금액(예: 출력 토큰이 없는 모델의 출력)은 `0`으로 적습니다. 지금은 기록만 하고 비용 계산에는 쓰지
-않습니다.
+적고, 아예 없는 금액(예: 출력 토큰이 없는 모델의 출력)은 `0`으로 적습니다. 관리 앱은 이 가격으로 사용량의
+[금액](#금액)을 계산합니다.
 
+- **캐시 쓰기** `cache_write_per_1m`은 선택입니다. Provider가 자기 캐시에 쓴 입력을 다른 단가로 과금하는 모델에
+  적습니다. 따로 과금하지 않는 모델은 입력과 같은 값을 적습니다. 비우면 캐시에 쓴 요청은 금액 대신 「단가 없음」으로
+  셉니다. 다른 단가로 대신 셈하면 틀린 금액이 표시 없이 나오기 때문입니다. 칸이 하나라서, 캐시를 보존하는 시간에
+  따라 쓰기 단가가 다른 모델은 구분하지 못합니다.
 - 가격은 `effective_from` 날짜의 **00:00 UTC**(한국 시각 09:00)부터 다음 줄의 날짜까지 적용됩니다. 반면 `provider`를
   바꾸는 수정은 바로 적용됩니다.
 - 새 가격은 수정으로 더하고, 이전 줄은 남습니다. 오늘(UTC)이나 그 뒤의 날짜로 더할 수 있고, 아직 시작하지 않은 줄은
@@ -675,6 +679,37 @@ curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN
 }'
 ```
 
+### 금액
+
+관리 앱의 사용량은 요청마다 Provider가 답에 적은 토큰 수에 그 모델의 단가를 곱합니다. **추정치이며 실제 청구액과 다를
+수 있습니다.**
+
+```
+금액 = ((입력 - 캐시된 입력 - 캐시 쓰기) × 입력 단가 + 캐시된 입력 × 캐시된 입력 단가
+        + 캐시 쓰기 × 캐시 쓰기 단가 + 출력 × 출력 단가) / 1,000,000
+
+예   단가 1.00 / 0.10 / 1.25 / 4.00에 입력 1,000(캐시된 입력 300, 캐시 쓰기 200), 출력 50
+     (500 × 1.00 + 300 × 0.10 + 200 × 1.25 + 50 × 4.00) / 1,000,000 = 0.00098
+```
+
+- **단가는 요청이 끝난 날(UTC)의 것**입니다. 금액은 저장하지 않고 볼 때마다 계산하므로, 가격을 바로잡으면 지난
+  금액도 바뀝니다. 이미 쓴 것의 금액을 보려면 첫 가격을 그 사용보다 앞선 날짜로 넣습니다.
+- **모르는 금액은 0으로 적지 않고** 빠진 요청의 수를 따로 셉니다. `0`은 단가가 0일 때만 나옵니다.
+
+  | 셈 | 뜻 |
+  |---|---|
+  | 단가 없음(`unpriced_requests`) | 토큰은 아는데 단가를 모릅니다. 표에 없거나 읽을 수 없는 모델, 가격이 없는 모델, 첫 가격보다 앞선 사용, 캐시에 썼는데 캐시 쓰기 단가가 빈 모델입니다 |
+  | 토큰 기록 없음(`unmeasured_requests`) | Provider가 400 미만으로 답했거나 시간 초과인데 토큰 수를 모릅니다. 과금됐을 수 있습니다 |
+
+- **어느 셈에도 들지 않는 것**: Provider의 답을 받다가 끊긴 요청(`upstream_network_error`)은 과금됐을 수 있지만
+  금액에도 두 셈에도 들지 않습니다. Provider가 토큰 수 없이 400 이상으로 답한 요청과 게이트웨이가 거절한 요청도
+  그렇습니다.
+- 토큰 수는 0 이상 12자리 이하의 정수만 믿습니다. 입력이 1 이상이고 출력이 적혀 있어야 셈하며, 캐시된 입력과 캐시
+  쓰기는 합쳐서 입력을 넘지 않게 자릅니다. 모델이 거절한 답도 토큰이 적혀 있으면 셈합니다.
+- 통화는 환산하지 않습니다. 단가의 통화마다 금액이 따로 나옵니다.
+
+모델마다 가격과 캐시 쓰기 단가를 채운 뒤, 관리 앱의 사용량을 모델별로 보면 「단가 없음」이 남은 모델이 보입니다.
+
 ### 백업과 복구
 
 모델 표는 Redis에만 있어서 Redis를 잃으면 key, 계정과 함께 사라집니다. **되살릴 수 있는 백업은 export 파일뿐이므로,
@@ -688,7 +723,7 @@ curl -fsS "$LAG_URL/admin/models/export" -H "Authorization: Bearer $LAG_ADMIN_TO
 **import**는 이 파일을 **빈 표에만** 되살립니다. 비어 있지 않으면 `409 model_table_not_empty`입니다. 파일 전체를 먼저
 검사해서 하나라도 틀리면 `422 invalid_model`로 모두 알려 주고 아무것도 쓰지 않습니다. 틀린 곳이 1,000개를 넘으면
 목록 대신 맞는 파일인지 묻습니다. 한 파일에 모델은 10,000개까지입니다. export한 게이트웨이와 **같은 버전이나 더 새
-버전**에만 넣을 수 있습니다. 연결되지 않은 Provider의 모델도 저장하되, 제공되지 않는 이름을 `not_served`로 알려 줍니다.
+버전**에만 넣을 수 있습니다(`cache_write_per_1m`을 쓴 모델이 없는 파일은 그 칸을 모르는 이전 버전도 받습니다). 연결되지 않은 Provider의 모델도 저장하되, 제공되지 않는 이름을 `not_served`로 알려 줍니다.
 
 ```bash
 curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOKEN" --data-binary @lag-models.json
@@ -708,7 +743,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
   지우고 모델을 다시 더합니다: `redis-cli HDEL <prefix>:models demo-small`. 이름에 UTF-8이 아닌 바이트가 있으면
   목록에 `demo\xff`처럼 나오고(JSON과 로그에서는 `\\xff`), 그때는
   `redis-cli --quoted-input HDEL <prefix>:models '"demo\xff"'`로 지웁니다. 지운 일은 감사 이벤트로 남지 않습니다.
-  이전 가격은 마지막 파일에서 찾아 `correct_price`로 넣습니다.
+  이전 가격은 마지막 파일에서 찾아 `correct_price`로 넣습니다. 그때까지 그 모델의 지난 사용은 「단가 없음」입니다.
 
 ### 시작할 때의 경고
 
@@ -805,7 +840,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 | 항목 | 내용 |
 |---|---|
 | 진입점 | `wmah-lag-admin`(extra `admin`: `uv run --extra admin wmah-lag-admin`). `admin-ui/` 빌드를 `LAG_ADMIN_UI_DIST`에서 읽어 같은 origin의 `/`로 서빙하고, API는 `/auth/*`·`/api/*`입니다 |
-| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 모델별 응답 시간, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 추가·수정·중지·다시 제공·내보내기·가져오기([모델 관리](#모델-관리)) |
+| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 [금액](#금액), 그 추이, 모델별 응답 시간, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 추가·수정·중지·다시 제공·내보내기·가져오기([모델 관리](#모델-관리)) |
 | 위치 | `127.0.0.1`에만 바인드하며 설정으로 바꿀 수 없습니다(`admin_app/settings.py` `BIND_HOST`). 같은 호스트의 nginx가 유일한 입구이고, `Host`가 `127.0.0.1:<LAG_ADMIN_PORT>`나 `localhost:<LAG_ADMIN_PORT>`가 아닌 요청은 `400 host_not_allowed`로 거부합니다. 공개 포트·TLS는 `wmah-infra` 배포 런북 소관입니다 |
 | 인증 | 운영자 목록 `LAG_ADMIN_OPERATORS`(scrypt) · Redis 서버측 세션(`{prefix}:admin:session:*`, 기본 1시간, 쿠키 `__Host-lag_admin_session`) · 상태 변경 요청은 세션의 CSRF 토큰을 `x-csrf-token` 헤더로 보내야 합니다 · 로그인 실패는 **운영자별로만** 셉니다 |
 | 프록시 헤더 | `X-Forwarded-For`를 보지 않습니다. 진입점이 `proxy_headers=False`를 코드로 고정합니다(`admin_app/main.py`). 실제 클라이언트 주소가 이 호스트에 오지 않기 때문입니다 — [per-IP 락아웃 미성립](#개발자-콘솔의-의도적-트레이드오프) 참조 |
@@ -819,7 +854,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 |---|---|---|
 | `/api/audit` | `event_kind`·`action`·`kid`·`owner`·`team`·`actor_kind`·`actor_id`·`correlation_id`(정확히 일치), `limit`(1~200), `cursor` | `{"events": [...], "next_cursor"}` 최신순 |
 | `/api/audit/histogram` | `bucket=hour\|6h\|day`, `tz=<IANA>`, `/api/audit`와 같은 필터 | `{"bucket", "tz", "points": [{"start", "count"}]}` |
-| `/api/usage/summary` | `by=kid\|owner\|team\|project\|model`(기본 `kid`) | `{"by", "rows": [{"key", "requests", "successes", "total_tokens"}], "other": {"requests", "successes", "total_tokens", "folded"} 또는 null, "total": {"requests", "successes", "total_tokens"}}` |
+| `/api/usage/summary` | `by=kid\|owner\|team\|project\|model`(기본 `kid`) | `{"by", "rows": [{"key", 셈}], "other": {셈, "folded"} 또는 null, "total": {셈}}`. 셈은 어디서나 `"requests", "successes", "total_tokens", "cost": [{"currency", "amount"}], "unpriced_requests", "unmeasured_requests"` |
 | `/api/usage/latency` | 없음 | `{"rows": [{"model", "answers", "p50_ms", "p95_ms"}]}` |
 | `/api/usage/timeseries` | `bucket=hour\|day`, `tz=<IANA>`, 선택 `kid`·`owner` | `{"bucket", "tz", "points": [{"start", "requests", "successes", "total_tokens"}]}` |
 | `/api/usage/timeseries?group_by=kid` | 위와 같고 `top`(1~10, 기본 3) | `{"bucket", "tz", "group_by", "top", "series": [{"key", "other": false, "points"}, …, {"key": null, "other": true, "folded", "points"}]}` |
@@ -827,6 +862,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 | `/api/usage/summary/export` | `/api/usage/summary`와 같은 `by` | CSV 파일: `/api/usage/summary`의 **모든 행**(200행 제한 없음) |
 
 - **합계가 전체와 맞습니다.** `summary`의 `rows`는 요청이 많은 순(같으면 이름순) 이름 200개까지이고, 나머지는 `other` 하나로 합쳐 몇 개인지(`folded`) 적습니다. 묶는 값이 빈 요청은 순위와 상관없이 언제나 `key: null`인 제 줄을 갖습니다. 모델별에서는 key가 거절된 요청도 이 줄에 듭니다. key 없이 아무 모델 이름이나 적어 보내 실제 모델을 200위 밖으로 밀어낼 수 없게 하려는 것입니다. `total`은 `rows`와 `other`를 더한 값이며, 그 기간의 `outcome`을 묶지 않고 센 것과 같습니다. 요청 수에는 key가 거절된 요청(`auth_failure`)도 듭니다. 프로젝트별은 이름만 보므로, 팀이 달라도 프로젝트 이름이 같으면 한 줄입니다.
+- **금액**(`cost`)은 통화마다 하나씩, 통화 이름순입니다. `amount`는 지수와 끝의 0이 없는 10진수 글이고, 아는 금액이 하나도 없으면 목록이 비어 있습니다. 계산과 두 셈의 뜻은 [금액](#금액)에 있습니다. 가격은 조회할 때마다 모델 표에서 읽으므로 채우거나 바로잡은 단가가 다음 조회부터 보입니다.
 - **응답 시간**(`latency`)은 한 요청의 `attempt`와 `outcome` 사이의 시간이고, 모델마다 중앙값과 95퍼센타일을 밀리초로 줍니다. Provider가 400 미만으로 답했거나 시간 초과인 요청만 셉니다. 401 같은 거절은 빨라서, 넣으면 모델이 빨라 보입니다. 많이 답한 순으로 모델 200개까지입니다. `summary`와 따로 읽으므로 이 조회가 실패해도 표는 나옵니다.
 - 두 추이 차트(`histogram`, `timeseries`)는 구간을 **운영자의 시간대**(`tz`)에 맞춥니다 — `hour`·`day`는 그 시간대의 정시·자정(`date_trunc(…, tz)`), `6h`는 `since`가 속한 날의 현지 자정부터 6시간씩(`date_bin`)입니다. `start`는 그 시간대의 오프셋을 단 ISO 시각입니다.
 - 차트 조회 셋(`histogram`, `timeseries`, `latency`)은 합쳐서 동시에 8개(`CHART_READS_MAX`)까지 PostgreSQL 에 보냅니다. 관리 UI 한 화면은 한 번에 많아야 3개(사용량 화면의 추이, key별 추이, 모델별일 때의 응답 시간)를 보내므로 두 화면이 함께 보내도 자리가 남습니다. 다만 기간을 바꿔도 앞의 조회는 취소하지 않으므로, 끝날 때까지 자리를 차지합니다. 넘는 조회는 자리가 날 때까지 1초(`CHART_READ_WAIT_SECONDS`) 기다리고, 그래도 없으면 연결을 열지 않고 `503 audit_reads_busy`입니다 — UI 는 잠시 후 다시 조회하라고 안내합니다. 표 조회(`/api/audit`·`/api/usage/summary`)는 이 상한을 받지 않습니다.
@@ -834,9 +870,9 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 - `group_by=kid`는 기간 전체의 요청 수가 많은 kid `top`개를 그 순서대로(같으면 kid 의 DB collation 순 — 순위를 `summary`와 같은 규칙으로 SQL 이 매기므로, 상위 N 과 그 순서는 같은 기간의 `summary` 순서와 같습니다) 한 계열씩 주고, 나머지 kid는 모두 합친 계열 하나(`other: true`, 합친 kid 수 `folded`)로 줍니다. 그 계열의 `key: null`은 `summary`에서와 달리 나머지라는 뜻입니다. 나머지가 없으면 그 계열은 없습니다. `summary`와 달리 kid가 없는 결과는 세지 않습니다 — 그래서 계열의 합은 묶지 않은 응답보다 작을 수 있습니다. 묶을 열은 코드의 고정 목록에서만 고릅니다.
 - `tz`는 이 호스트의 tz 데이터베이스(없으면 `admin` extra 의 `tzdata`)에 있는 IANA 이름을 정확히 씁니다. Area/Location 이 없는 맨 이름도 받지만(`EST5EDT`·`PST8PDT`·`CST6CDT` 등. postgres:17 이미지의 tz 데이터베이스에는 이런 옛 이름이 하나도 없어서, PostgreSQL 은 `EST5EDT` 류를 POSIX 시간대 표기로 읽고 지금의 미국 DST 규칙을 씁니다 — 2007년 이후로는 IANA zone 과 같고 원장에는 그 전 행이 없습니다. `Japan` 처럼 어느 쪽으로도 읽지 못하는 이름은 아래 거부 규칙을 따릅니다), PostgreSQL 이 tz 데이터베이스보다 먼저 **시간대 약어**로 읽는 맨 이름은 받지 않습니다: `CET`·`EET`·`EST`·`GMT`·`HST`·`MET`·`MST`·`UCT`·`WET`·`Zulu`(`PG_ABBREVIATION_ZONES`, 이 호스트의 맨 이름 ∩ 기본 `timezone_abbreviations`의 `pg_timezone_abbrevs` — PG 통합 시험이 고정). 약어는 한 해 내내 오프셋 하나라, 예컨대 `CET`는 여름 하루의 시작이 이쪽 축과 한 시간 어긋납니다. `UTC`는 어느 쪽으로 읽어도 같아 받습니다.
 - 거부: 이 호스트의 tz 데이터베이스에 없는 이름과 위의 약어 맨 이름은 `400 invalid_timezone`입니다. 이 호스트에는 있지만 PostgreSQL 이 tz 데이터베이스로도 POSIX 표기로도 읽지 못하는 이름(예: postgres:17 의 `Japan`)도 `400 invalid_timezone`이지만, PostgreSQL 이 그 zone 을 읽을 때만 드러납니다 — zone 이 SQL 에 들어가는 `hour`·`day` 조회가 기간에 행을 하나라도 만날 때입니다. `6h`의 SQL 에는 zone 이 들어가지 않으므로(`date_bin`의 기준 시각을 이 호스트가 계산) `6h` 히스토그램은 이 호스트의 tz 데이터베이스만으로 답합니다. 그 밖에 구간이 744개(한 달치 시간)를 넘으면 `400 period_too_long_for_bucket`, 그 zone 에서 구간이 1년 이전이나 9999년 이후로 넘어가면(예: `since` 0001-01-01Z 를 America/New_York 로) `400 period_out_of_range`, 오프셋 없는 기간은 `400 period_needs_utc_offset`, 끝이 시작보다 앞서거나 같으면 `400 period_empty`, 없는 `bucket`은 `422`입니다.
-- **CSV 내보내기**(#95). 응답은 `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="lag-audit_<since>_<until>.csv"`(사용량은 `lag-usage-by-<by>_…`, 양 끝은 UTC 초 단위 `20261213T000000Z` — ASCII 만이라 RFC 6266 의 따옴표 이름 그대로)입니다. 파일은 UTF-8 BOM 으로 시작합니다 — 그래야 Excel 이 소유자·라벨의 한글을 UTF-8 로 읽습니다. 첫 줄은 API 의 필드 이름 그대로인 머리글(감사는 `audit_pg.EVENT_COLUMNS` 순서, 사용량은 `key,requests,successes,total_tokens`)이고, 행은 `csv` 모듈의 최소 따옴표(RFC 4180, CRLF)라 쉼표·따옴표·줄바꿈이 든 값도 그대로 돌아옵니다. 빈 값은 빈 칸, jsonb 열(`provider_usage`·`actor`·`changes`)은 압축 JSON 글, 숫자는 숫자입니다.
+- **CSV 내보내기**(#95). 응답은 `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="lag-audit_<since>_<until>.csv"`(사용량은 `lag-usage-by-<by>_…`, 양 끝은 UTC 초 단위 `20261213T000000Z` — ASCII 만이라 RFC 6266 의 따옴표 이름 그대로)입니다. 파일은 UTF-8 BOM 으로 시작합니다 — 그래야 Excel 이 소유자·라벨의 한글을 UTF-8 로 읽습니다. 첫 줄은 API 의 필드 이름 그대로인 머리글(감사는 `audit_pg.EVENT_COLUMNS` 순서, 사용량은 `key,requests,successes,total_tokens,unpriced_requests,unmeasured_requests`와 그 뒤에 그 기간에 나온 통화마다 `cost_<통화>`)이고, 행은 `csv` 모듈의 최소 따옴표(RFC 4180, CRLF)라 쉼표·따옴표·줄바꿈이 든 값도 그대로 돌아옵니다. 빈 값은 빈 칸, jsonb 열(`provider_usage`·`actor`·`changes`)은 압축 JSON 글, 숫자는 숫자입니다.
 - **수식 무력화**: 글 칸(JSON 으로 바꾼 뒤 포함)이 `=`·`+`·`-`·`@`·탭·CR 로 시작하면 앞에 `'`를 붙입니다(`csv_export.neutralize_formula`). label·project·owner 는 사람이 입력한 값이라, 스프레드시트가 그 칸을 수식으로 실행하지 않고 글로 보이게 하려는 것입니다. 숫자 칸과 빈 칸은 건드리지 않습니다.
-- **조각 읽기**: 감사 내보내기는 `/api/audit`와 같은 SQL·필터·순서(`occurred_at desc, stream_entry_id desc`)와 같은 keyset 으로 1000행(`EXPORT_CHUNK_ROWS`)씩 읽고, 조각마다 새 읽기 전용 연결 하나에 문장 하나라 각 문장은 위 `statement_timeout` 안에 있고 느린 클라이언트가 받는 동안 열린 트랜잭션은 없습니다. 그래서 한 시점의 스냅샷은 아닙니다 — 페이지를 넘겨 받을 때처럼, 내보내는 동안 sink 가 이미 지나온 자리에 넣은 행은 빠집니다. 사용량 내보내기는 `summary`와 같은 집계를 행 제한 없이 한 문장으로 읽습니다(행이 묶음마다 하나라 작습니다). 묶는 값이 빈 요청의 줄은 `key`가 빈 칸이고, 합계 줄은 없습니다.
+- **조각 읽기**: 감사 내보내기는 `/api/audit`와 같은 SQL·필터·순서(`occurred_at desc, stream_entry_id desc`)와 같은 keyset 으로 1000행(`EXPORT_CHUNK_ROWS`)씩 읽고, 조각마다 새 읽기 전용 연결 하나에 문장 하나라 각 문장은 위 `statement_timeout` 안에 있고 느린 클라이언트가 받는 동안 열린 트랜잭션은 없습니다. 그래서 한 시점의 스냅샷은 아닙니다 — 페이지를 넘겨 받을 때처럼, 내보내는 동안 sink 가 이미 지나온 자리에 넣은 행은 빠집니다. 사용량 내보내기는 `summary`와 같은 집계를 행 제한 없이 한 문장으로 읽습니다(행이 묶음마다 하나라 작습니다). 묶는 값이 빈 요청의 줄은 `key`가 빈 칸이고, 합계 줄은 없습니다. 그 통화의 금액이 없는 칸은 `0`이 아니라 빈 칸입니다.
 - **실패의 모습**: 첫 조각은 응답을 시작하기 전에 읽으므로, DB 에 닿지 못하거나 쓸 수 없으면 `503 audit_database_unavailable`, 시간 초과면 `504 audit_query_timeout`, 잘못된 파라미터면 `/api/audit`와 같은 `400`·`422` — 모두 JSON 입니다. 응답이 시작된 뒤(200 이 이미 나간 뒤) 다음 조각에서 DB 가 실패하면 서버는 `lag_admin_export_ended_early`를 남기고 연결을 끊습니다. 파일이 온전한 듯 깔끔하게 끝내지 않으므로, **내려받기가 실패하거나 끝나지 않은 것이 그 실패의 신호**입니다. 기간의 한쪽 끝이 UTC 로 1년 이전·9999년 이후가 되면(파일 이름을 지을 수 없음) `400 period_out_of_range`입니다.
 - **내보내기 상한**: 두 내보내기는 합쳐서 동시에 2개(`CSV_EXPORTS_MAX`)이고, 한 내보내기는 파일을 다 보낼 때까지 자리 하나를 잡습니다. 넘는 요청은 1초(`CSV_EXPORT_WAIT_SECONDS`) 기다린 뒤 `503 audit_reads_busy`입니다. 차트 조회의 자리와는 따로라 서로 막지 않습니다. UI 의 「CSV 내보내기」는 화면에 적용된 기간·필터·집계 기준(편집 중인 입력이 아님)으로 만든 일반 링크라 큰 파일도 브라우저가 디스크로 바로 받습니다 — 그래서 위 오류도 화면의 안내가 아니라 브라우저의 내려받기 실패로 보입니다.
 - **키 마지막 사용**(`GET /api/keys`): 키마다 `last_used_at`(ISO 시각 또는 `null`)과 응답 전체의 `last_used_available`(참/거짓)을 줍니다. 값은 그 kid 의 `proxy_usage` **outcome** 중 가장 최근 `occurred_at`이며, `result = 'auth_failure'`는 세지 않습니다 — 거부된 요청의 kid 는 요청이 **주장한** 것이라(`routers/openai.py`), 세면 kid 를 아는 누구나 키를 쓴 것처럼 보이게 할 수 있습니다. lifecycle 이벤트도 사용이 아닙니다. 목록(필터 적용 후)에 있는 kid 만 한 문장으로 묻습니다(kid 마다 `(kid, occurred_at)` 색인을 최신부터 읽다 첫 일치에서 멈추는 LATERAL). 키 목록은 감사 DB 를 최대 2초(`LAST_USED_WAIT_SECONDS`) 기다립니다. 넘기면 조회를 취소하고(psycopg 가 서버에도 문장 취소를 보냄), 넘기거나 DB 에 닿지 못하거나 쓸 수 없으면 `200`에 `last_used_available: false`, 모든 `last_used_at: null`로 답하며 `lag_admin_last_used_unavailable`를 남깁니다 — 화면은 이때 「기록 없음」이 아니라 「읽지 못함」으로 보입니다. Redis 오류는 지금처럼 `503 redis_unavailable`입니다. 한계 둘: 감사 DB 적재 주기(분 단위)만큼 늦을 수 있고, 감사 DB 가 생기기 전에만 쓴 키는 「기록 없음」으로 보입니다.
