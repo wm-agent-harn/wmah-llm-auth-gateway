@@ -2,7 +2,7 @@
 //
 // Nothing copies the Redis stream into PostgreSQL during the lane (that is wmah-data's
 // sink, not part of this app), so the audit and usage screens read exactly these rows — the
-// same approach as the backend's test_admin_app_audit_pg.py. Times are relative to the
+// same approach as the backend's audit_pg_harness.py. Times are relative to the
 // INSERT's now(), so every figure for "the last 24 hours" is fixed.
 
 export const SEED = {

@@ -339,6 +339,52 @@ test.describe("by each grouping", () => {
     ])
   })
 
+  test("while rows of another choice stay on screen, only that choice's times are beside them", async ({
+    page,
+    lane,
+  }) => {
+    const row = table(page).locator('tr[data-usage-key="demo-small"]')
+    const times = row.locator('[data-column="latency"]')
+    let release = () => {}
+    const holdSummary = async () => {
+      const released = new Promise<void>((resolve) => (release = resolve))
+      await page.route(
+        (url) => url.pathname === USAGE_SUMMARY_PATH,
+        async (route) => {
+          await released
+          await route.continue()
+        },
+        { times: 1 }
+      )
+    }
+
+    await signIn(page, lane, "alice", "#/usage")
+    await readPeriod(page, 1, GROUPS_END_HOURS_AGO)
+    await page.getByRole("radio", { name: "모델별" }).check()
+    await expect(times).toContainText("3초")
+
+    // Another period: its own times are read before its rows are.
+    await holdSummary()
+    const read = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === USAGE_LATENCY_PATH
+    )
+    await readPeriod(page, 2, GROUPS_END_HOURS_AGO)
+    await (await read).finished()
+    await expect(times).toHaveText("불러오는 중")
+    release()
+    await expect(times).toContainText("3초")
+
+    // Another grouping of the same period: they are still these rows' times.
+    await holdSummary()
+    await page.getByRole("radio", { name: "팀별" }).check()
+    await expect(
+      page.locator(".card-surface").filter({ has: table(page) })
+    ).toHaveCSS("opacity", "0.5")
+    await expect(times).toContainText("3초")
+    release()
+    await expect(row).toHaveCount(0)
+  })
+
   test("the rows stay when only their times cannot be read", async ({
     page,
     lane,

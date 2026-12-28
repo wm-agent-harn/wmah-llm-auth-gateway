@@ -196,7 +196,10 @@ export function UsageView() {
   const [timeZone] = React.useState(browserTimeZone)
   const summary = useQuery({
     queryKey: queryKeys.usage(applied.period, applied.by),
-    queryFn: () => api.usageSummary(applied.period, applied.by),
+    queryFn: async () => ({
+      ...(await api.usageSummary(applied.period, applied.by)),
+      period: applied.period,
+    }),
     // A new period or grouping redraws over the last one, dimmed, instead of flashing a
     // skeleton; the charts below do the same.
     placeholderData: keepPreviousData,
@@ -278,7 +281,10 @@ export function UsageView() {
   const byModel = summary.data?.by === "model"
   const showLatency = byModel && !latency.isError
   // Not beside another period's rows, still on screen while this one's are read.
-  const latencyPending = !latency.isSuccess || summary.isPlaceholderData
+  const latencyPending =
+    !latency.isSuccess ||
+    summary.data?.period.since !== applied.period.since ||
+    summary.data.period.until !== applied.period.until
   const latencies = new Map(
     latency.data?.rows.map((row) => [row.model, row]) ?? []
   )

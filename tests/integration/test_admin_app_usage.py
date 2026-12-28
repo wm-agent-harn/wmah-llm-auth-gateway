@@ -189,13 +189,15 @@ def test_latency_is_the_time_between_attempt_and_outcome(audit_admin, lag_audit_
             *_call("two", "demo-small", at, 2),
             *_call("four", "demo-small", at, 4),
             # Refused or never reached: quick, and no answer of the model's.
-            *_call("refused", "demo-small", at, 0.01, 401, result="provider_error"),
+            *_call("refused", "demo-small", at, 0.01, 400, result="provider_error"),
             *_call("no-answer", "demo-small", at, 0.01, None, result="upstream_network_error"),
             _event("alone", at, correlation_id="alone", model="demo-small",
                    provider_status_code=200),
-            # Waited for in full, so it counts; and one begun just before the period.
+            # Waited for in full, so it counts.
             *_call("timeout", "demo-large", at, 60, None, result="upstream_timeout"),
-            *_call("early", "demo-early", START + timedelta(seconds=1), 3),
+            # A request is of the period it ends in: here the second of the three.
+            *_call("before", "demo-early", START - timedelta(seconds=1), 9),
+            *_call("early", "demo-early", START + timedelta(seconds=1), 600),
             *_call("late", "demo-early", END, 9),
         ],
     )
@@ -203,7 +205,7 @@ def test_latency_is_the_time_between_attempt_and_outcome(audit_admin, lag_audit_
     assert _read(audit_admin, LATENCY) == {
         "rows": [
             {"model": "demo-small", "answers": 2, "p50_ms": 3000, "p95_ms": 3900},
-            {"model": "demo-early", "answers": 1, "p50_ms": 3000, "p95_ms": 3000},
+            {"model": "demo-early", "answers": 1, "p50_ms": 600000, "p95_ms": 600000},
             {"model": "demo-large", "answers": 1, "p50_ms": 60000, "p95_ms": 60000},
         ]
     }

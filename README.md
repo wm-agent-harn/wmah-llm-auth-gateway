@@ -358,7 +358,7 @@ Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)�
   ```
 
   번호가 맞아도 이벤트가 없는 응답이 있습니다: `invalid_request_body`, 404 `not_found`, `method_not_allowed`, 성공한
-  `GET /v1/models`. Redis 전환 중의 `redis_unavailable`은 이벤트가 일부만 남거나 없습니다.
+  `GET /v1/models`. `internal_error`와 Redis 전환 중의 `redis_unavailable`은 이벤트가 일부만 남거나 없습니다.
 - **재시도**: 게이트웨이는 재시도하지 않습니다(자동 retry는 범위 밖). Provider 응답 헤더 중 `retry-after`와
   `retry-after-ms` **두 개만**, 값이 0 이상 정수(초·밀리초)이거나 `retry-after`가 IMF-fixdate 형식
   HTTP-date일 때 그대로 전달하고, 그 밖의 값과 다른 헤더는 버립니다. `x-ratelimit-*`도 전달하지 않습니다
