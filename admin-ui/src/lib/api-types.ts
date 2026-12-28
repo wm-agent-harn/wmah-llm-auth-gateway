@@ -140,7 +140,7 @@ export type AuditPage = {
   next_cursor: string | null
 }
 
-export type SummaryBy = "kid" | "owner"
+export type SummaryBy = "kid" | "owner" | "team" | "project" | "model"
 
 // audit_pg.py BUCKET_SQL: a chart bucket, aligned in the `tz` the request named.
 export type UsageBucket = "hour" | "day"
@@ -182,12 +182,28 @@ export type AuditHistogram = {
   points: HistogramPoint[]
 }
 
+export type UsageCounts = {
+  requests: number
+  successes: number
+  total_tokens: number
+}
+
 export type UsageSummary = {
   by: SummaryBy
+  // The leading named groups, and the requests that name none (`key` null), whatever its rank.
+  rows: (UsageCounts & { key: string | null })[]
+  // Every named group past those, `folded` of them, in one.
+  other: (UsageCounts & { folded: number }) | null
+  // `rows` and `other` together: the whole period.
+  total: UsageCounts
+}
+
+// How long the provider took over the requests it answered or timed out on, per model.
+export type UsageLatency = {
   rows: {
-    key: string
-    requests: number
-    successes: number
-    total_tokens: number
+    model: string | null
+    answers: number
+    p50_ms: number
+    p95_ms: number
   }[]
 }

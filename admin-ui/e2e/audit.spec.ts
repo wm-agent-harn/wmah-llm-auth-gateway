@@ -133,9 +133,11 @@ function fileTime(iso: string): string {
   return iso.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
 }
 
-/** A summary row as its CSV line. */
+/** A summary row as its CSV line: a group without a name has an empty key. */
 function summaryLine(row: UsageSummary["rows"][number]): string[] {
-  return [row.key, row.requests, row.successes, row.total_tokens].map(String)
+  return [row.key ?? "", row.requests, row.successes, row.total_tokens].map(
+    String
+  )
 }
 
 /** A Date as an `<input type="datetime-local">` value, in local time — the browser and
@@ -751,19 +753,24 @@ test("CSV 내보내기 downloads the usage summary on screen: every row, by the 
     ...byKid.rows.map(summaryLine),
   ])
 
-  const read = page.waitForResponse((response) => {
-    const url = new URL(response.url())
-    return (
-      url.pathname === USAGE_SUMMARY_PATH &&
-      url.searchParams.get("by") === "owner"
-    )
-  })
-  await page.getByRole("radio", { name: "소유자별" }).check()
-  const byOwner = (await (await read).json()) as UsageSummary
-  file = await exportCsv(page)
-  expect(file.name).toMatch(/^lag-usage-by-owner_/)
-  expect(file.rows.slice(1)).toEqual(byOwner.rows.map(summaryLine))
-  expect(file.rows.slice(1).map((row) => row[0])).toEqual(
-    expect.arrayContaining([SEED.owner, SEED.otherOwner])
-  )
+  // The seeded requests name a team, and no project or model.
+  for (const [choice, by, keys] of [
+    ["소유자별", "owner", [SEED.owner, SEED.otherOwner]],
+    ["팀별", "team", ["seed-team"]],
+    ["프로젝트별", "project", [""]],
+    ["모델별", "model", [""]],
+  ] as const) {
+    const read = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return (
+        url.pathname === USAGE_SUMMARY_PATH && url.searchParams.get("by") === by
+      )
+    })
+    await page.getByRole("radio", { name: choice }).check()
+    const summary = (await (await read).json()) as UsageSummary
+    file = await exportCsv(page)
+    expect(file.name).toMatch(new RegExp(`^lag-usage-by-${by}_`))
+    expect(file.rows.slice(1)).toEqual(summary.rows.map(summaryLine))
+    expect(file.rows.slice(1).map((row) => row[0])).toEqual(keys)
+  }
 })

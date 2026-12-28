@@ -24,6 +24,7 @@ import type {
   SummaryBy,
   UsageBucket,
   UsageKeySeries,
+  UsageLatency,
   UsageSummary,
   UsageTimeseries,
 } from "@/lib/api-types"
@@ -43,6 +44,7 @@ import {
   MODELS_RESUME_PATH,
   MODELS_STOP_PATH,
   SESSION_PATH,
+  USAGE_LATENCY_PATH,
   USAGE_SUMMARY_EXPORT_PATH,
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
@@ -663,6 +665,10 @@ export class ApiClient {
       "GET",
       `${USAGE_SUMMARY_PATH}?${usageSummaryParams(period, by)}`
     )
+  }
+
+  usageLatency(period: Period): Promise<UsageLatency> {
+    return this.send("GET", `${USAGE_LATENCY_PATH}?${periodParams(period)}`)
   }
 
   usageTimeseries(

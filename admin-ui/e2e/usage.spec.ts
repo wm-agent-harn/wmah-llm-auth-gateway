@@ -5,6 +5,7 @@ import type { Page } from "@playwright/test"
 
 import {
   KEYS_PATH,
+  USAGE_LATENCY_PATH,
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
 } from "../src/lib/constants.ts"
@@ -38,6 +39,11 @@ const WIDTHS = [1280, 1440] as const
 // Sub-pixel layout: boxes closer than this are not touching.
 const EPSILON_PX = 0.5
 
+// Another period, for the groupings: a day further back than any the trends are read over.
+const GROUPS_END_HOURS_AGO = 300 * HOURS_PER_DAY
+// audit_pg.py SUMMARY_MAX_ROWS: the named groups a summary gives a row each.
+const NAMED_ROWS = 200
+
 const CARDS = "요청 수, 오류율, 토큰의 추이"
 
 /** A Date as an `<input type="datetime-local">` value, in local time — the browser and this
@@ -50,9 +56,14 @@ function localInput(instant: Date): string {
   )
 }
 
-/** Runs the screen over the `days` that end with the seeded period; its trend, as read. */
-async function readPeriod(page: Page, days: number): Promise<UsageTimeseries> {
-  const until = new Date(Date.now() - PERIOD_END_HOURS_AGO * MS_PER_HOUR)
+/** Runs the screen over the `days` that end with the seeded period, or `endHoursAgo`; its
+ * trend, as read. */
+async function readPeriod(
+  page: Page,
+  days: number,
+  endHoursAgo = PERIOD_END_HOURS_AGO
+): Promise<UsageTimeseries> {
+  const until = new Date(Date.now() - endHoursAgo * MS_PER_HOUR)
   const since = new Date(until.getTime() - days * HOURS_PER_DAY * MS_PER_HOUR)
   await page.getByRole("button", { name: "직접 지정" }).click()
   await page.getByLabel("시작").fill(localInput(since))
@@ -201,6 +212,159 @@ test.describe("over a period of its own", () => {
       }
     })
   }
+})
+
+test.describe("by each grouping", () => {
+  // 206 requests: two of demo-small, one refused before it named anything, and 203 of
+  // demo-large, each of a project of its own.
+  const PROJECTS = 203
+  const run = uniqueName("group")
+  const project = (index: number) => `${run}-${String(index).padStart(3, "0")}`
+
+  test.beforeAll(({ lane }) => {
+    const common = {
+      kid: run,
+      owner: `${run}-owner`,
+      result: "success",
+      agoMinutes: (GROUPS_END_HOURS_AGO + 1) * MINUTES_PER_HOUR,
+    }
+    // Every row of the period is counted, so what an earlier run left there goes first.
+    psql(
+      lane.pgContainer,
+      "delete from lag_audit.usage_events where occurred_at < " +
+        `now() - interval '${GROUPS_END_HOURS_AGO} hours';`
+    )
+    psql(
+      lane.pgContainer,
+      proxyOutcomesSql([
+        ...[2, 4].map((tookSeconds) => ({
+          ...common,
+          id: `${run}-${tookSeconds}s`,
+          team: `${run}-team-a`,
+          project: `${run}-top`,
+          model: "demo-small",
+          tokens: 100,
+          tookSeconds,
+        })),
+        {
+          ...common,
+          id: `${run}-refused`,
+          team: null,
+          result: "auth_failure",
+          tookSeconds: 1,
+        },
+        ...Array.from({ length: PROJECTS }, (_, index) => ({
+          ...common,
+          id: project(index),
+          team: `${run}-team-b`,
+          project: project(index),
+          model: "demo-large",
+          tokens: 1,
+        })),
+      ]),
+      PG_APP_ROLE
+    )
+  })
+
+  const table = (page: Page) =>
+    page.getByRole("region", { name: "사용량 순위 표" })
+  /** A row's name, counts and, by model, its times, as the table shows them. */
+  const shown = (page: Page, row: string) =>
+    table(page).locator(`tr${row}`).locator("td").allInnerTexts()
+  const cells = (name: string, requests: number, tokens: number, of: string) =>
+    [name, String(requests), String(tokens), of] as const
+
+  test("the rows add up to one total, with a row for no name and one for the rest", async ({
+    page,
+    lane,
+    traffic,
+  }) => {
+    await signIn(page, lane, "alice", "#/usage")
+    await readPeriod(page, 1, GROUPS_END_HOURS_AGO)
+    const total = cells("합계", 206, 403, "99.5%\n성공 205건")
+    const none = cells("(없음)", 1, 0, "0.0%\n낮음\n성공 0건")
+    const count = page.getByTestId("usage-row-count")
+
+    await expect(count).toHaveText("1")
+    expect(await shown(page, '[data-usage-row="total"]')).toEqual(total)
+    for (const [choice, named] of [
+      ["소유자별", 1],
+      ["팀별", 2],
+      ["프로젝트별", NAMED_ROWS],
+    ] as const) {
+      await page.getByRole("radio", { name: choice }).check()
+      await expect(count.locator("..")).toHaveText(
+        `${choice} ${named}개 · 요청순`
+      )
+      expect(await shown(page, '[data-usage-row="total"]')).toEqual(total)
+      // Every request names an owner, even the refused one.
+      if (choice !== "소유자별")
+        expect(await shown(page, '[data-usage-row="none"]')).toEqual(none)
+      await expect(table(page).locator('[data-usage-row="other"]')).toHaveCount(
+        choice === "프로젝트별" ? 1 : 0
+      )
+    }
+    // Past the 200th: the last four of the projects that tie.
+    expect(await shown(page, '[data-usage-row="other"]')).toEqual(
+      cells("그 밖의 4개", 4, 4, "100.0%\n성공 4건")
+    )
+    // What adds rows up draws no bar.
+    await expect(
+      table(page).locator("[data-usage-row] .bg-chart-series")
+    ).toHaveCount(2) // the row for no name, requests and tokens
+
+    expect(
+      traffic
+        .apiRequests()
+        .filter(({ url }) => new URL(url).pathname === USAGE_LATENCY_PATH)
+    ).toEqual([])
+    await page.getByRole("radio", { name: "모델별" }).check()
+    const model = (name: string) => `[data-usage-key="${name}"]`
+    await expect(table(page).locator(`tr${model("demo-small")}`)).toContainText(
+      "95%는"
+    )
+    expect(await shown(page, model("demo-small"))).toEqual([
+      ...cells("demo-small", 2, 200, "100.0%\n성공 2건"),
+      "3초\n95%는 3.9초 이내",
+    ])
+    // Without an attempt to time it from, and refused before any model was called.
+    expect(await shown(page, model("demo-large"))).toEqual([
+      ...cells("demo-large", 203, 203, "100.0%\n성공 203건"),
+      "—",
+    ])
+    expect(await shown(page, '[data-usage-row="none"]')).toEqual([...none, "—"])
+    expect(await shown(page, '[data-usage-row="total"]')).toEqual([
+      ...total,
+      "—",
+    ])
+  })
+
+  test("the rows stay when only their times cannot be read", async ({
+    page,
+    lane,
+  }) => {
+    await page.route(
+      (url) => url.pathname === USAGE_LATENCY_PATH,
+      (route) =>
+        route.fulfill({ status: 504, json: { error: "audit_query_timeout" } }),
+      { times: 1 }
+    )
+    await signIn(page, lane, "alice", "#/usage")
+    await readPeriod(page, 1, GROUPS_END_HOURS_AGO)
+    await page.getByRole("radio", { name: "모델별" }).check()
+    await expect(page.getByRole("alert")).toContainText(
+      "응답 시간 · 조회 시간이 초과되었습니다"
+    )
+    await expect(
+      table(page).locator('tr[data-usage-key="demo-small"]')
+    ).toBeVisible()
+    const times = table(page).getByRole("columnheader", { name: "응답 시간" })
+    await expect(times).toHaveCount(0)
+
+    await page.getByRole("button", { name: "새로고침" }).click()
+    await expect(times).toBeVisible()
+    await expect(page.getByRole("alert")).toHaveCount(0)
+  })
 })
 
 test("the ranking names whose key a kid is from the list the menu already read", async ({

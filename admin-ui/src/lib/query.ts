@@ -32,6 +32,7 @@ export const queryKeys = {
   keyHistory: (kid: string, period: Period) =>
     ["key-history", kid, period] as const,
   usage: (period: Period, by: SummaryBy) => ["usage", period, by] as const,
+  usageLatency: (period: Period) => ["usage-latency", period] as const,
   usageTimeseries: (period: Period, bucket: UsageBucket, timeZone: string) =>
     ["usage-timeseries", period, bucket, timeZone] as const,
   usageKeySeries: (

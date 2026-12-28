@@ -26,6 +26,7 @@ export const MODELS_EXPORT_PATH = `${MODELS_PATH}/export`
 export const MODELS_IMPORT_PATH = `${MODELS_PATH}/import`
 export const AUDIT_PATH = `${API_PREFIX}/audit`
 export const USAGE_SUMMARY_PATH = `${API_PREFIX}/usage/summary`
+export const USAGE_LATENCY_PATH = `${API_PREFIX}/usage/latency`
 export const USAGE_TIMESERIES_PATH = `${API_PREFIX}/usage/timeseries`
 export const AUDIT_HISTOGRAM_PATH = `${AUDIT_PATH}/histogram`
 // The CSV exports (#95): the search's period and filters, every row, as a file.

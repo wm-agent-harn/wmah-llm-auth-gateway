@@ -30,10 +30,13 @@ type Row = {
   kid: string | null
   owner: string | null
   team: string | null
+  project?: string
+  model?: string
   phase?: string
   action?: string
   actor?: { kind: string; id: string }
   result?: string
+  providerStatusCode?: number
   tokens?: number
   statusAfter?: string
 }
@@ -59,6 +62,7 @@ const proxy = (
   team: "seed-team",
   phase: "outcome",
   result,
+  providerStatusCode: result === "success" ? 200 : undefined,
   tokens,
 })
 
@@ -128,9 +132,12 @@ function rowSql(row: Row): string {
     quote(row.kid),
     quote(row.owner),
     quote(row.team),
+    quote(row.project),
+    quote(row.model),
     quote(row.action),
     json(row.actor),
     quote(row.result),
+    String(row.providerStatusCode ?? null),
     json(row.tokens === undefined ? undefined : { total_tokens: row.tokens }),
     quote(row.statusAfter),
     "'{}'::jsonb",
@@ -141,8 +148,8 @@ function rowSql(row: Row): string {
 function insertSql(rows: readonly Row[]): string {
   return (
     "insert into lag_audit.usage_events (stream_entry_id, event_kind, phase, occurred_at, " +
-    "correlation_id, route, kid, owner, team, action, actor, result, provider_usage, " +
-    "status_after, raw) " +
+    "correlation_id, route, kid, owner, team, project, model, action, actor, result, " +
+    "provider_status_code, provider_usage, status_after, raw) " +
     `values ${rows.map(rowSql).join(", ")};`
   )
 }
@@ -165,6 +172,10 @@ export type ProxyOutcome = {
   id: string
   kid: string
   owner: string
+  // The seed's own team when left out; null is a request that named none.
+  team?: string | null
+  project?: string
+  model?: string
   result: string
   agoMinutes: number
   tokens?: number
@@ -194,7 +205,10 @@ export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
           outcome.tokens ?? 0
         ),
         correlationId: outcome.id,
+        project: outcome.project,
+        model: outcome.model,
       }
+      if (outcome.team !== undefined) row.team = outcome.team
       if (outcome.tookSeconds === undefined) return [row]
       const attempt: Row = {
         ...row,
@@ -202,6 +216,7 @@ export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
         phase: "attempt",
         secondsBefore: outcome.tookSeconds,
         result: undefined,
+        providerStatusCode: undefined,
         tokens: undefined,
       }
       return [attempt, row]

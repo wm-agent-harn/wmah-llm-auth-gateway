@@ -6,6 +6,7 @@ import {
   formatAverage,
   formatPercent,
   formatRemaining,
+  formatSeconds,
   formatShort,
   formatTimeAgo,
   isExpiringSoon,
@@ -91,6 +92,15 @@ describe("formatAverage and formatShort", () => {
       "5.7",
       "0.71",
       "0",
+    ])
+  })
+
+  it("milliseconds are told in seconds, as an average is", () => {
+    expect([3000, 2890, 850, 65_400].map(formatSeconds)).toEqual([
+      "3초",
+      "2.9초",
+      "0.85초",
+      "65초",
     ])
   })
 

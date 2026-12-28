@@ -21,6 +21,7 @@ import {
   Table,
   TableBody,
   TableCell,
+  TableFooter,
   TableHead,
   TableHeader,
   TableRow,
@@ -30,14 +31,14 @@ import {
   usageSummaryExportUrl,
   type Period,
 } from "@/lib/api"
-import type { SummaryBy, UsageSummary } from "@/lib/api-types"
+import type { SummaryBy, UsageCounts, UsageLatency } from "@/lib/api-types"
 import { successRatePercent, usageBucket } from "@/lib/charts"
 import {
   KEY_TREND_TOP,
   LOW_SUCCESS_RATE_PERCENT,
   USAGE_OPENING_PERIOD_HOURS,
 } from "@/lib/constants"
-import { formatCount } from "@/lib/format"
+import { formatCount, formatSeconds } from "@/lib/format"
 import { presetChoice } from "@/lib/period"
 import { keyListQuery, queryKeys } from "@/lib/query"
 import { barPercent } from "@/lib/usage"
@@ -48,13 +49,17 @@ import { useApi } from "@/session"
 const BY_CHOICES: { value: SummaryBy; label: string; column: string }[] = [
   { value: "kid", label: "키별", column: "키" },
   { value: "owner", label: "소유자별", column: "소유자" },
+  { value: "team", label: "팀별", column: "팀" },
+  { value: "project", label: "프로젝트별", column: "프로젝트" },
+  { value: "model", label: "모델별", column: "모델" },
 ]
 
 type Search = { period: Period; by: SummaryBy }
 
 /**
  * A count with a bar before it: the share of the column's largest value, in a track as long
- * as that value. The bar repeats the number, so it is hidden from screen readers.
+ * as that value. The bar repeats the number, so it is hidden from screen readers. A row that
+ * adds others up has no `max`: no bar, only its room, so its number stays in line.
  */
 function BarCell({
   value,
@@ -62,21 +67,28 @@ function BarCell({
   column,
 }: {
   value: number
-  max: number
+  max?: number
   column: string
 }) {
-  const percent = barPercent(value, max)
   return (
     <TableCell>
       <div className="flex items-center gap-2.5">
         <div
           aria-hidden="true"
-          className="h-2 w-36 shrink-0 overflow-hidden rounded-full bg-secondary"
+          className={cn(
+            "h-2 w-36 shrink-0 overflow-hidden rounded-full",
+            max !== undefined && "bg-secondary"
+          )}
         >
-          <div
-            className="h-full rounded-full bg-chart-series transition-[width] duration-(--motion-moderate) ease-(--motion-ease-standard) motion-reduce:transition-none"
-            style={{ width: `${percent}%`, minWidth: value > 0 ? 2 : 0 }}
-          />
+          {max !== undefined && (
+            <div
+              className="h-full rounded-full bg-chart-series transition-[width] duration-(--motion-moderate) ease-(--motion-ease-standard) motion-reduce:transition-none"
+              style={{
+                width: `${barPercent(value, max)}%`,
+                minWidth: value > 0 ? 2 : 0,
+              }}
+            />
+          )}
         </div>
         <span data-column={column} className="tabular-nums">
           {formatCount(value)}
@@ -88,7 +100,7 @@ function BarCell({
 
 /** Successes over requests; below LOW_SUCCESS_RATE_PERCENT it says so in words and an icon as
  * well as colour. */
-function SuccessCell({ row }: { row: UsageSummary["rows"][number] }) {
+function SuccessCell({ row }: { row: UsageCounts }) {
   const rate = successRatePercent(row)
   const low = rate !== null && rate < LOW_SUCCESS_RATE_PERCENT
   return (
@@ -113,6 +125,58 @@ function SuccessCell({ row }: { row: UsageSummary["rows"][number] }) {
         </span>
       </div>
     </TableCell>
+  )
+}
+
+/** How long a model took: the median, and the time 95% of its requests came within. */
+function LatencyCell({
+  row,
+  pending,
+}: {
+  row: UsageLatency["rows"][number] | undefined
+  pending: boolean
+}) {
+  return (
+    <TableCell data-column="latency" className="tabular-nums">
+      {pending ? (
+        <>
+          <Skeleton className="h-4 w-14" />
+          <span className="sr-only">불러오는 중</span>
+        </>
+      ) : row === undefined ? (
+        "—"
+      ) : (
+        <>
+          {formatSeconds(row.p50_ms)}
+          <span className="block text-xs text-muted-foreground">
+            95%는 {formatSeconds(row.p95_ms)} 이내
+          </span>
+        </>
+      )}
+    </TableCell>
+  )
+}
+
+/** A row that adds others up. The times of different models do not add up. */
+function SumRow({
+  name,
+  label,
+  row,
+  showLatency,
+}: {
+  name: "other" | "total"
+  label: string
+  row: UsageCounts
+  showLatency: boolean
+}) {
+  return (
+    <TableRow data-usage-row={name}>
+      <TableCell>{label}</TableCell>
+      <BarCell value={row.requests} column="requests" />
+      <BarCell value={row.total_tokens} column="total_tokens" />
+      <SuccessCell row={row} />
+      {showLatency && <TableCell>—</TableCell>}
+    </TableRow>
   )
 }
 
@@ -166,6 +230,13 @@ export function UsageView() {
     placeholderData: keepPreviousData,
   })
 
+  // A read of its own, so the rows do not wait for it, or go with it when it fails.
+  const latency = useQuery({
+    queryKey: queryKeys.usageLatency(applied.period),
+    queryFn: () => api.usageLatency(applied.period),
+    enabled: applied.by === "model",
+  })
+
   // Whose key a kid is, from the list the sidebar already reads for its count: this only looks
   // at that cache entry and never sends the read itself.
   const keyList = useQuery({
@@ -194,6 +265,7 @@ export function UsageView() {
       }
     }
     void summary.refetch()
+    if (applied.by === "model") void latency.refetch()
     if (bucket === null) return
     void trend.refetch()
     void keyTrend.refetch()
@@ -203,6 +275,13 @@ export function UsageView() {
   const maxRequests = Math.max(0, ...rows.map((row) => row.requests))
   const maxTokens = Math.max(0, ...rows.map((row) => row.total_tokens))
   const byKid = summary.data?.by === "kid"
+  const byModel = summary.data?.by === "model"
+  const showLatency = byModel && !latency.isError
+  // Not beside another period's rows, still on screen while this one's are read.
+  const latencyPending = !latency.isSuccess || summary.isPlaceholderData
+  const latencies = new Map(
+    latency.data?.rows.map((row) => [row.model, row]) ?? []
+  )
   const holders = new Map(
     byKid
       ? keyList.data?.keys.map((key) => [key.kid, `${key.owner} · ${key.team}`])
@@ -215,7 +294,10 @@ export function UsageView() {
         <RefreshButton
           onRefresh={refresh}
           fetching={
-            summary.isFetching || trend.isFetching || keyTrend.isFetching
+            summary.isFetching ||
+            trend.isFetching ||
+            keyTrend.isFetching ||
+            latency.isFetching
           }
         />
         {/* The summary on screen, every row of it, not the fields being edited. */}
@@ -291,8 +373,14 @@ export function UsageView() {
         <>
           <p role="status" className="text-sm text-muted-foreground">
             {shownBy?.label ?? summary.data.by}{" "}
-            <span data-testid="usage-row-count">{rows.length}</span>개 · 요청순
+            <span data-testid="usage-row-count">
+              {rows.filter((row) => row.key !== null).length}
+            </span>
+            개 · 요청순
           </p>
+          {byModel && latency.isError && (
+            <ErrorAlert error={latency.error} about="응답 시간 · " />
+          )}
           {rows.length > 0 && (
             <div
               className={cn(
@@ -313,19 +401,37 @@ export function UsageView() {
                         기준 {LOW_SUCCESS_RATE_PERCENT}%
                       </span>
                     </TableHead>
+                    {showLatency && (
+                      <TableHead>
+                        응답 시간{" "}
+                        <span className="text-xs font-normal">중앙값</span>
+                      </TableHead>
+                    )}
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {rows.map((row) => (
-                    <TableRow key={row.key} data-usage-key={row.key}>
+                    <TableRow
+                      key={row.key === null ? "none" : `key ${row.key}`}
+                      data-usage-key={row.key ?? undefined}
+                      data-usage-row={row.key === null ? "none" : undefined}
+                    >
                       <TableCell>
-                        <span
-                          className={cn(byKid && "font-mono text-[0.8rem]")}
-                        >
-                          {row.key}
-                        </span>
+                        {row.key === null ? (
+                          <span className="text-muted-foreground">(없음)</span>
+                        ) : (
+                          // A name may be long: a model's is whatever the caller sent.
+                          <div
+                            className={cn(
+                              "w-max max-w-64 wrap-anywhere whitespace-normal",
+                              (byKid || byModel) && "font-mono text-[0.8rem]"
+                            )}
+                          >
+                            {row.key}
+                          </div>
+                        )}
                         {/* A kid the list does not hold is shown by itself. */}
-                        {holders.has(row.key) && (
+                        {row.key !== null && holders.has(row.key) && (
                           <span
                             data-column="holder"
                             className="block text-xs text-muted-foreground"
@@ -345,9 +451,31 @@ export function UsageView() {
                         column="total_tokens"
                       />
                       <SuccessCell row={row} />
+                      {showLatency && (
+                        <LatencyCell
+                          row={latencies.get(row.key)}
+                          pending={latencyPending}
+                        />
+                      )}
                     </TableRow>
                   ))}
+                  {summary.data.other !== null && (
+                    <SumRow
+                      name="other"
+                      label={`그 밖의 ${formatCount(summary.data.other.folded)}개`}
+                      row={summary.data.other}
+                      showLatency={showLatency}
+                    />
+                  )}
                 </TableBody>
+                <TableFooter>
+                  <SumRow
+                    name="total"
+                    label="합계"
+                    row={summary.data.total}
+                    showLatency={showLatency}
+                  />
+                </TableFooter>
               </Table>
             </div>
           )}
