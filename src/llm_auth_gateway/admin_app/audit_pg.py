@@ -502,7 +502,7 @@ class AuditReader:
     ) -> list[dict[str, Any]]:
         """Proxy outcomes per value of SUMMARY_GROUPS[by] over the period: requests, successes,
         tokens (SUMMARY_COLUMNS), most requests first, ties by key. The outcomes that have no
-        value there are a group of their own, its key None, whatever its rank.
+        value there are a group of their own, its key None, ranked apart and so never folded.
 
         Named groups past the `limit` first ones are folded into one last row, which says how
         many it holds (`folded`, 0 in every other row). A `limit` of None folds none -- a rank
@@ -519,7 +519,7 @@ with grouped as (
       and occurred_at >= %(since)s and occurred_at < %(until)s
     group by {column}
 ), ranked as (
-    select *, key is not null and coalesce(
+    select *, coalesce(
         row_number() over (partition by key is null order by requests desc, key) > %(limit)s,
         false) as past_limit
     from grouped
