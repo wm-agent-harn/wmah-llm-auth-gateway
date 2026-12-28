@@ -407,6 +407,7 @@ export type AuditFilters = {
   team: string
   actor_kind: string
   actor_id: string
+  correlation_id: string
 }
 
 export const EMPTY_AUDIT_FILTERS: AuditFilters = {
@@ -417,6 +418,7 @@ export const EMPTY_AUDIT_FILTERS: AuditFilters = {
   team: "",
   actor_kind: "",
   actor_id: "",
+  correlation_id: "",
 }
 
 function setFilters(params: URLSearchParams, filters: AuditFilters) {

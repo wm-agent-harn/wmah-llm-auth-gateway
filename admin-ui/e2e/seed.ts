@@ -23,6 +23,9 @@ type Row = {
   id: string
   kind: string
   agoMinutes: number
+  // How long before `agoMinutes` ago the row is, in seconds: an attempt, before its outcome.
+  secondsBefore?: number
+  correlationId?: string
   route: string
   kid: string | null
   owner: string | null
@@ -119,7 +122,8 @@ function rowSql(row: Row): string {
     quote(row.id),
     quote(row.kind),
     quote(row.phase),
-    `now() - interval '${row.agoMinutes} minutes'`,
+    `now() - interval '${row.agoMinutes} minutes ${row.secondsBefore ?? 0} seconds'`,
+    quote(row.correlationId),
     quote(row.route),
     quote(row.kid),
     quote(row.owner),
@@ -137,7 +141,8 @@ function rowSql(row: Row): string {
 function insertSql(rows: readonly Row[]): string {
   return (
     "insert into lag_audit.usage_events (stream_entry_id, event_kind, phase, occurred_at, " +
-    "route, kid, owner, team, action, actor, result, provider_usage, status_after, raw) " +
+    "correlation_id, route, kid, owner, team, action, actor, result, provider_usage, " +
+    "status_after, raw) " +
     `values ${rows.map(rowSql).join(", ")};`
   )
 }
@@ -148,8 +153,13 @@ export function seedSql(): string {
 
 // Older than the periods the specs count in (the last day or week): the counts in SEED and the
 // specs' own counts stay what they are whichever spec runs first. A longer period is read only
-// for a kind of event the seed has none of.
+// for a kind of event the seed has none of, or by a value only the spec's own rows hold.
 export const BEYOND_SPEC_PERIODS_MINUTES = 8 * 24 * 60
+
+/** The stream id of the attempt written with the outcome `id`. */
+export function attemptId(id: string): string {
+  return `${id}-attempt`
+}
 
 export type ProxyOutcome = {
   id: string
@@ -158,11 +168,13 @@ export type ProxyOutcome = {
   result: string
   agoMinutes: number
   tokens?: number
+  // With it the request's attempt is written too, this long before its outcome.
+  tookSeconds?: number
 }
 
 /** proxy_usage outcomes a spec brings itself — for keys it issued, whose kids are known only
- * then, or over a period of its own — as the lane's own rows are written. Each must be at
- * least BEYOND_SPEC_PERIODS_MINUTES old. */
+ * then, or over a period of its own — as the lane's own rows are written. An outcome's `id` is
+ * its request's number as well. Each must be at least BEYOND_SPEC_PERIODS_MINUTES old. */
 export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
   for (const outcome of outcomes) {
     if (outcome.agoMinutes < BEYOND_SPEC_PERIODS_MINUTES)
@@ -171,16 +183,29 @@ export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
       )
   }
   return insertSql(
-    outcomes.map((outcome) =>
-      proxy(
-        outcome.id,
-        outcome.agoMinutes,
-        outcome.kid,
-        outcome.owner,
-        outcome.result,
-        outcome.tokens ?? 0
-      )
-    )
+    outcomes.flatMap((outcome) => {
+      const row: Row = {
+        ...proxy(
+          outcome.id,
+          outcome.agoMinutes,
+          outcome.kid,
+          outcome.owner,
+          outcome.result,
+          outcome.tokens ?? 0
+        ),
+        correlationId: outcome.id,
+      }
+      if (outcome.tookSeconds === undefined) return [row]
+      const attempt: Row = {
+        ...row,
+        id: attemptId(outcome.id),
+        phase: "attempt",
+        secondsBefore: outcome.tookSeconds,
+        result: undefined,
+        tokens: undefined,
+      }
+      return [attempt, row]
+    })
   )
 }
 

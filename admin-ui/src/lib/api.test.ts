@@ -274,6 +274,7 @@ describe("CSV export links", () => {
       event_kind: "proxy_usage",
       owner: " 김민지 ",
       kid: " ",
+      correlation_id: " r-1 ",
     }
     const url = new URL(auditExportUrl(period, filters), base)
     const search = auditSearchParams(period, filters, {
@@ -286,6 +287,7 @@ describe("CSV export links", () => {
     expect(url.pathname).toBe(AUDIT_EXPORT_PATH)
     expect([...url.searchParams]).toEqual([...search])
     expect(url.searchParams.get("owner")).toBe("김민지")
+    expect(url.searchParams.get("correlation_id")).toBe("r-1")
     expect(url.searchParams.has("kid")).toBe(false)
   })
 
