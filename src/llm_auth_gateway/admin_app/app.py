@@ -54,6 +54,7 @@ from llm_auth_gateway.admin_app.audit_pg import (
     BucketLimitError,
     HistogramBucket,
     PeriodOutOfRangeError,
+    SummaryGroup,
     TimeseriesGroup,
     UsageBucket,
     resolve_time_zone,
@@ -131,12 +132,13 @@ JSON_MEDIA_TYPE = "application/json"
 # Logged in place of a sign-in name that is not an operator's. What arrives in that field
 # can be a password typed one box early, and log extras are not redacted (logging.py).
 UNKNOWN_OPERATOR = "unknown"
-# How many chart reads (/api/usage/timeseries, /api/audit/histogram) may be running against
-# PostgreSQL at once, all operators together. Each holds a connection to the database
-# wmah-data shares, for up to audit_pg.PG_STATEMENT_TIMEOUT_SECONDS. One admin-ui screen sends
-# at most two at once -- the usage screen its trend and its per-key trend; the audit screen
-# one histogram -- and the UI does not abort a read a newer one replaced, which keeps its slot
-# until it ends. Eight is four such screens at once.
+# How many chart reads (/api/usage/timeseries, /api/usage/latency, /api/audit/histogram) may be
+# running against PostgreSQL at once, all operators together. Each holds a connection to the
+# database wmah-data shares, for up to audit_pg.PG_STATEMENT_TIMEOUT_SECONDS. One admin-ui
+# screen sends at most three at once -- the usage screen its trend, its per-key trend and, by
+# model, the response times; the audit screen one histogram -- and the UI does not abort a read
+# a newer one replaced, which keeps its slot until it ends. Eight is two such screens at once,
+# with room for two reads more.
 CHART_READS_MAX = 8
 # How long a chart read past the cap waits for a slot before it is refused with 503
 # audit_reads_busy. A chart read normally ends in milliseconds: one that finds every slot
@@ -1085,20 +1087,29 @@ def _add_audit_routes(app: FastAPI) -> None:
         request: Request,
         since: datetime,
         until: datetime,
-        by: Literal["kid", "owner"] = "kid",
+        by: SummaryGroup = "kid",
     ) -> dict[str, Any]:
         since, until = _period(since, until)
         return await request.app.state.audit.summary(by=by, since=since, until=until)
+
+    @app.get(f"{API_PREFIX}/usage/latency")
+    async def usage_latency(request: Request, since: datetime, until: datetime) -> dict[str, Any]:
+        """How long each model took to answer over the period. Apart from the summary, whose
+        rows are then there without it, and under a chart read's slot: it reads the period's
+        events twice."""
+        since, until = _period(since, until)
+        async with _chart_read_slot(request):
+            return await request.app.state.audit.latency(since=since, until=until)
 
     @app.get(f"{API_PREFIX}/usage/summary/export")
     async def usage_summary_export(
         request: Request,
         since: datetime,
         until: datetime,
-        by: Literal["kid", "owner"] = "kid",
+        by: SummaryGroup = "kid",
     ) -> Response:
-        """Every row of /api/usage/summary for the same period and grouping, past its
-        SUMMARY_MAX_ROWS, as one CSV file. One statement: there is one row per key or owner."""
+        """Every row of /api/usage/summary for the same period and grouping, the ones it folds
+        too, as one CSV file. One statement: there is one row per group."""
         since, until = _period(since, until)
         filename = _export_name(f"usage-by-{by}", since, until)
         async with _export_slot(request):

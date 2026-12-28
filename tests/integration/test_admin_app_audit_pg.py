@@ -314,6 +314,8 @@ def test_the_summary_counts_outcomes_and_tokens_per_key_and_per_owner(
             {"key": "k2", "requests": 1, "successes": 1, "total_tokens": 0},
             {"key": "k3", "requests": 1, "successes": 1, "total_tokens": 7},
         ],
+        "other": None,
+        "total": {"requests": 5, "successes": 4, "total_tokens": 22},
     }
     assert by_owner.json() == {
         "by": "owner",
@@ -321,8 +323,10 @@ def test_the_summary_counts_outcomes_and_tokens_per_key_and_per_owner(
             {"key": "dan", "requests": 4, "successes": 3, "total_tokens": 15},
             {"key": "erin", "requests": 1, "successes": 1, "total_tokens": 7},
         ],
+        "other": None,
+        "total": {"requests": 5, "successes": 4, "total_tokens": 22},
     }
-    assert audit_admin.get("/api/usage/summary", params=_period(by="team")).status_code == 422
+    assert audit_admin.get("/api/usage/summary", params=_period(by="route")).status_code == 422
 
 
 def test_the_summary_counts_a_claude_answers_tokens(audit_admin, lag_audit_dsn) -> None:
@@ -503,8 +507,7 @@ def test_the_timeseries_by_kid_gives_the_leading_keys_and_folds_the_rest(
     ]
     assert series(top=1) == [("k1", False, None, [2, 1, 1]), (None, True, 4, [2, 2, 3])]
     assert series(top=10)[-1] == ("k5", False, None, [0, 0, 1])
-    # The ungrouped form still counts the outcome without a kid; the grouped one, like the
-    # summary, does not.
+    # The ungrouped form still counts the outcome without a kid; the grouped one does not.
     ungrouped = audit_admin.get(
         "/api/usage/timeseries", params={k: v for k, v in period.items() if k != "group_by"}
     ).json()
@@ -1413,7 +1416,7 @@ def test_the_exports_refuse_what_the_reads_they_export_refuse_and_have_no_page(
         assert (got.status_code, got.json()["error"]) == (
             expected.status_code, expected.json()["error"]
         ), params
-    assert audit_admin.get(SUMMARY_EXPORT, params=_period(by="team")).status_code == 422
+    assert audit_admin.get(SUMMARY_EXPORT, params=_period(by="route")).status_code == 422
     # The search's page parameters mean nothing to an export: every row, whatever they say.
     paged = audit_admin.get(AUDIT_EXPORT, params=_period(limit=1, cursor="not-a-cursor"))
     assert len(_csv_rows(paged)) == 1 + 3
