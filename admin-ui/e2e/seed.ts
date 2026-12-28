@@ -38,6 +38,7 @@ type Row = {
   result?: string
   providerStatusCode?: number
   tokens?: number
+  usage?: Record<string, unknown>
   statusAfter?: string
 }
 
@@ -138,7 +139,11 @@ function rowSql(row: Row): string {
     json(row.actor),
     quote(row.result),
     String(row.providerStatusCode ?? null),
-    json(row.tokens === undefined ? undefined : { total_tokens: row.tokens }),
+    json(
+      row.tokens === undefined
+        ? undefined
+        : { total_tokens: row.tokens, ...row.usage }
+    ),
     quote(row.statusAfter),
     "'{}'::jsonb",
   ].join(", ")})`
@@ -179,6 +184,8 @@ export type ProxyOutcome = {
   result: string
   agoMinutes: number
   tokens?: number
+  // What the provider's usage says besides the total: without it, no amount can be worked out.
+  usage?: Record<string, unknown>
   // With it the request's attempt is written too, this long before its outcome.
   tookSeconds?: number
 }
@@ -207,6 +214,7 @@ export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
         correlationId: outcome.id,
         project: outcome.project,
         model: outcome.model,
+        usage: outcome.usage,
       }
       if (outcome.team !== undefined) row.team = outcome.team
       if (outcome.tookSeconds === undefined) return [row]

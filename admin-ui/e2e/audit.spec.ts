@@ -135,9 +135,14 @@ function fileTime(iso: string): string {
 
 /** A summary row as its CSV line: a group without a name has an empty key. */
 function summaryLine(row: UsageSummary["rows"][number]): string[] {
-  return [row.key ?? "", row.requests, row.successes, row.total_tokens].map(
-    String
-  )
+  return [
+    row.key ?? "",
+    row.requests,
+    row.successes,
+    row.total_tokens,
+    row.unpriced_requests,
+    row.unmeasured_requests,
+  ].map(String)
 }
 
 /** A Date as an `<input type="datetime-local">` value, in local time — the browser and
@@ -748,8 +753,16 @@ test("CSV 내보내기 downloads the usage summary on screen: every row, by the 
   expect(file.bom).toBe(true)
   expect(file.name).toMatch(EXPORT_FILE_NAME)
   expect(file.name).toMatch(/^lag-usage-by-kid_/)
+  // Without a price there is no currency, and so no column of amounts.
   expect(file.rows).toEqual([
-    ["key", "requests", "successes", "total_tokens"],
+    [
+      "key",
+      "requests",
+      "successes",
+      "total_tokens",
+      "unpriced_requests",
+      "unmeasured_requests",
+    ],
     ...byKid.rows.map(summaryLine),
   ])
 

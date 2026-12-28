@@ -4,6 +4,7 @@ import { EXPIRING_SOON_DAYS } from "@/lib/constants"
 import {
   formatActor,
   formatAverage,
+  formatMoney,
   formatPercent,
   formatRemaining,
   formatSeconds,
@@ -81,6 +82,28 @@ describe("formatPercent", () => {
     expect(formatPercent(33.333)).toBe("33.3%")
     expect(formatPercent(100)).toBe("100%")
     expect(formatPercent(0)).toBe("0%")
+  })
+})
+
+describe("formatMoney", () => {
+  it.each([
+    ["1", "USD 1.00"],
+    ["1234.5", "USD 1,234.50"],
+    // Two places from 1 up.
+    ["1.005", "USD 1.01"],
+    ["1.2345", "USD 1.23"],
+    // Up to four below it.
+    ["0.12", "USD 0.12"],
+    ["0.5", "USD 0.50"],
+    ["0.12345", "USD 0.1235"],
+    ["0.0001", "USD 0.0001"],
+    // Less than that is not nothing.
+    ["0.00009999", "USD 0.0001 미만"],
+    ["0.000000000001", "USD 0.0001 미만"],
+    // Nothing is a price of 0.
+    ["0", "USD 0"],
+  ])("%s is %s", (amount, text) => {
+    expect(formatMoney({ currency: "USD", amount })).toBe(text)
   })
 })
 

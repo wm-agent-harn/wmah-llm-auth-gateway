@@ -184,10 +184,19 @@ export type AuditHistogram = {
   points: HistogramPoint[]
 }
 
+// Decimal text, so that nothing rounds it.
+export type Money = { currency: string; amount: string }
+
 export type UsageCounts = {
   requests: number
   successes: number
   total_tokens: number
+  // One per currency; empty when no request has an amount.
+  cost: Money[]
+  // Requests `cost` leaves out: their tokens are known but not the price that day, and the
+  // provider may have charged for them but their tokens are not known.
+  unpriced_requests: number
+  unmeasured_requests: number
 }
 
 export type UsageSummary = {

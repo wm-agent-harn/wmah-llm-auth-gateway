@@ -5,11 +5,12 @@ import type { Page } from "@playwright/test"
 
 import {
   KEYS_PATH,
+  MODELS_PATH,
   USAGE_LATENCY_PATH,
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
 } from "../src/lib/constants.ts"
-import type { IssuedKey, UsageTimeseries } from "../src/lib/api-types.ts"
+import type { IssuedKey, Model, UsageTimeseries } from "../src/lib/api-types.ts"
 import {
   apiPost,
   apiSignIn,
@@ -41,6 +42,8 @@ const EPSILON_PX = 0.5
 
 // Another period, for the groupings: a day further back than any the trends are read over.
 const GROUPS_END_HOURS_AGO = 300 * HOURS_PER_DAY
+// Another, for the amounts, between the two.
+const AMOUNTS_END_HOURS_AGO = 270 * HOURS_PER_DAY
 
 const CARDS = "요청 수, 오류율, 토큰의 추이"
 
@@ -81,6 +84,9 @@ async function readPeriod(
   )
   return trend
 }
+
+const table = (page: Page) =>
+  page.getByRole("region", { name: "사용량 순위 표" })
 
 type Box = { left: number; right: number; top: number; bottom: number }
 
@@ -264,13 +270,20 @@ test.describe("by each grouping", () => {
     )
   })
 
-  const table = (page: Page) =>
-    page.getByRole("region", { name: "사용량 순위 표" })
-  /** A row's name, counts and, by model, its times, as the table shows them. */
-  const shown = (page: Page, row: string) =>
-    table(page).locator(`tr${row}`).locator("td").allInnerTexts()
-  const cells = (name: string, requests: number, tokens: number, of: string) =>
-    [name, String(requests), String(tokens), of] as const
+  /** A row's name, counts, amount and, by model, its times, as the table shows them. */
+  const shown = async (page: Page, row: string) =>
+    (await table(page).locator(`tr${row}`).locator("td").allInnerTexts()).map(
+      (text) => text.replaceAll("\u00a0", " ")
+    )
+  const cells = (
+    name: string,
+    requests: number,
+    tokens: number,
+    amount: string,
+    of: string
+  ) => [name, String(requests), String(tokens), amount, of] as const
+  // The seeded usage has a total and no more, which no price can be put to.
+  const NO_TOKENS = "토큰 기록 없음"
 
   test("the rows add up to one total, with a row for no name and one for the rest", async ({
     page,
@@ -279,8 +292,14 @@ test.describe("by each grouping", () => {
   }) => {
     await signIn(page, lane, "alice", "#/usage")
     await readPeriod(page, 1, GROUPS_END_HOURS_AGO)
-    const total = cells("합계", 206, 403, "99.5%\n성공 205건")
-    const none = cells("(없음)", 1, 0, "0.0%\n낮음\n성공 0건")
+    const total = cells(
+      "합계",
+      206,
+      403,
+      `${NO_TOKENS}\n205건 제외: ${NO_TOKENS} 205`,
+      "99.5%\n성공 205건"
+    )
+    const none = cells("(없음)", 1, 0, "—", "0.0%\n낮음\n성공 0건")
     const count = page.getByTestId("usage-row-count")
 
     await expect(count).toHaveText("1")
@@ -304,7 +323,7 @@ test.describe("by each grouping", () => {
     }
     // The summary gives 200 names a row: the last four of the projects that tie are past it.
     expect(await shown(page, '[data-usage-row="other"]')).toEqual(
-      cells("그 밖의 4개", 4, 4, "100.0%\n성공 4건")
+      cells("그 밖의 4개", 4, 4, NO_TOKENS, "100.0%\n성공 4건")
     )
     // What adds rows up draws no bar.
     await expect(
@@ -322,12 +341,12 @@ test.describe("by each grouping", () => {
       "95%는"
     )
     expect(await shown(page, model("demo-small"))).toEqual([
-      ...cells("demo-small", 2, 200, "100.0%\n성공 2건"),
+      ...cells("demo-small", 2, 200, NO_TOKENS, "100.0%\n성공 2건"),
       "3초\n95%는 3.9초 이내",
     ])
     // Without an attempt to time it from, and refused before any model was called.
     expect(await shown(page, model("demo-large"))).toEqual([
-      ...cells("demo-large", 203, 203, "100.0%\n성공 203건"),
+      ...cells("demo-large", 203, 203, NO_TOKENS, "100.0%\n성공 203건"),
       "—",
     ])
     expect(await shown(page, '[data-usage-row="none"]')).toEqual([...none, "—"])
@@ -410,6 +429,176 @@ test.describe("by each grouping", () => {
     await expect(times).toBeVisible()
     await expect(page.getByRole("alert")).toHaveCount(0)
   })
+})
+
+test("a price typed on the models screen makes amounts of past use; what has none is counted, not zero", async ({
+  page,
+  lane,
+}) => {
+  const run = uniqueName("amount")
+  const [priced, euro, unlisted, silent] = [
+    `${run}-priced`,
+    `${run}-euro`,
+    `${run}-unlisted`,
+    `${run}-silent`,
+  ]
+  const request = {
+    kid: run,
+    owner: `${run}-owner`,
+    result: "success",
+    agoMinutes: (AMOUNTS_END_HOURS_AGO + 1) * MINUTES_PER_HOUR,
+  }
+  // The total counts every row of the period, so what an earlier run left there goes first.
+  psql(
+    lane.pgContainer,
+    "delete from lag_audit.usage_events where occurred_at between " +
+      `now() - interval '${AMOUNTS_END_HOURS_AGO + 2} hours' and ` +
+      `now() - interval '${AMOUNTS_END_HOURS_AGO} hours';`
+  )
+  psql(
+    lane.pgContainer,
+    proxyOutcomesSql([
+      {
+        ...request,
+        id: `${run}-1`,
+        model: priced,
+        tokens: 1_050_000,
+        usage: {
+          prompt_tokens: 1_000_000,
+          completion_tokens: 50_000,
+          prompt_tokens_details: {
+            cached_tokens: 300_000,
+            cache_write_tokens: 200_000,
+          },
+        },
+      },
+      {
+        ...request,
+        id: `${run}-2`,
+        model: priced,
+        result: "upstream_timeout",
+      },
+      {
+        ...request,
+        id: `${run}-3`,
+        model: euro,
+        tokens: 2_500_000,
+        usage: { input_tokens: 2_000_000, output_tokens: 500_000 },
+      },
+      ...["4", "5"].map((id) => ({
+        ...request,
+        id: `${run}-${id}`,
+        model: unlisted,
+        tokens: 1050,
+        usage: { prompt_tokens: 1000, completion_tokens: 50 },
+      })),
+      { ...request, id: `${run}-6`, model: silent, tokens: 1050 },
+      { ...request, id: `${run}-7`, result: "auth_failure" },
+    ]),
+    PG_APP_ROLE
+  )
+  await apiPost<Model>(await apiSignIn(lane, "bob"), MODELS_PATH, {
+    name: euro,
+    provider: "alpha",
+    provider_model: euro,
+    price: {
+      effective_from: "2020-01-01",
+      currency: "EUR",
+      input_per_1m: "1.00",
+      cached_input_per_1m: "0.10",
+      output_per_1m: "4.00",
+    },
+  })
+  const open = (screen: string) =>
+    page
+      .getByRole("navigation", { name: "주 메뉴" })
+      .getByRole("link", { name: screen })
+      .click()
+  const byModel = async () => {
+    await open("사용량")
+    await readPeriod(page, 1, AMOUNTS_END_HOURS_AGO)
+    await page.getByRole("radio", { name: "모델별" }).check()
+  }
+  const amount = (row: string) =>
+    table(page).locator(`tr${row} [data-column="cost"]`)
+  // The lines of a cell apart, as they are on screen.
+  const asDrawn = { useInnerText: true }
+  const amountOf = (model: string) => amount(`[data-usage-key="${model}"]`)
+
+  // A price from before that use, without what it costs to write to the cache.
+  await signIn(page, lane, "alice", "#/models")
+  await page.getByRole("button", { name: "모델 추가" }).click()
+  const add = page.getByRole("dialog", { name: "모델 추가" })
+  await add.getByLabel("이름", { exact: true }).fill(priced)
+  await add.getByLabel("Provider", { exact: true }).selectOption("alpha")
+  await add.getByLabel("Provider 쪽 이름").fill(priced)
+  await add.getByLabel("입력", { exact: true }).fill("1.00")
+  await add.getByLabel("캐시 입력").fill("0.10")
+  await expect(add.getByLabel("캐시 쓰기 (선택)")).toHaveAccessibleDescription(
+    "캐시 쓰기를 따로 과금하지 않는 모델은 입력과 같은 값 · 비우면 캐시에 쓴 요청은 「단가 없음」"
+  )
+  await add.getByLabel("출력", { exact: true }).fill("4.00")
+  await add.getByLabel("적용 시작일 (UTC)").fill("2020-01-01")
+  await add.getByRole("button", { name: "추가" }).click()
+  await expect(add).toBeHidden()
+  await byModel()
+  await expect(amountOf(priced)).toHaveText("단가 없음")
+
+  // With it, the same use has an amount.
+  await open("모델")
+  await page.getByRole("button", { name: `${priced} 모델 동작` }).click()
+  await page.getByRole("menuitem", { name: "수정" }).click()
+  const edit = page.getByRole("dialog", { name: "모델 수정" })
+  await edit
+    .getByRole("checkbox", { name: "이미 적용된 가격 바로잡기" })
+    .check()
+  await expect(edit.getByLabel("캐시 쓰기 (선택)")).toHaveValue("")
+  await edit.getByLabel("캐시 쓰기 (선택)").fill("1.25")
+  await edit.getByRole("button", { name: "저장" }).click()
+  await expect(edit).toBeHidden()
+  await expect(page.locator(`tr[data-model="${priced}"]`)).toContainText(
+    "입력 1.00 · 캐시 0.10 · 캐시 쓰기 1.25 · 출력 4.00 USD"
+  )
+  await byModel()
+  // (500,000 * 1.00 + 300,000 * 0.10 + 200,000 * 1.25 + 50,000 * 4.00) / 1,000,000 = 0.98
+  await expect(amountOf(priced)).toHaveText("USD 0.98 1건 제외", asDrawn)
+  // (2,000,000 * 1.00 + 500,000 * 4.00) / 1,000,000 = 4
+  await expect(amountOf(euro)).toHaveText("EUR 4.00")
+  await expect(amountOf(unlisted)).toHaveText("단가 없음")
+  await expect(amountOf(silent)).toHaveText("토큰 기록 없음")
+  await expect(amount('[data-usage-row="none"]')).toHaveText("—")
+  const total = "EUR 4.00 USD 0.98 4건 제외: 단가 없음 2, 토큰 기록 없음 2"
+  await expect(amount('[data-usage-row="total"]')).toHaveText(total, asDrawn)
+  await expect(
+    page.getByText("금액은 단가로 계산한 추정치 · 청구액과 다를 수 있음")
+  ).toBeVisible()
+
+  // The file has the same amounts, a column for each currency.
+  const file = await page
+    .getByRole("link", { name: "CSV 내보내기" })
+    .evaluate(async (link: HTMLAnchorElement) =>
+      (await fetch(link.href)).text()
+    )
+  const lines = file.split("\r\n")
+  expect(lines[0]).toMatch(/,unmeasured_requests,cost_EUR,cost_USD$/)
+  expect(lines).toContain(`${priced},2,1,1050000,0,1,,0.98`)
+  expect(lines).toContain(`${euro},1,1,2500000,0,0,4,`)
+
+  for (const width of WIDTHS) {
+    await page.setViewportSize({ width, height: 900 })
+    expect(
+      await table(page).evaluate(
+        (region) => region.scrollWidth - region.clientWidth
+      ),
+      `the table scrolls sideways at ${width}px`
+    ).toBe(0)
+  }
+
+  await page.getByRole("radio", { name: "팀별" }).check()
+  await expect(
+    table(page).locator('tr[data-usage-key="seed-team"]')
+  ).toBeVisible()
+  await expect(amount('[data-usage-row="total"]')).toHaveText(total, asDrawn)
 })
 
 test("the ranking names whose key a kid is from the list the menu already read", async ({
