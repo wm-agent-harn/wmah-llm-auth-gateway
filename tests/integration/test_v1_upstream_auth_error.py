@@ -2,9 +2,10 @@
 
 The provider's 401 or 403 used to reach the client as it was. OpenAI SDKs raise a 401 as
 AuthenticationError and a 403 as PermissionDeniedError, so a developer whose gateway key had
-just been accepted read it as "my key is wrong". It is answered as the gateway's own
-`upstream_auth_error` instead: a 502 that says whose credentials were refused, carries nothing
-of the provider's body, and tells the SDK not to send the request again.
+just been accepted read it as "my key is wrong". A 402 is about the gateway's bill in the same
+way. All three are answered as the gateway's own `upstream_auth_error` instead: a 502 that says
+whose credentials were refused, carries nothing of the provider's body, and tells the SDK not to
+send the request again.
 """
 from __future__ import annotations
 
@@ -38,7 +39,7 @@ PROVIDER_REFUSAL = {
 ANSWER_HEADERS = {"content-length", "content-type", "x-request-id", "x-should-retry"}
 
 
-@pytest.mark.parametrize("upstream_status", [401, 403])
+@pytest.mark.parametrize("upstream_status", [401, 402, 403])
 @pytest.mark.parametrize(("route", "payload"), PROXY_ROUTES)
 def test_a_refusal_of_the_gateways_credentials_is_a_502_that_names_the_gateway(
     app_client,
@@ -78,7 +79,7 @@ def test_a_refusal_of_the_gateways_credentials_is_a_502_that_names_the_gateway(
         assert absent not in logged
 
 
-@pytest.mark.parametrize("upstream_status", [401, 403])
+@pytest.mark.parametrize("upstream_status", [401, 402, 403])
 @pytest.mark.parametrize(("route", "payload"), PROXY_ROUTES)
 def test_the_ledger_keeps_the_providers_status_beside_the_new_category(
     app_client, route: str, payload: dict[str, Any], upstream_status: int

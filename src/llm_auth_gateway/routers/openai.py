@@ -48,6 +48,7 @@ from llm_auth_gateway.provider import (
 from llm_auth_gateway.security_headers import route_path, under
 from llm_auth_gateway.usage import RedisUsageStore, UsageEvent, UsageEventType, new_correlation_id
 from llm_auth_gateway.vault import RedisVault
+from llm_auth_gateway.wire_json import read_json, write_json
 
 
 router = APIRouter(tags=["openai-compatible"])
@@ -68,11 +69,15 @@ ROUTING_ERROR_TYPES: Final = {
 # The error_category of a model_not_found whose cause is the provider: the model is offered, and
 # this gateway is not connected to where it goes. Never answered, only recorded.
 PROVIDER_NOT_CONNECTED: Final = "provider_not_connected"
-# The provider refusing the gateway itself (#110): its credentials, or with a 403 its access --
-# Azure answers a blocked network or a suspended resource that way. Passed on as they are, an
-# OpenAI SDK would raise them as the caller's own key being refused.
+# The provider refusing the gateway itself (#110): its credentials, with a 402 its billing, or
+# with a 403 its access -- Azure answers a blocked network or a suspended resource that way.
+# Passed on as they are, an OpenAI SDK would raise them as the caller's own doing.
 UPSTREAM_AUTH_STATUSES: Final = frozenset(
-    {status.HTTP_401_UNAUTHORIZED, status.HTTP_403_FORBIDDEN}
+    {
+        status.HTTP_401_UNAUTHORIZED,
+        status.HTTP_402_PAYMENT_REQUIRED,
+        status.HTTP_403_FORBIDDEN,
+    }
 )
 
 
@@ -170,6 +175,11 @@ def _is_json_media_type(content_type: str | None) -> bool:
     return subtype == "json" or subtype.endswith("+json")
 
 
+class _ProviderAnswer(JSONResponse):
+    def render(self, content: Any) -> bytes:
+        return write_json(content)
+
+
 class _InvalidRequestBody(Exception):
     """The body is not a JSON object; answered as invalid_request_body with `status_code`."""
 
@@ -180,17 +190,17 @@ class _InvalidRequestBody(Exception):
 
 async def _parse_json_body(request: Request) -> dict[str, Any]:
     # The status codes are the ones the Body() path gave these before #2: 422 for a body that
-    # is missing, not JSON by content-type, malformed or not an object, 400 for one that is not
-    # UTF-8. The body they come with is the /v1 envelope (#106), which echoes nothing of the
-    # request back.
+    # is missing, not JSON by content-type, malformed, more than read_json reads or not an
+    # object, 400 for one that is not UTF-8. The body they come with is the /v1 envelope (#106),
+    # which echoes nothing of the request back.
     raw = await request.body()
     if not raw or not _is_json_media_type(request.headers.get("content-type")):
         raise _InvalidRequestBody(status.HTTP_422_UNPROCESSABLE_CONTENT)
     try:
-        parsed = json.loads(raw)
+        parsed = read_json(raw)
     except UnicodeDecodeError as exc:
         raise _InvalidRequestBody(status.HTTP_400_BAD_REQUEST) from exc
-    except json.JSONDecodeError as exc:
+    except ValueError as exc:
         raise _InvalidRequestBody(status.HTTP_422_UNPROCESSABLE_CONTENT) from exc
     if not isinstance(parsed, dict):
         raise _InvalidRequestBody(status.HTTP_422_UNPROCESSABLE_CONTENT)
@@ -446,7 +456,7 @@ async def _proxy_endpoint(
             correlation_id,
             headers={SHOULD_RETRY_HEADER: "false"},
         )
-    return JSONResponse(
+    return _ProviderAnswer(
         status_code=provider_result.status_code,
         content=provider_result.body,
         headers=provider_result.headers,
