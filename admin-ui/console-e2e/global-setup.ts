@@ -4,29 +4,36 @@
 // value. Refuses to start on more than one worker, and on any missing piece — the skip, when
 // there is one, is `npm run e2e:console`'s decision (run-lane.ts), never this one's.
 
-import { randomBytes, randomUUID } from "node:crypto"
+import { randomUUID } from "node:crypto"
 import { mkdtempSync, readFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 import type { FullConfig } from "@playwright/test"
 
-import { removeLabelled, startRedis, stopBackend } from "../e2e-shared/infra.ts"
+import {
+  generatedSecret,
+  LOOPBACK_HOST,
+  startGateway,
+  type Gateway,
+} from "../e2e-shared/gateway.ts"
+import {
+  freePort,
+  removeLabelled,
+  startRedis,
+  stopBackend,
+} from "../e2e-shared/infra.ts"
 import { removeLaneOutput, runtimeProblems } from "../e2e-shared/lane.ts"
-import { expiringSoonDays, startGateway, type Gateway } from "./gateway.ts"
+import { expiringSoonDays } from "./gateway.ts"
 import {
   CONSOLE_CONTAINER_LABEL,
+  CONSOLE_KEY_PREFIX,
   CONSOLE_LANE_STATE_ENV,
   CONSOLE_OUTPUT_DIR_ENV,
-  GENERATED_SECRET_BYTES,
   SECRET_PREFIXES,
   SECRET_VALUE_CHARS,
   type ConsoleLaneState,
 } from "./lane.ts"
-
-// Generated for this run, held in this process tree's environment, never written to disk.
-const generatedSecret = () =>
-  randomBytes(GENERATED_SECRET_BYTES).toString("base64url")
 
 export default async function globalSetup(
   config: FullConfig
@@ -61,7 +68,22 @@ export default async function globalSetup(
   }
   try {
     const redis = await startRedis(label)
-    gateway = await startGateway({ workDir, redisUrl: redis.url, ...secrets })
+    gateway = await startGateway({
+      workDir,
+      redisUrl: redis.url,
+      keyPrefix: CONSOLE_KEY_PREFIX,
+      // A port nothing listens on: the provider is never called, and a URL that answered would
+      // hide a call that should not have happened.
+      providers: [
+        {
+          name: "e2e",
+          url: `http://${LOOPBACK_HOST}:${await freePort()}`,
+          key: secrets.providerKey,
+        },
+      ],
+      pepper: secrets.pepper,
+      adminToken: secrets.adminToken,
+    })
     const state: ConsoleLaneState = {
       origin: gateway.origin,
       direct: gateway.url,

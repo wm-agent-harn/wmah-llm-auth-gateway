@@ -1,6 +1,7 @@
 import * as React from "react"
 import { useQuery } from "@tanstack/react-query"
 import {
+  BoxesIcon,
   ChartColumnIcon,
   KeyRoundIcon,
   LogOutIcon,
@@ -26,6 +27,7 @@ type NavItem = {
 const NAV: NavItem[] = [
   { label: "키", route: { name: "keys" }, icon: KeyRoundIcon },
   { label: "콘솔 계정", route: { name: "accounts" }, icon: UsersIcon },
+  { label: "모델", route: { name: "models" }, icon: BoxesIcon },
   { label: "감사", route: { name: "audit" }, icon: ScrollTextIcon },
   { label: "사용량", route: { name: "usage" }, icon: ChartColumnIcon },
 ]

@@ -42,6 +42,13 @@ describe("describeApiError", () => {
     [409, "expired_key", "conflict"],
     [409, "superseded_key", "conflict"],
     [409, "account_exists", "conflict"],
+    [404, "model_not_found", "not_found"],
+    [409, "model_exists", "conflict"],
+    [409, "model_changed", "conflict"],
+    [409, "price_already_applied", "conflict"],
+    [409, "model_unreadable", "conflict"],
+    [409, "model_table_not_empty", "conflict"],
+    [422, "invalid_model", "invalid"],
     [415, "json_required", "invalid"],
     [422, "invalid_request", "invalid"],
     [429, "locked", "locked"],
@@ -170,6 +177,15 @@ describe("buildRequestInit", () => {
       JSON_MEDIA_TYPE
     )
     expect(init.body).toBe('{"a":1}')
+  })
+})
+
+describe("a file's body", () => {
+  it("is sent as the bytes it holds, not as JSON of them", () => {
+    const body = new TextEncoder().encode('{"version": 1}').buffer
+    const init = buildRequestInit("POST", { csrf: "t", body })
+    expect(init.body).toBe(body)
+    expect(init.headers).toMatchObject({ "content-type": JSON_MEDIA_TYPE })
   })
 })
 

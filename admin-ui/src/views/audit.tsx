@@ -192,7 +192,10 @@ export function AuditView() {
           fetching={search.isFetching || histogram.isFetching}
         />
         {/* The search on screen, not the fields being edited. */}
-        <ExportLink href={auditExportUrl(applied.period, applied.filters)} />
+        <ExportLink
+          href={auditExportUrl(applied.period, applied.filters)}
+          label="CSV 내보내기"
+        />
       </PageHeader>
       <Card>
         <CardContent>

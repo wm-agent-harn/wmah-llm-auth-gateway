@@ -146,8 +146,9 @@ export function seedSql(): string {
   return insertSql(ROWS)
 }
 
-// Older than every period a spec reads (the last day or week): the counts in SEED and the
-// specs' own counts stay what they are whichever spec runs first.
+// Older than the periods the specs count in (the last day or week): the counts in SEED and the
+// specs' own counts stay what they are whichever spec runs first. A longer period is read only
+// for a kind of event the seed has none of.
 export const BEYOND_SPEC_PERIODS_MINUTES = 8 * 24 * 60
 
 export type ProxyOutcome = {
@@ -180,5 +181,23 @@ export function proxyOutcomesSql(outcomes: readonly ProxyOutcome[]): string {
         outcome.tokens ?? 0
       )
     )
+  )
+}
+
+/** A stream entry of a model change much as wmah-data's sink copies it: every field, as the text
+ * it is, in `raw`, and those the specs look at in their columns as well. Its time is
+ * `agoMinutes` ago instead of its own. */
+export function modelEventSql(
+  entry: { id: string; fields: Record<string, string> },
+  agoMinutes: number
+): string {
+  if (agoMinutes < BEYOND_SPEC_PERIODS_MINUTES)
+    throw new RangeError(`${entry.id} would land inside a period a spec reads`)
+  return (
+    "insert into lag_audit.usage_events " +
+    "(stream_entry_id, event_kind, occurred_at, route, action, actor, model, raw) " +
+    `select id, raw->>'event_kind', now() - interval '${agoMinutes} minutes', raw->>'route', ` +
+    "raw->>'action', (raw->>'actor')::jsonb, raw->>'model', raw " +
+    `from (values (${quote(entry.id)}, ${json(entry.fields)})) as entry (id, raw);`
   )
 }

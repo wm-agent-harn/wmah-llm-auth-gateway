@@ -17,6 +17,13 @@ export const SESSION_PATH = `${AUTH_PREFIX}/session`
 export const LOGOUT_PATH = `${AUTH_PREFIX}/logout`
 export const KEYS_PATH = `${API_PREFIX}/keys`
 export const ACCOUNTS_PATH = `${API_PREFIX}/accounts`
+// A model's name goes in the body, never in the path: it may hold a slash (#127).
+export const MODELS_PATH = `${API_PREFIX}/models`
+export const MODELS_EDIT_PATH = `${MODELS_PATH}/edit`
+export const MODELS_STOP_PATH = `${MODELS_PATH}/stop`
+export const MODELS_RESUME_PATH = `${MODELS_PATH}/resume`
+export const MODELS_EXPORT_PATH = `${MODELS_PATH}/export`
+export const MODELS_IMPORT_PATH = `${MODELS_PATH}/import`
 export const AUDIT_PATH = `${API_PREFIX}/audit`
 export const USAGE_SUMMARY_PATH = `${API_PREFIX}/usage/summary`
 export const USAGE_TIMESERIES_PATH = `${API_PREFIX}/usage/timeseries`
@@ -60,6 +67,7 @@ export const EVENT_KINDS = [
   "proxy_usage",
   "admin_lifecycle",
   "console_lifecycle",
+  "model_lifecycle",
   "ledger_gap",
 ] as const
 export const ACTIONS = [
@@ -70,11 +78,17 @@ export const ACTIONS = [
   "reset",
   "delete",
   "offboard",
+  "add",
+  "update",
+  "stop",
+  "resume",
+  "import",
 ] as const
 export const ACTOR_KINDS = [
   "admin_ui",
   "bootstrap_admin_bearer",
   "console_user",
+  "gateway_start",
 ] as const
 // The proxy_usage event kind, and the result its outcome carries when the provider answered
 // below 400 (routers/openai.py). Every other result of an outcome — provider_error,
@@ -100,6 +114,9 @@ export const KEY_HISTORY_DAYS = 30
 export const KEY_HISTORY_LIMIT = 10
 
 export const AUDIT_PAGE_SIZE = 50
+
+// What a new price's currency field starts out with.
+export const DEFAULT_CURRENCY = "USD"
 
 // A usage row whose success rate is below this is marked 낮음 (warn colour and icon).
 export const LOW_SUCCESS_RATE_PERCENT = 95

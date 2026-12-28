@@ -14,6 +14,8 @@ import {
 } from "../src/lib/constants.ts"
 import {
   laneState,
+  MODELS_KEY,
+  PROVIDERS_KEY,
   SCOPE_ACTIVE_KEY_PATTERN,
   SESSION_COOKIE_NAME,
   SESSION_KEY_PATTERN,
@@ -36,10 +38,12 @@ function redisClient(url: string) {
 type RedisClient = ReturnType<typeof redisClient>
 
 /** The gateway's usage stream, where every admin operation is recorded — the judge of
- * every spec. Also the lane's hand on the admin sessions and the vault, which live in the
- * same Redis. */
+ * every spec. Also the lane's hand on the admin sessions, the vault and the model table, which
+ * live in the same Redis. */
 export class Ledger {
   private readonly client: RedisClient
+  // What the gateway published, while a spec pretends otherwise.
+  private published: Record<string, string> | null = null
 
   constructor(client: RedisClient) {
     this.client = client
@@ -86,6 +90,39 @@ export class Ledger {
       }
     }
     throw new Error(`no scope holds ${kid} as its active key`)
+  }
+
+  /** As after Redis was lost: no model is left, readable or not. */
+  async emptyModelTable(): Promise<void> {
+    await this.client.del(MODELS_KEY)
+  }
+
+  /** An entry damaged by hand. */
+  async damageModel(name: string): Promise<void> {
+    await this.client.hSet(MODELS_KEY, name, "{}")
+  }
+
+  /** The list a gateway connected to `names` would have left at its start; none is a Redis no
+   * gateway has started on. The admin app reads only this list, and the lane's gateway never
+   * does. The fixture restores it, whatever becomes of the test. */
+  async pretendProviders(names: string[]): Promise<void> {
+    this.published ??= { ...(await this.client.hGetAll(PROVIDERS_KEY)) }
+    const kind = Object.values(this.published)[0]
+    await this.writeProviders(
+      Object.fromEntries(names.map((name) => [name, kind]))
+    )
+  }
+
+  async restoreProviders(): Promise<void> {
+    if (this.published === null) return
+    await this.writeProviders(this.published)
+    this.published = null
+  }
+
+  private async writeProviders(providers: Record<string, string>) {
+    const change = this.client.multi().del(PROVIDERS_KEY)
+    if (Object.keys(providers).length > 0) change.hSet(PROVIDERS_KEY, providers)
+    await change.exec()
   }
 }
 
@@ -253,7 +290,9 @@ export const test = base.extend<Fixtures>({
   ledger: async ({ lane }, use) => {
     const client = redisClient(lane.redisUrl)
     await client.connect()
-    await use(new Ledger(client))
+    const ledger = new Ledger(client)
+    await use(ledger)
+    await ledger.restoreProviders()
     await client.close()
   },
   // Every test records what the browser sent, and ends on the rule that holds everywhere:

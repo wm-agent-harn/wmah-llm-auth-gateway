@@ -45,12 +45,13 @@ export function RefreshButton({
 }
 
 /**
- * Downloads what the screen shows — the search as it was last run, every row of it, not the
- * fields as they are being edited — as a CSV file (#95). A plain link, not a fetch: the browser
- * streams a long export to disk as it arrives instead of holding it in memory, and names the
- * file from the server's answer. A failure shows as a failed download in the browser.
+ * Downloads what the screen shows as a file: a search as it was last run, every row of it, not
+ * the fields as they are being edited (#95), or the model table (#127). A plain link, not a
+ * fetch: the browser streams a long export to disk as it arrives instead of holding it in
+ * memory, and names the file from the server's answer. A failure shows as a failed download in
+ * the browser.
  */
-export function ExportLink({ href }: { href: string }) {
+export function ExportLink({ href, label }: { href: string; label: string }) {
   return (
     <a
       href={href}
@@ -60,7 +61,7 @@ export function ExportLink({ href }: { href: string }) {
       className={cn(buttonVariants({ variant: "outline" }))}
     >
       <DownloadIcon data-icon="inline-start" />
-      CSV 내보내기
+      {label}
     </a>
   )
 }

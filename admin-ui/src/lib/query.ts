@@ -23,6 +23,7 @@ export const queryKeys = {
   keys: ["keys"] as const,
   keyList: (filters: KeyFilters) => ["keys", filters] as const,
   accounts: ["accounts"] as const,
+  models: ["models"] as const,
   audit: (period: Period, filters: AuditFilters) =>
     ["audit", period, filters] as const,
   // One page of a key's events for its drawer — not the audit screen's paged search, whose

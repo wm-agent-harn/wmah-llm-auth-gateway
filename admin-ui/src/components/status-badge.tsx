@@ -3,14 +3,17 @@ import {
   ArrowLeftRightIcon,
   BanIcon,
   CircleCheckIcon,
+  CirclePauseIcon,
   ClockIcon,
   TriangleAlertIcon,
+  UnplugIcon,
   type LucideIcon,
 } from "lucide-react"
 
-import type { Key } from "@/lib/api-types"
+import type { Key, Model } from "@/lib/api-types"
 import { keyDisplayStatus, type KeyDisplayStatus } from "@/lib/keys"
 import { KEY_STATUS_LABELS } from "@/lib/labels"
+import { modelStatus, type ModelStatus } from "@/lib/models"
 import { cn } from "@/lib/utils"
 
 type Tone = "ok" | "warn" | "off"
@@ -23,10 +26,9 @@ const TONE_CLASS: Record<Tone, string> = {
 
 // Icon, words and colour together — colour alone never carries the status. No status is
 // red: red belongs to destructive buttons.
-const DISPLAY: Record<
-  KeyDisplayStatus,
-  { label: string; icon: LucideIcon; tone: Tone }
-> = {
+type Display = { label: string; icon: LucideIcon; tone: Tone }
+
+const DISPLAY: Record<KeyDisplayStatus, Display> = {
   active: {
     label: KEY_STATUS_LABELS.active,
     icon: CircleCheckIcon,
@@ -40,6 +42,16 @@ const DISPLAY: Record<
   },
   revoked: { label: KEY_STATUS_LABELS.revoked, icon: BanIcon, tone: "off" },
   expired: { label: KEY_STATUS_LABELS.expired, icon: ClockIcon, tone: "off" },
+}
+
+const MODEL_DISPLAY: Record<ModelStatus, Display> = {
+  served: { label: "제공 중", icon: CircleCheckIcon, tone: "ok" },
+  stopped: { label: "중지", icon: CirclePauseIcon, tone: "off" },
+  disconnected: {
+    label: "Provider 연결 안 됨",
+    icon: UnplugIcon,
+    tone: "warn",
+  },
 }
 
 export function StatusLabel({
@@ -78,6 +90,20 @@ export function StatusBadge({
       data-status-badge={status}
       data-testid={status === "expiring" ? "expiring-badge" : undefined}
     >
+      {label}
+    </StatusLabel>
+  )
+}
+
+export function ModelStatusBadge({
+  model,
+}: {
+  model: Pick<Model, "offered" | "served">
+}) {
+  const status = modelStatus(model)
+  const { label, icon, tone } = MODEL_DISPLAY[status]
+  return (
+    <StatusLabel tone={tone} icon={icon} data-status-badge={status}>
       {label}
     </StatusLabel>
   )

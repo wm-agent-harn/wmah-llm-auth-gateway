@@ -7,6 +7,7 @@ import { useSyncExternalStore } from "react"
 export type Route =
   | { name: "keys" }
   | { name: "accounts" }
+  | { name: "models" }
   | { name: "audit" }
   | { name: "usage" }
 
@@ -15,6 +16,8 @@ export function parseRoute(hash: string): Route {
   switch (head) {
     case "accounts":
       return { name: "accounts" }
+    case "models":
+      return { name: "models" }
     case "audit":
       return { name: "audit" }
     case "usage":

@@ -7,6 +7,8 @@ import {
   AUDIT_OPENING_PERIOD_HOURS,
   AUDIT_PATH,
   KEY_TREND_TOP,
+  MODELS_PATH,
+  MODELS_STOP_PATH,
   USAGE_OPENING_PERIOD_HOURS,
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
@@ -14,15 +16,21 @@ import {
 import type {
   AuditHistogram,
   AuditPage,
+  Model,
   UsageSummary,
 } from "../src/lib/api-types.ts"
 import { ianaTimeZone } from "../src/lib/time-zone.ts"
-import { SEED } from "./seed.ts"
+import { psql } from "./infra.ts"
+import { PG_APP_ROLE } from "./lane.ts"
+import { BEYOND_SPEC_PERIODS_MINUTES, modelEventSql, SEED } from "./seed.ts"
 import {
+  apiPost,
+  apiSignIn,
   expect,
   settle,
   signIn,
   test,
+  uniqueName,
   type SentRequest,
   type Traffic,
 } from "./fixtures.ts"
@@ -325,6 +333,81 @@ test("the audit search filters by actor: alice's admin_ui events only", async ({
   expect(filteredParams.get("kid")).toBe(SEED.kid)
   expect(filteredParams.get("actor_kind")).toBe("admin_ui")
   expect(filteredParams.get("actor_id")).toBe("alice")
+})
+
+test("a model change, copied from the stream, is found by kind, action and actor, and says what changed", async ({
+  page,
+  lane,
+  ledger,
+}) => {
+  const name = uniqueName("audited")
+  const bob = await apiSignIn(lane, "bob")
+  await apiPost<Model>(bob, MODELS_PATH, {
+    name,
+    provider: "alpha",
+    provider_model: name,
+  })
+  const mark = await ledger.mark()
+  await apiPost<Model>(bob, MODELS_STOP_PATH, { name })
+  const [stopped] = await ledger.since(mark)
+  // And one as a gateway that filled its empty table from LAG_MODELS writes it (app.py): the
+  // lane's own has no such names.
+  const filled = {
+    id: `${stopped.id}-filled`,
+    fields: {
+      ...stopped.fields,
+      action: "import",
+      route: "LAG_MODELS",
+      actor: JSON.stringify({ kind: "gateway_start", id: "LAG_MODELS" }),
+    },
+  }
+  // Its counts are of the whole kind, so what an earlier run of it copied goes first.
+  psql(
+    lane.pgContainer,
+    "delete from lag_audit.usage_events where event_kind = 'model_lifecycle';"
+  )
+  for (const event of [stopped, filled])
+    psql(
+      lane.pgContainer,
+      modelEventSql(event, BEYOND_SPEC_PERIODS_MINUTES),
+      PG_APP_ROLE
+    )
+
+  await signIn(page, lane, "alice", "#/audit")
+  await page.getByRole("button", { name: "최근 30일" }).click()
+  const choose = async (field: string, choice: string) => {
+    await page
+      .getByRole("button", { name: `${field} 필터 추가`, exact: true })
+      .click()
+    await page
+      .getByRole("dialog", { name: `${field} 필터`, exact: true })
+      .getByRole("button", { name: choice })
+      .click()
+  }
+  await choose("종류", "모델 관리")
+  await expect(page.getByTestId("audit-row-count")).toHaveText("2")
+  await choose("동작", "모델 중지")
+  const found = page.locator(`tr[data-entry-id="${stopped.id}"]`)
+  await expect(page.getByTestId("audit-row-count")).toHaveText("1")
+  await expect(found).toContainText("모델 관리")
+  await expect(found).toContainText("모델 중지")
+  await found.locator("[data-row-trigger]").click()
+  const drawer = page.getByTestId("audit-drawer")
+  // Its fields, each under the backend's own name.
+  const field = (name: string) =>
+    drawer.locator("dt", { hasText: new RegExp(`^${name}$`) }).locator("+ dd")
+  await expect(field("model")).toHaveText(name)
+  await expect(field("changes")).toHaveText('{"offered":[true,false]}')
+  await expect(field("provider")).toHaveText("—")
+  await page.keyboard.press("Escape")
+  await expect(drawer).toBeHidden()
+
+  await page.getByRole("button", { name: "동작 필터 제거" }).click()
+  await choose("행위자 종류", "게이트웨이 시작")
+  await expect(page.getByTestId("audit-row-count")).toHaveText("1")
+  await expect(page.locator(`tr[data-entry-id="${filled.id}"]`)).toContainText(
+    "모델 가져오기"
+  )
 })
 
 test("the histogram adds up to the search, and a column narrows the search to its bucket", async ({
