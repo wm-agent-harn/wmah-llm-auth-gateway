@@ -54,6 +54,57 @@ export type OffboardResult = {
   revoked_kids: string[]
 }
 
+// A price per 1,000,000 tokens, from 00:00 UTC on `effective_from` (YYYY-MM-DD) to the next
+// row's date. Amounts are decimal text, so that nothing rounds them.
+export type ModelPrice = {
+  effective_from: string
+  currency: string
+  input_per_1m: string
+  cached_input_per_1m: string
+  output_per_1m: string
+}
+
+// model_table.py ModelEntry (#127), and whether callers can use it now: `offered` (not stopped)
+// and its provider connected.
+export type Model = {
+  name: string
+  provider: string
+  provider_model: string
+  max_output_tokens: number | null
+  features: string[] | null
+  prices: ModelPrice[]
+  offered: boolean
+  revision: number
+  served: boolean
+}
+
+// The table, and what a model in it may name. `providers` is what the last gateway to start is
+// connected to, empty until one has; `unreadable` names the entries the backend cannot read.
+export type ModelList = {
+  providers: string[]
+  features: string[]
+  models: Model[]
+  unreadable: string[]
+}
+
+// What an add states. A limit that is no number goes as it was typed.
+export type ModelDefinition = {
+  name: string
+  provider: string
+  provider_model: string
+  max_output_tokens?: number | string
+  features?: string[]
+  price?: ModelPrice
+}
+
+// The whole definition again, and the revision it is based on.
+export type ModelEdit = ModelDefinition & {
+  revision: number
+  correct_price?: true
+}
+
+export type ModelImport = { imported: number; not_served: string[] }
+
 export type AuditActor = { kind?: string; id?: string }
 
 // audit_pg.py EVENT_COLUMNS; empty values arrive as null.
@@ -78,6 +129,10 @@ export type AuditEvent = {
   actor: AuditActor | null
   status_after: string | null
   label: string | null
+  // On the outcome of a request that was sent to a provider.
+  provider: string | null
+  // On a change to a model: {field: [before, after]}.
+  changes: Record<string, unknown> | null
 }
 
 export type AuditPage = {

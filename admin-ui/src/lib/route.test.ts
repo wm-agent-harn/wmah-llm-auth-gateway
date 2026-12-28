@@ -6,6 +6,7 @@ describe("routes", () => {
   const routes: Route[] = [
     { name: "keys" },
     { name: "accounts" },
+    { name: "models" },
     { name: "audit" },
     { name: "usage" },
   ]

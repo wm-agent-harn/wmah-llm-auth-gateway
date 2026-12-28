@@ -353,6 +353,25 @@ Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)�
 (`GET /admin/usage?event_kind=model_lifecycle`). 삭제는 없습니다 — 잘못 더한 모델은 중지합니다.
 [손으로 고치는 두 경우](#백업과-복구)의 `DEL`과 `HDEL`은 게이트웨이를 거치지 않아 이벤트를 남기지 않습니다.
 
+### 관리 앱에서 관리하기
+
+[관리 앱](#관리-앱)의 **모델** 화면에서 아래 `curl`의 일을 모두 합니다. 저장한 내용은 다음 요청부터 적용됩니다.
+
+- **추가와 수정**: Provider 목록에는 연결된 것만 나옵니다. 수정하는 모델의 Provider가 연결되어 있지 않으면 그것도
+  「연결 안 됨」으로 나오고, 그대로 둔 채 가격 같은 다른 값을 고칠 수 있습니다. 창을 연 뒤 다른 운영자가 그 모델을
+  고쳤으면 저장을 거절하므로, 창을 닫고 새로 불러온 목록에서 다시 고칩니다.
+- **가격**: 수정 창에 지난 가격과 예정된 가격이 기간과 함께 나옵니다. 이미 적용된 가격은 「이미 적용된 가격
+  바로잡기」를 선택해야 바뀝니다([가격](#가격)). 선택하면 지금 적용 중인 가격이 채워지고, 시작일을 바꾸면 그날
+  시작한 가격으로 바뀝니다. 직접 적은 칸은 그대로 둡니다.
+- **제공 중지와 다시 제공**: 행의 메뉴에 있습니다.
+- **내보내기와 가져오기**: 표를 바꾼 뒤마다 「내보내기」로 파일을 받아 둡니다. 「가져오기」는 표가 비어 있을 때만
+  나옵니다([백업과 복구](#백업과-복구)).
+
+관리 앱은 게이트웨이가 시작할 때 Redis에 적는 이름(`{prefix}:providers`)으로 연결된 Provider를 압니다. 「연결된
+Provider 없음」이 나오면 그 이름이 없는 것입니다. 게이트웨이가 아직 시작하지 않았거나, 시작한 뒤에 Redis를 잃었습니다.
+게이트웨이를 시작하거나 다시 시작할 때까지 화면에서는 모델을 더하거나, 다시 제공하거나, 다른 Provider로 옮길 수
+없습니다. bearer API는 게이트웨이 자신의 설정으로 알기 때문에, 게이트웨이가 떠 있으면 그동안에도 `curl`로는 됩니다.
+
 ### `curl`로 관리하기
 
 ```bash
@@ -420,10 +439,8 @@ curl -sS "$LAG_URL/admin/models/resume" -H "Authorization: Bearer $LAG_ADMIN_TOK
 | `409 price_already_applied` | 이미 적용된 가격을 바꾸려 했습니다. 아래 [가격](#가격) |
 | `409 model_table_not_empty`, `409 model_unreadable` | 아래 [백업과 복구](#백업과-복구) |
 
-**관리 앱**에도 같은 작업이 `/api/models` 아래에 있습니다. 로그인 세션이 필요하고 변경에는 `x-csrf-token`도 필요하며,
-오류는 `detail`로 싸지 않은 `{"error": "…"}`입니다. 연결된 Provider를 bearer API는 게이트웨이 자신의 설정에서 알고,
-관리 앱은 마지막으로 시작한 게이트웨이가 Redis에 적어 둔 이름(`{prefix}:providers`)에서 압니다. 그래서 게이트웨이가
-한 번도 시작하지 않은 Redis에서는 관리 앱으로 모델을 더하거나, 다시 제공하거나, 다른 Provider로 옮길 수 없습니다.
+**관리 앱의 API**는 같은 작업을 `/api/models` 아래에 둡니다. 로그인 세션이 필요하고 변경에는 `x-csrf-token`도
+필요하며, 오류는 `detail`로 싸지 않은 `{"error": "…"}`입니다.
 
 ### 가격
 
@@ -528,8 +545,9 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 3. **게이트웨이를 새 버전으로 올려 재시작합니다.** Provider는 아직 하나만 연결합니다. 의존성을 따로 설치하는
    배포라면 pydantic이 2.12 이상이어야 합니다. 그리고 확인합니다: `GET /v1/models`가 1번의 이름과 같은지, 호출 하나가
    성공하고 그 outcome 이벤트에 `provider`가 있는지, 없는 이름이 `404 model_not_found`인지.
-4. **`LAG_MODELS`를 지웁니다.** 재시작은 필요 없습니다. 남겨 두면 Redis를 잃은 뒤의 재시작이 import보다 먼저 표를
-   채웁니다.
+4. **`LAG_MODELS`를 지웁니다.** 재시작은 필요 없지만, systemd 유닛이면 `systemctl --user daemon-reload`(시스템
+   유닛은 `--user` 없이)까지 해야 다음 재시작이 지운 유닛을 읽습니다. 남겨 두면 Redis를 잃은 뒤의 재시작이 import보다
+   먼저 표를 채웁니다.
 5. **관리 앱을 같은 버전으로 올립니다.** 새 설정은 없습니다. 새 게이트웨이가 먼저 시작해야 모델을 더할 수 있습니다.
 6. 가격, `max_output_tokens`, `features`를 채우고 export 파일을 받아 둡니다.
 7. 두 번째 Provider가 있으면 변수 두 개를 더해 재시작하고, 그 모델을 더합니다.
@@ -585,7 +603,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 | 항목 | 내용 |
 |---|---|
 | 진입점 | `wmah-lag-admin`(extra `admin`: `uv run --extra admin wmah-lag-admin`). `admin-ui/` 빌드를 `LAG_ADMIN_UI_DIST`에서 읽어 같은 origin의 `/`로 서빙하고, API는 `/auth/*`·`/api/*`입니다 |
-| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 관리(API만 있고 화면은 아직 없습니다 — [모델 관리](#모델-관리)) |
+| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 추가·수정·중지·다시 제공·내보내기·가져오기([모델 관리](#모델-관리)) |
 | 위치 | `127.0.0.1`에만 바인드하며 설정으로 바꿀 수 없습니다(`admin_app/settings.py` `BIND_HOST`). 같은 호스트의 nginx가 유일한 입구이고, `Host`가 `127.0.0.1:<LAG_ADMIN_PORT>`나 `localhost:<LAG_ADMIN_PORT>`가 아닌 요청은 `400 host_not_allowed`로 거부합니다. 공개 포트·TLS는 `wmah-infra` 배포 런북 소관입니다 |
 | 인증 | 운영자 목록 `LAG_ADMIN_OPERATORS`(scrypt) · Redis 서버측 세션(`{prefix}:admin:session:*`, 기본 1시간, 쿠키 `__Host-lag_admin_session`) · 상태 변경 요청은 세션의 CSRF 토큰을 `x-csrf-token` 헤더로 보내야 합니다 · 로그인 실패는 **운영자별로만** 셉니다 |
 | 프록시 헤더 | `X-Forwarded-For`를 보지 않습니다. 진입점이 `proxy_headers=False`를 코드로 고정합니다(`admin_app/main.py`). 실제 클라이언트 주소가 이 호스트에 오지 않기 때문입니다 — [per-IP 락아웃 미성립](#개발자-콘솔의-의도적-트레이드오프) 참조 |

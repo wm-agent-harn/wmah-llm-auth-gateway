@@ -14,6 +14,11 @@ import type {
   Key,
   KeyList,
   KeyStatus,
+  Model,
+  ModelDefinition,
+  ModelEdit,
+  ModelImport,
+  ModelList,
   OffboardResult,
   Session,
   SummaryBy,
@@ -32,6 +37,11 @@ import {
   KEYS_PATH,
   LOGIN_PATH,
   LOGOUT_PATH,
+  MODELS_EDIT_PATH,
+  MODELS_IMPORT_PATH,
+  MODELS_PATH,
+  MODELS_RESUME_PATH,
+  MODELS_STOP_PATH,
   SESSION_PATH,
   USAGE_SUMMARY_EXPORT_PATH,
   USAGE_SUMMARY_PATH,
@@ -90,18 +100,28 @@ function stringList(value: unknown): string[] {
     : []
 }
 
+export type ValidationProblem = { where: string; what: string }
+
 /** A 422's `detail`: where and what, never the submitted value (the backend drops it). */
-export function validationDetail(body: Record<string, unknown>): string {
+export function validationProblems(
+  body: Record<string, unknown>
+): ValidationProblem[] {
   const detail = Array.isArray(body.detail) ? body.detail : []
-  const lines = detail.flatMap((item: unknown) => {
+  return detail.flatMap((item: unknown) => {
     if (!item || typeof item !== "object") return []
     const { loc, msg } = item as { loc?: unknown; msg?: unknown }
     const where = Array.isArray(loc)
       ? loc.filter((part) => part !== "body").join(".")
       : ""
-    return typeof msg === "string" ? [where ? `${where}: ${msg}` : msg] : []
+    return typeof msg === "string" ? [{ where, what: msg }] : []
   })
-  return lines.join(" · ")
+}
+
+/** Every problem of a 422 on one line. */
+export function validationDetail(body: Record<string, unknown>): string {
+  return validationProblems(body)
+    .map(({ where, what }) => (where ? `${where}: ${what}` : what))
+    .join(" · ")
 }
 
 /** What to tell the operator about a refused request. Pure: status, code and body in. */
@@ -201,6 +221,42 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "같은 이름의 계정이 이미 있습니다",
         "다른 사용자명을 고르세요."
       )
+    case "model_not_found":
+      return make(
+        "not_found",
+        "모델을 찾을 수 없습니다",
+        "목록을 새로고침하세요."
+      )
+    case "model_exists":
+      return make(
+        "conflict",
+        "같은 이름의 모델이 이미 있습니다",
+        "목록에서 그 모델을 확인하세요. 중지됐으면 다시 제공할 수 있습니다. 새 모델이면 다른 이름을 쓰세요."
+      )
+    case "model_changed":
+      return make(
+        "conflict",
+        "그 사이 모델이 바뀌어 저장하지 않았습니다",
+        "창을 닫고, 새로 불러온 목록에서 다시 수정하세요."
+      )
+    case "price_already_applied":
+      return make(
+        "conflict",
+        "이미 적용된 가격입니다",
+        "새 가격이면 아직 가격이 없는 오늘(UTC) 이후 날짜로, 잘못 적은 값이면 「이미 적용된 가격 바로잡기」를 선택하고 저장하세요."
+      )
+    case "model_unreadable":
+      return make(
+        "conflict",
+        "읽을 수 없는 모델 항목이 있습니다",
+        "Redis 에서 그 항목을 지워야 합니다. README 「백업과 복구」를 보세요."
+      )
+    case "model_table_not_empty":
+      return make(
+        "conflict",
+        "모델 표가 비어 있지 않습니다",
+        "가져오기는 빈 표에만 됩니다. 목록을 새로고침하세요."
+      )
     case "json_required":
       return make(
         "invalid",
@@ -265,7 +321,11 @@ export function buildRequestInit(
   }
   if (options.body !== undefined) {
     headers["content-type"] = JSON_MEDIA_TYPE
-    init.body = JSON.stringify(options.body)
+    // A file's bytes are JSON already, or the backend says where they are not.
+    init.body =
+      options.body instanceof ArrayBuffer
+        ? options.body
+        : JSON.stringify(options.body)
   }
   return init
 }
@@ -553,6 +613,34 @@ export class ApiClient {
 
   offboard(username: string): Promise<OffboardResult> {
     return this.send("POST", `${ACCOUNTS_PATH}/${segment(username)}/offboard`)
+  }
+
+  // --- the model table (#127) ---
+
+  models(): Promise<ModelList> {
+    return this.send("GET", MODELS_PATH)
+  }
+
+  addModel(definition: ModelDefinition): Promise<Model> {
+    return this.send("POST", MODELS_PATH, definition)
+  }
+
+  /** Refused when the model is no longer at `edit.revision`. */
+  editModel(edit: ModelEdit): Promise<Model> {
+    return this.send("POST", MODELS_EDIT_PATH, edit)
+  }
+
+  stopModel(name: string): Promise<Model> {
+    return this.send("POST", MODELS_STOP_PATH, { name })
+  }
+
+  resumeModel(name: string): Promise<Model> {
+    return this.send("POST", MODELS_RESUME_PATH, { name })
+  }
+
+  /** The bytes of an exported file, into an empty table. */
+  importModels(file: ArrayBuffer): Promise<ModelImport> {
+    return this.send("POST", MODELS_IMPORT_PATH, file)
   }
 
   // --- audit and usage (PostgreSQL) ---

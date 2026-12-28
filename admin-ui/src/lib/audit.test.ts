@@ -30,6 +30,8 @@ function event(overrides: Partial<AuditEvent>): AuditEvent {
     actor: null,
     status_after: null,
     label: null,
+    provider: null,
+    changes: null,
     ...overrides,
   }
 }
@@ -129,6 +131,8 @@ describe("eventFields", () => {
         http_status: 429,
         actor: { kind: "admin_ui", id: "alice" },
         provider_usage: { total_tokens: 12 },
+        provider: "demo",
+        changes: { offered: [true, false] },
       })
     )
     const byName = Object.fromEntries(
@@ -143,6 +147,8 @@ describe("eventFields", () => {
     })
     expect(byName.http_status.value).toBe("429")
     expect(byName.provider_usage.value).toBe('{"total_tokens":12}')
+    expect(byName.provider.value).toBe("demo")
+    expect(byName.changes.value).toBe('{"offered":[true,false]}')
     expect(
       fields.filter((field) => field.filter).map((field) => field.filter)
     ).toEqual(["kid", "owner", "team", "actor_id"])

@@ -13,6 +13,7 @@ import { AccountsView } from "@/views/accounts"
 import { AuditView } from "@/views/audit"
 import { KeysView } from "@/views/keys"
 import { LoginView } from "@/views/login"
+import { ModelsView } from "@/views/models"
 import { UsageView } from "@/views/usage"
 
 function Screen({ route }: { route: Route }) {
@@ -21,6 +22,8 @@ function Screen({ route }: { route: Route }) {
       return <KeysView />
     case "accounts":
       return <AccountsView />
+    case "models":
+      return <ModelsView />
     case "audit":
       return <AuditView />
     case "usage":

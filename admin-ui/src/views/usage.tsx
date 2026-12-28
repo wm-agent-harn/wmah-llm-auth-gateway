@@ -219,7 +219,10 @@ export function UsageView() {
           }
         />
         {/* The summary on screen, every row of it, not the fields being edited. */}
-        <ExportLink href={usageSummaryExportUrl(applied.period, applied.by)} />
+        <ExportLink
+          href={usageSummaryExportUrl(applied.period, applied.by)}
+          label="CSV 내보내기"
+        />
       </PageHeader>
       <form
         onSubmit={submit}

@@ -51,6 +51,8 @@ export type EventField = {
 export function eventFields(event: AuditEvent): EventField[] {
   const text = (value: string | number | null): string | null =>
     value === null || value === "" ? null : String(value)
+  const json = (value: Record<string, unknown> | null): string | null =>
+    value === null ? null : JSON.stringify(value)
   return [
     { name: "stream_entry_id", value: event.stream_entry_id },
     { name: "event_kind", value: event.event_kind },
@@ -67,13 +69,7 @@ export function eventFields(event: AuditEvent): EventField[] {
     { name: "http_status", value: text(event.http_status) },
     { name: "error_category", value: text(event.error_category) },
     { name: "provider_status_code", value: text(event.provider_status_code) },
-    {
-      name: "provider_usage",
-      value:
-        event.provider_usage === null
-          ? null
-          : JSON.stringify(event.provider_usage),
-    },
+    { name: "provider_usage", value: json(event.provider_usage) },
     { name: "action", value: text(event.action) },
     { name: "actor.kind", value: text(event.actor?.kind ?? null) },
     {
@@ -83,5 +79,7 @@ export function eventFields(event: AuditEvent): EventField[] {
     },
     { name: "status_after", value: text(event.status_after) },
     { name: "label", value: text(event.label) },
+    { name: "provider", value: text(event.provider) },
+    { name: "changes", value: json(event.changes) },
   ]
 }
