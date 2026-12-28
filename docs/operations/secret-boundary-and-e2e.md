@@ -97,6 +97,32 @@ uv run pytest tests/e2e -q -rs
 
 OpenAI 외 Provider를 쓰는 경우 `LAG_E2E_PROVIDER_BASE_URL`과 `LAG_E2E_MODEL`은 해당 Provider의 OpenAI-compatible API 문서에 맞춥니다. `LAG_E2E_MODEL`은 그 Provider가 아는 이름입니다(Azure면 deployment 이름). key에는 [같은 규칙](../../README.md#provider-연결)이 적용됩니다.
 
+## Claude API 실제 호출
+
+`tests/e2e/test_claude_chat_completions.py`는 진짜 Claude API를 부릅니다. 비용이 듭니다. 아래 셋 중 하나라도 없으면 까닭을 말하고 건너뛰며, 이때도 `BLOCKED`이지 `PASSED`가 아닙니다.
+
+```bash
+export LAG_E2E_ANTHROPIC_BASE_URL="https://api.anthropic.com"
+export LAG_E2E_ANTHROPIC_API_KEY="<provider-original-api-key>"
+export LAG_E2E_ANTHROPIC_MODEL="<claude-model>"
+
+uv run pytest tests/e2e/test_claude_chat_completions.py -q -rs
+```
+
+시험은 셋입니다: 글 하나, 도구를 두 번 이상 쓰고 새 질문으로 이어 가는 대화, `json_schema`. 도구 시험은 Claude가 추론을 한 번도 하지 않으면 확인한 것이 없으므로 실패합니다. 그때는 다시 돌리거나 스스로 추론하는 모델로 돌립니다.
+
+나머지는 손으로 부릅니다. 공식 문서만으로 정할 수 없던 것들입니다. 결과가 다르면 이슈로 남깁니다.
+
+| 호출 | 확인할 것 |
+|---|---|
+| 도구를 쓴 대화에서 system 한 글자를 바꿈 | `400 reasoning_details_rejected`. 추론을 검사하는 모델에서만 납니다 |
+| Claude가 받지 않는 키워드(예: `minimum`)가 든 `json_schema` | 오류 문구만 보고 고칠 수 있는지 |
+| `stop`에 답에 나올 말을 넣음 | 답이 그 말 앞에서 끝나는지 |
+| 대화 중간의 system, 도구 결과 바로 뒤의 system | 200인지, 지시를 따르는지 |
+| 긴 system으로 5분 안에 두 번 | 첫 번째의 `cache_write_tokens`와 두 번째의 `cached_tokens`가 0보다 큰지 |
+| 공백뿐인 user 글과 도구 결과 | 오류가 나는지, 나면 그 모양 |
+| 앞뒤 공백을 다듬어 돌려보낸 assistant 메시지. 글 뒤에 추론이 있는 답이어야 합니다 | 200인지 |
+
 ## 테스트 결과 공유 규칙
 
 | 공유해도 되는 것 | 공유하면 안 되는 것 |
@@ -114,6 +140,12 @@ OpenAI 외 Provider를 쓰는 경우 `LAG_E2E_PROVIDER_BASE_URL`과 `LAG_E2E_MOD
 Local Redis/auth/security/provider-boundary gates passed.
 AC-7 is BLOCKED pending real OpenAI-compatible provider credentials.
 Full MVP completion is not claimed.
+```
+
+Claude API의 key가 없으면 한 줄을 더합니다.
+
+```text
+Claude was checked against a fake Messages API only. Calls to the real one are BLOCKED.
 ```
 
 다음 표현은 금지합니다.
