@@ -49,8 +49,9 @@ ERROR_MESSAGES: Final[dict[str, str]] = {
         "and with LangChain's ChatOpenAI set disable_streaming=True."
     ),
     INVALID_REQUEST_BODY: (
-        "The request body is not a JSON object: send a UTF-8 encoded JSON object with "
-        "'Content-Type: application/json'."
+        "The request body is not a JSON object the gateway can read: send a UTF-8 encoded JSON "
+        "object with 'Content-Type: application/json', without NaN, Infinity, numbers out of "
+        "range or thousands of nested levels."
     ),
     UPSTREAM_TIMEOUT: (
         "The model provider did not answer within the gateway's upstream timeout: retry the "
@@ -60,13 +61,14 @@ ERROR_MESSAGES: Final[dict[str, str]] = {
         "The gateway could not reach the model provider: retry the request after a short wait."
     ),
     UPSTREAM_AUTH_ERROR: (
-        "The model provider refused the gateway's own credentials or access, which is not a "
-        "problem with your gateway API key: report the x-request-id of this answer to the "
+        "The model provider refused the gateway's own credentials, access or billing, which is "
+        "not a problem with your gateway API key: report the x-request-id of this answer to the "
         "gateway operator."
     ),
     INVALID_PROVIDER_JSON: (
-        "The model provider answered with something other than a JSON object: retry the "
-        "request, and report its x-request-id to the gateway operator if this persists."
+        "The model provider answered with something other than a JSON object the gateway can "
+        "read: retry the request, and report its x-request-id to the gateway operator if this "
+        "persists."
     ),
     NOT_FOUND: (
         "No endpoint exists at this path: the gateway serves only POST /v1/chat/completions, "

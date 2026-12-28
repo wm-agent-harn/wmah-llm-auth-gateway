@@ -15,10 +15,15 @@ from llm_auth_gateway.openai_errors import (
     UPSTREAM_TIMEOUT,
     openai_error_body,
 )
+from llm_auth_gateway.wire_json import read_json, write_json
 
 
 CHAT_COMPLETIONS_ROUTE = "/v1/chat/completions"
 RESPONSES_ROUTE = "/v1/responses"
+
+# An answer may take minutes, a connection may not; openai-python waits as long for its own. httpx
+# applies it to the TCP connection and to the TLS handshake, each by itself.
+CONNECT_TIMEOUT_SECONDS = 5.0
 
 # The only upstream response headers the client receives (#106): the two delays an OpenAI SDK
 # waits before retrying a 408/409/429/5xx. Nothing else is passed on -- not x-ratelimit-*,
@@ -154,24 +159,30 @@ class OpenAICompatibleProvider:
         body: dict[str, Any],
         correlation_id: str,
     ) -> ProviderResult:
+        timeout = self._settings.upstream_timeout_seconds
         try:
             response = await self._client.post(
                 provider_url(self._provider_settings.base_url, route),
-                json=body,
+                content=write_json(body),
                 headers=build_provider_headers(
                     provider_api_key=self._provider_settings.api_key,
                     correlation_id=correlation_id,
                 ),
-                timeout=httpx.Timeout(self._settings.upstream_timeout_seconds),
+                timeout=httpx.Timeout(timeout, connect=min(CONNECT_TIMEOUT_SECONDS, timeout)),
             )
+        except httpx.ConnectTimeout as exc:
+            raise ProviderFailure(UPSTREAM_NETWORK_ERROR, 502) from exc
         except httpx.TimeoutException as exc:
             raise ProviderFailure(UPSTREAM_TIMEOUT, 504) from exc
         except httpx.RequestError as exc:
             raise ProviderFailure(UPSTREAM_NETWORK_ERROR, 502) from exc
 
         try:
-            response_body = sanitize_provider_json(response.json(), settings=self._settings)
-        except ValueError:
+            response_body = sanitize_provider_json(
+                read_json(response.content), settings=self._settings
+            )
+        except (ValueError, RecursionError):
+            # The latter from sanitize_provider_json, which gives up at a nesting read_json reads.
             response_body = openai_error_body(INVALID_PROVIDER_JSON, correlation_id)
 
         if not isinstance(response_body, dict):

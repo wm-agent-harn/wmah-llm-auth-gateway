@@ -57,7 +57,7 @@ pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실�
 | `LAG_REDIS_CANDIDATES` | 조건부 | (빈 값) | HA용 Redis 후보 URL 목록(공백 구분). 앱이 ROLE로 master를 판별해 접속하고 failover 시 재판별합니다. 설정 시 `LAG_REDIS_URL`보다 우선 |
 | `LAG_SECRET_PEPPER` | 필수 | — | gateway secret verifier용 HMAC pepper. 16자 이상 |
 | `LAG_ADMIN_TOKEN` | 필수 | — | bootstrap admin bearer token. 16자 이상 |
-| `LAG_UPSTREAM_TIMEOUT_SECONDS` | 필수 | — | upstream 요청 timeout 초. **기본값이 없습니다** — 미설정 시 기동 실패입니다 |
+| `LAG_UPSTREAM_TIMEOUT_SECONDS` | 필수 | — | upstream이 답할 때까지 기다리는 시간(초). 연결만은 단계마다(TCP, TLS) 5초까지 기다립니다. **기본값이 없습니다** — 미설정 시 기동 실패입니다 |
 | `LAG_CONSOLE_ALLOWED_ORIGINS` | 필수 | — | 개발자 콘솔이 서비스되는 origin 목록(공백 구분, `scheme://host[:port]`). **기본값이 없습니다** — 콘솔의 상태 변경 요청은 `Origin`이 이 목록과 정확히 일치할 때만 통과하고, 헤더가 없으면 거절합니다. 포트까지 비교하는 것이 핵심입니다: 세션 쿠키의 `SameSite=Strict`는 scheme + registrable domain 범위라 **포트를 구분하지 않아**, 같은 호스트의 다른 포트에 뜬 형제 앱이 콘솔과 same-site이고 그쪽 요청에 콘솔 쿠키가 실려 나갑니다 |
 | `LAG_REDIS_KEY_PREFIX` | 선택 | `lag` | 이 배포가 쓰는 모든 Redis 키의 namespace prefix. 공백과 `:`를 포함할 수 없습니다 |
 | `LAG_CONSOLE_HASH_SLOTS` | 선택 | `4` | 동시에 실행 가능한 scrypt 해시 수 상한. 초과 요청은 대기 없이 `503 console_busy`입니다 — 동시성 한계는 아래 *의도적 트레이드오프* 표를 보세요 |
@@ -156,7 +156,7 @@ LAG에는 upstream 요청에 쿼리 파라미터를 붙이는 배선이 없어(`
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
 | `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `GET`·`POST /admin/models`, `POST /admin/models/edit`·`/stop`·`/resume`, `GET /admin/models/export`, `POST /admin/models/import` | admin bearer | 호출자에게 제공할 모델의 목록, 추가, 수정, 중지, 다시 제공, 내보내기, 가져오기입니다. [모델 관리](#모델-관리) 참조 |
-| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. 요청은 body의 `model`에 적힌 모델의 Provider 한 곳으로만 가고, 제공하지 않는 모델이면 어디에도 보내지 않고 `404 model_not_found`로 답합니다. 보내는 body에서 바꾸는 것은 `model` 하나입니다(그 Provider가 아는 이름으로). Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값과 JSON 객체의 필드 이름에 게이트웨이 자신의 비밀값(연결된 모든 Provider의 key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·403은 게이트웨이의 자격 증명이나 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
+| `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. 요청은 body의 `model`에 적힌 모델의 Provider 한 곳으로만 가고, 제공하지 않는 모델이면 어디에도 보내지 않고 `404 model_not_found`로 답합니다. 보내는 body에서 바꾸는 것은 `model` 하나입니다(그 Provider가 아는 이름으로). Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값과 JSON 객체의 필드 이름에 게이트웨이 자신의 비밀값(연결된 모든 Provider의 key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·402·403은 게이트웨이의 자격 증명, 결제, 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. |
 | `GET /v1/models` | `Authorization: Bearer <gateway-issued-secret>` | 지금 제공하는 모델을 이름순으로, OpenAI list 형식으로 반환합니다. Provider의 목록을 프록시하지 않습니다. 인증 실패는 usage에 `action=models`로 기록되고 성공은 기록되지 않습니다. |
 | `/v1/*` 공통 | — | 모든 응답에 `x-request-id` 헤더, 모든 오류가 OpenAI 형식 envelope(`message`·`type`·`param`·`code` + `correlation_id`)입니다. 등록되지 않은 `/v1/*` 경로도 같은 envelope의 `404 not_found`입니다. [클라이언트 빠른 시작](#클라이언트-빠른-시작) 참조 |
@@ -280,12 +280,12 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 |---|---|---|
 | `unauthorized` | 401 | key가 없거나 받아들여지지 않습니다. 없음·형식 오류·폐기·교체·만료를 **구분해 알려 주지 않습니다** — 유출된 key가 아직 쓸 수 있는지 응답으로 떠볼 수 없게 하기 위함입니다. 콘솔에서 key 상태를 보거나 새로 발급하세요 |
 | `streaming_unsupported` | 400 | `stream: true` 요청입니다. `stream: false`로 보내고, LangChain은 `disable_streaming=True` |
-| `invalid_request_body` | 422 (UTF-8이 아니면 400) | body가 JSON 객체가 아닙니다 |
+| `invalid_request_body` | 422 (UTF-8이 아니면 400) | body가 게이트웨이가 읽을 수 있는 JSON 객체가 아닙니다. 만 겹 가까이 겹쳤거나, 4,300자리가 넘는 정수나 `1e999`처럼 범위를 넘는 숫자, `NaN`이 들어 있어도 같습니다 |
 | `model_not_found` | 404 | body에 `model`이 없거나, 이 게이트웨이가 제공하지 않는 이름입니다. Provider에는 보내지 않았습니다. `GET /v1/models`가 돌려주는 이름으로 고쳐 보내세요. 쓰던 이름이 그 목록에서 사라졌으면 운영자에게 알려 주세요 |
 | `upstream_timeout` | 504 | Provider가 `LAG_UPSTREAM_TIMEOUT_SECONDS` 안에 답하지 않았습니다. 잠시 뒤 재시도 |
-| `upstream_network_error` | 502 | Provider에 닿지 못했습니다. 잠시 뒤 재시도 |
-| `upstream_auth_error` | 502 | Provider가 **게이트웨이의** 자격 증명이나 접근을 거부했습니다(Provider의 401·403). 호출자의 key 문제가 아니므로 key를 다시 발급하지 말고 `x-request-id`를 운영자에게 알려 주세요 |
-| `invalid_provider_json` | Provider의 상태 코드 | Provider 응답이 JSON 객체가 아닙니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
+| `upstream_network_error` | 502 | Provider에 닿지 못했습니다. 연결의 한 단계(TCP, TLS)가 5초(`LAG_UPSTREAM_TIMEOUT_SECONDS`가 더 짧으면 그 값) 안에 끝나지 않은 경우도 여기에 듭니다. 잠시 뒤 재시도 |
+| `upstream_auth_error` | 502 | Provider가 **게이트웨이의** 자격 증명, 결제, 접근을 거부했습니다(Provider의 401·402·403). 호출자의 key 문제가 아니므로 key를 다시 발급하지 말고 `x-request-id`를 운영자에게 알려 주세요 |
+| `invalid_provider_json` | Provider의 상태 코드 | Provider 응답이 게이트웨이가 읽을 수 있는 JSON 객체가 아닙니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
 | `not_found` | 404 | 게이트웨이에 없는 경로입니다(`/v1/embeddings` 등). 서비스하는 것은 `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`뿐입니다 |
 | `method_not_allowed` | 405 | 그 경로가 받지 않는 메서드입니다. `Allow` 헤더를 보세요 |
 | `internal_error` | 500 | 게이트웨이 내부 오류입니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
@@ -296,9 +296,9 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 것입니다(이름이 바뀌었거나 빠졌습니다). 호출자에게는 둘을 구분해 알려 주지 않습니다.
 
 Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)는 상태 코드와 body를 **그대로** 전달합니다.
-그 body는 이 표가 아니라 Provider의 형식입니다. 401과 403만 예외로, 위 표의 `upstream_auth_error`로 바꿔
+그 body는 이 표가 아니라 Provider의 형식입니다. 401, 402, 403만 예외로, 위 표의 `upstream_auth_error`로 바꿔
 답하고 Provider의 body는 전달하지 않습니다. Provider가 준 상태 코드는 usage 이벤트의
-`provider_status_code`에 남습니다. 운영자는 그 값으로 원인을 나눠 봅니다 — 401은 Provider key나 endpoint,
+`provider_status_code`에 남습니다. 운영자는 그 값으로 원인을 나눠 봅니다 — 401은 Provider key나 endpoint, 402는 결제,
 403은 자격 증명이 유효해도 네트워크 규칙이나 리소스 정지로 접근이 막힌 경우일 수 있습니다.
 
 ### `x-request-id`와 재시도
