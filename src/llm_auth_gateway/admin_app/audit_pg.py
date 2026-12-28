@@ -545,24 +545,30 @@ order by past_limit, requests desc, key
 
         Counted are the requests the provider answered below 400 and the ones it let time out.
         A refusal is quick whatever the model, and would make it look fast. An attempt is looked
-        for from an hour before the period: far longer than any request takes."""
+        for from an hour before the period: far longer than any request takes.
+
+        A GROUP BY brings the two events together, not a join of the table with itself: on a
+        table with no statistics yet, one just restored, PostgreSQL ran that join as a nested
+        loop, past the statement timeout for a single day."""
         query = """
 select model,
        count(*) as answers,
        round(percentile_cont(0.5) within group (order by took_ms))::bigint as p50_ms,
        round(percentile_cont(0.95) within group (order by took_ms))::bigint as p95_ms
 from (
-    select outcome.model,
-           extract(epoch from outcome.occurred_at - attempt.occurred_at) * 1000 as took_ms
-    from lag_audit.usage_events as outcome
-    join lag_audit.usage_events as attempt using (correlation_id)
-    where outcome.event_kind = 'proxy_usage' and outcome.phase = 'outcome'
-      and outcome.occurred_at >= %(since)s and outcome.occurred_at < %(until)s
-      and (outcome.provider_status_code < 400 or outcome.result = %(timeout)s)
-      and attempt.event_kind = 'proxy_usage' and attempt.phase = 'attempt'
-      and attempt.occurred_at >= %(since)s - interval '1 hour'
-      and attempt.occurred_at < %(until)s
-) as answered
+    select model,
+           extract(epoch from
+               max(occurred_at) filter (
+                   where phase = 'outcome' and occurred_at >= %(since)s
+                     and (provider_status_code < 400 or result = %(timeout)s))
+               - max(occurred_at) filter (where phase = 'attempt')
+           ) * 1000 as took_ms
+    from lag_audit.usage_events
+    where event_kind = 'proxy_usage' and correlation_id is not null
+      and occurred_at >= %(since)s - interval '1 hour' and occurred_at < %(until)s
+    group by correlation_id, model
+) as requests
+where took_ms is not null
 group by model
 order by answers desc, model
 limit %(limit)s

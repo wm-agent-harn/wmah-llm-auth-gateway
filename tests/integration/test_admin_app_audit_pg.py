@@ -1737,6 +1737,7 @@ AUDIT_READS = (
     ("/api/audit/histogram", {"bucket": "hour", "tz": "UTC"}),
     ("/api/usage/summary", {}),
     (SUMMARY_EXPORT, {}),
+    ("/api/usage/latency", {}),
     ("/api/usage/timeseries", {"bucket": "hour", "tz": "UTC"}),
 )
 RESTRICTED_ROLE = "lag_audit_restricted"

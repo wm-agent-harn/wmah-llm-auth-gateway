@@ -1095,8 +1095,8 @@ def _add_audit_routes(app: FastAPI) -> None:
     @app.get(f"{API_PREFIX}/usage/latency")
     async def usage_latency(request: Request, since: datetime, until: datetime) -> dict[str, Any]:
         """How long each model took to answer over the period. Apart from the summary, whose
-        rows are then there without it, and under a chart read's slot: it reads the period's
-        events twice."""
+        rows are then there without it, and under a chart read's slot: it is the slowest read
+        the usage screen sends."""
         since, until = _period(since, until)
         async with _chart_read_slot(request):
             return await request.app.state.audit.latency(since=since, until=until)
