@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from functools import cached_property
-from typing import Annotated
+from typing import Annotated, Literal
 from urllib.parse import ParseResult, urlparse
 
 from pydantic import (
@@ -90,11 +90,14 @@ _MODEL_NAME = TypeAdapter(ModelName)
 
 
 class ProviderSettings(BaseModel):
-    """One provider's URL and the key it is called with.
+    """One provider's URL, the key it is called with and the API it has.
 
-    One frozen object, so that a request cannot take the two from different providers.
+    One frozen object, so that a request cannot take them from different providers.
     """
 
+    # Stated rather than told from the name or the URL: a proxy in front has any URL, and two keys
+    # of one provider need two names.
+    kind: Literal["openai-compatible", "anthropic"] = "openai-compatible"
     base_url: str
     api_key: str = Field(repr=False)
 
@@ -128,8 +131,9 @@ class Settings(BaseSettings):
     Dotenv loading is disabled both in model_config and in load_settings().
     """
 
-    # Any number of OpenAI-compatible services, each from its own two variables:
-    # LAG_PROVIDERS__<NAME>__BASE_URL and LAG_PROVIDERS__<NAME>__API_KEY (#127).
+    # Any number of providers, each from its own variables: LAG_PROVIDERS__<NAME>__BASE_URL and
+    # LAG_PROVIDERS__<NAME>__API_KEY (#127), and LAG_PROVIDERS__<NAME>__KIND for one that is not
+    # OpenAI-compatible (#128).
     providers: dict[ProviderName, ProviderSettings] = Field(min_length=1)
     # HA-aware Redis target. LAG_REDIS_CANDIDATES (whitespace-separated) is the source of
     # truth for the standalone node set — the app probes ROLE and connects to the one

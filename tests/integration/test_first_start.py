@@ -200,6 +200,18 @@ def test_the_published_providers_replace_those_of_the_previous_start(
     ]
 
 
+def test_the_published_list_says_of_which_kind_each_provider_is(
+    start: Start, raw_redis: Redis, redis_key_prefix: str
+) -> None:
+    claude = ProviderSettings(
+        kind="anthropic", base_url=UNUSED_PROVIDER_BASE_URL, api_key=SENTINEL_SECOND_PROVIDER_KEY
+    )
+    with start(more_providers={"claude": claude}):
+        published = raw_redis.hgetall(f"{redis_key_prefix}:providers")
+
+    assert published == {PROVIDER_NAME: "openai-compatible", "claude": "anthropic"}
+
+
 @pytest.mark.parametrize("broken", ["usage:stream", "models"])
 def test_a_start_that_fails_on_the_table_has_not_published_its_providers(
     start: Start, raw_redis: Redis, redis_key_prefix: str, broken: str

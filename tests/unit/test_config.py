@@ -82,6 +82,20 @@ def _load(monkeypatch: pytest.MonkeyPatch, changes: dict[str, str | None]) -> Se
     return load_settings()
 
 
+def test_a_provider_is_openai_compatible_unless_its_kind_is_stated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kind_env = "LAG_PROVIDERS__ALPHA__KIND"
+    kinds = [
+        _load(monkeypatch, {kind_env: stated}).providers["alpha"].kind
+        for stated in (None, "openai-compatible", "anthropic")
+    ]
+
+    assert kinds == ["openai-compatible", "openai-compatible", "anthropic"]
+    with pytest.raises(ValidationError, match=r"providers\.alpha\.kind"):
+        _load(monkeypatch, {kind_env: "Anthropic"})
+
+
 @pytest.mark.parametrize(
     ("written", "name"),
     [("AZURE", "azure"), ("MY_VLLM", "my_vllm"), ("A1", "a1"), ("API_KEY", "api_key")],

@@ -40,8 +40,9 @@ from llm_auth_gateway.openai_errors import (
 from llm_auth_gateway.provider import (
     CHAT_COMPLETIONS_ROUTE,
     RESPONSES_ROUTE,
-    OpenAICompatibleProvider,
+    Provider,
     ProviderFailure,
+    RequestRefused,
     is_streaming_requested,
     sanitize_provider_json,
 )
@@ -228,10 +229,12 @@ def _error_response(
     error_type: str,
     correlation_id: str,
     headers: Mapping[str, str] | None = None,
+    param: str | None = None,
+    advice: str | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status_code,
-        content=openai_error_body(error_type, correlation_id),
+        content=openai_error_body(error_type, correlation_id, param=param, advice=advice),
         headers=headers,
     )
 
@@ -327,7 +330,7 @@ async def _proxy_endpoint(
     vault: RedisVault,
     usage_store: RedisUsageStore,
     model_store: RedisModelStore,
-    providers: dict[str, OpenAICompatibleProvider],
+    providers: dict[str, Provider],
 ) -> JSONResponse:
     # Minted by OpenAIRequestId and published on the request, so the app-level Redis failover
     # handler renders its 503 under the same correlation id as the usage events that did land
@@ -411,6 +414,27 @@ async def _proxy_endpoint(
             route=route,
             body={**body, "model": entry.provider_model},
             correlation_id=correlation_id,
+            max_output_tokens=entry.max_output_tokens,
+        )
+    except RequestRefused as exc:
+        await _append_proxy_usage(
+            usage_store=usage_store,
+            event_type=UsageEventType.OUTCOME,
+            correlation_id=correlation_id,
+            route=route,
+            action=action,
+            model=model,
+            source=subject,
+            result=exc.error_type,
+            http_status=status.HTTP_400_BAD_REQUEST,
+            error_category=exc.error_type,
+        )
+        return _error_response(
+            status.HTTP_400_BAD_REQUEST,
+            exc.error_type,
+            correlation_id,
+            param=exc.param,
+            advice=exc.advice,
         )
     except ProviderFailure as exc:
         await _append_proxy_usage(
@@ -430,6 +454,9 @@ async def _proxy_endpoint(
 
     upstream_auth_failed = provider_result.status_code in UPSTREAM_AUTH_STATUSES
     result = "success" if provider_result.status_code < 400 else "provider_error"
+    provider_status_code = provider_result.provider_status_code
+    if provider_status_code is None:
+        provider_status_code = provider_result.status_code
     await _append_proxy_usage(
         usage_store=usage_store,
         event_type=UsageEventType.OUTCOME,
@@ -442,8 +469,10 @@ async def _proxy_endpoint(
         http_status=(
             status.HTTP_502_BAD_GATEWAY if upstream_auth_failed else provider_result.status_code
         ),
-        error_category=UPSTREAM_AUTH_ERROR if upstream_auth_failed else None,
-        provider_status_code=provider_result.status_code,
+        error_category=(
+            UPSTREAM_AUTH_ERROR if upstream_auth_failed else provider_result.error_category
+        ),
+        provider_status_code=provider_status_code,
         provider_usage=provider_result.usage,
         provider=entry.provider,
     )
@@ -470,7 +499,7 @@ async def chat_completions(
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     model_store: Annotated[RedisModelStore, Depends(get_model_store)],
-    providers: Annotated[dict[str, OpenAICompatibleProvider], Depends(get_providers)],
+    providers: Annotated[dict[str, Provider], Depends(get_providers)],
 ) -> JSONResponse:
     return await _proxy_endpoint(
         request,
@@ -491,7 +520,7 @@ async def responses(
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     model_store: Annotated[RedisModelStore, Depends(get_model_store)],
-    providers: Annotated[dict[str, OpenAICompatibleProvider], Depends(get_providers)],
+    providers: Annotated[dict[str, Provider], Depends(get_providers)],
 ) -> JSONResponse:
     return await _proxy_endpoint(
         request,
@@ -524,7 +553,7 @@ async def list_models(
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     model_store: Annotated[RedisModelStore, Depends(get_model_store)],
-    providers: Annotated[dict[str, OpenAICompatibleProvider], Depends(get_providers)],
+    providers: Annotated[dict[str, Provider], Depends(get_providers)],
 ) -> JSONResponse:
     # The names are the model table's, not a provider's list (#106). Authenticated exactly like the
     # proxy routes, and a refusal is recorded exactly like theirs, so a revoked, expired or forged

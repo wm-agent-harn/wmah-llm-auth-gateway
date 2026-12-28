@@ -527,10 +527,13 @@ def test_publishing_the_providers_replaces_the_previous_list(
 ) -> None:
     async def operate(store: RedisModelStore) -> list[list[str]]:
         seen = [await store.connected_providers()]
-        for names in (["my_vllm", "azure"], ["openai"]):
-            await store.publish_providers(names)
+        for kinds in (
+            {"my_vllm": "openai-compatible", "azure": "openai-compatible"},
+            {"claude": "anthropic"},
+        ):
+            await store.publish_providers(kinds)
             seen.append(await store.connected_providers())
         return seen
 
-    assert run(operate) == [[], ["azure", "my_vllm"], ["openai"]]
-    assert raw_redis.hgetall(f"{redis_key_prefix}:providers") == {"openai": "openai-compatible"}
+    assert run(operate) == [[], ["azure", "my_vllm"], ["claude"]]
+    assert raw_redis.hgetall(f"{redis_key_prefix}:providers") == {"claude": "anthropic"}

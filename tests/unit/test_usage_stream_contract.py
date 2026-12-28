@@ -10,6 +10,12 @@ import re
 from pathlib import Path
 from typing import get_args
 
+from llm_auth_gateway.claude_answer import _COMPLETE, _FINISH_REASONS, _usage
+from llm_auth_gateway.openai_errors import (
+    REASONING_DETAILS_REJECTED,
+    RESPONSES_UNSUPPORTED,
+    UNSUPPORTED_PARAMETER,
+)
 from llm_auth_gateway.schemas import AuditActor
 from llm_auth_gateway.usage import UsageEvent, UsageEventKind, UsageEventPhase
 
@@ -76,3 +82,28 @@ def test_the_contract_names_every_event_kind_and_actor_kind() -> None:
     assert set(re.findall(r"`([a-z_]+)`", kinds_row)) - {"event_kind"} == set(UsageEventKind)
     for kind in get_args(AuditActor.model_fields["kind"].annotation):
         assert f"`{kind}`" in actor_row
+
+
+def _values_named_for(field: str) -> set[str]:
+    (row,) = re.findall(rf"^\| `{field}` \| .*$", CONTRACT, re.MULTILINE)
+    return set(re.findall(r"[a-z_]+", row))
+
+
+def test_the_contract_names_what_a_claude_model_records() -> None:
+    refused = {UNSUPPORTED_PARAMETER, REASONING_DETAILS_REJECTED, RESPONSES_UNSUPPORTED}
+    unfinished = {
+        stop_reason
+        for stop_reason, finish_reason in _FINISH_REASONS.items()
+        if finish_reason not in _COMPLETE
+    }
+    counted = {
+        name
+        for name, value in _usage({}).items()
+        for name in (name, *(value if isinstance(value, dict) else ()))
+    }
+
+    assert refused <= _values_named_for("result")
+    assert refused | unfinished | {"unknown_stop_reason"} <= _values_named_for("error_category")
+    # Of the provider's own codes the one that an operator has to act on.
+    assert {"error_code", "enforced_spend_limit_reached"} <= _values_named_for("error_category")
+    assert counted <= _values_named_for("provider_usage")
