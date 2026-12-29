@@ -26,6 +26,7 @@ from urllib.parse import quote
 
 from redis.asyncio import Redis
 from redis.asyncio.client import Pipeline
+from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import WatchError
 
 from llm_auth_gateway.cost import TOTAL_TOKENS_MAX, counted_tokens, total_tokens
@@ -40,8 +41,8 @@ from llm_auth_gateway.wire_json import read_json
 
 # The longest period the console shows is 30 days, today among them.
 KEPT = timedelta(days=31)
-# Losing this often in a row is no other process counting: Redis goes away in every transaction.
-WATCH_ATTEMPTS = 100
+# How often in a row a transaction may fail while nobody gets any further.
+TRIES = 5
 
 _LOGGER = logging.getLogger("llm_auth_gateway.audit")
 
@@ -74,16 +75,17 @@ class RedisDailyUsage:
     async def count_new(self) -> None:
         """Add what the stream gained since the last time to the sums of its days."""
         async with self._lock:
-            more, lost = True, 0
+            more, reached, failed = True, None, 0
             while more:
                 try:
-                    more, lost = await self._count_batch(), 0
-                except WatchError:
+                    more = await self._count_batch()
+                except WatchError as exc:
                     # Another process counted these first, or the connection went away without
                     # saying whether they were stored. The state says which.
-                    lost += 1
-                    if lost == WATCH_ATTEMPTS:
-                        raise
+                    before, reached = reached, await self._redis.hget(self.state_key, "last")
+                    failed = failed + 1 if reached == before else 0
+                    if failed == TRIES:
+                        raise RedisConnectionError("lost in every transaction") from exc
 
     async def _count_batch(self) -> bool:
         """Count the next QUERY_BATCH_SIZE entries. True when there may be more.
@@ -97,6 +99,9 @@ class RedisDailyUsage:
             state = await pipe.hgetall(self.state_key)
             stream = await pipe.xinfo_stream(self._stream_key)
             end, added = stream["last-generated-id"], stream["entries-added"]
+            if (state.get("last"), state.get("read")) == (end, str(added)):
+                # Nothing new. Writing that down would fail another process's transaction.
+                return False
             if not state:
                 start = datetime.now(UTC) - KEPT
                 first_left = await self._first_left(pipe)

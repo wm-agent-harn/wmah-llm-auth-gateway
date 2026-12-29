@@ -174,6 +174,47 @@ def test_what_another_process_counted_in_between_is_not_counted_again(
     assert used() == (day(2), {(2, "kid-1"): 2})
 
 
+def test_a_count_that_others_overtake_again_and_again_goes_on(
+    run, used, add, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(outcome(noon(2)))
+    times = 3 * daily_usage.TRIES
+    read_sums, others, overtaken = Pipeline.hmget, [], []
+
+    async def after_the_other(self: Pipeline, *args: Any) -> Any:
+        if others and len(overtaken) < times:
+            other = others.pop()
+            await other.count_new()
+            others.append(other)
+            overtaken.append(None)
+            add(outcome(noon(1)))
+        return await read_sums(self, *args)
+
+    monkeypatch.setattr(Pipeline, "hmget", after_the_other)
+
+    async def always_late(counter: RedisDailyUsage, other: RedisDailyUsage) -> None:
+        others.append(other)
+        await counter.count_new()
+
+    run(always_late, counters=2)
+
+    assert len(overtaken) == times
+    assert used() == (day(2), {(2, "kid-1"): 1, (1, "kid-1"): times})
+
+
+def test_a_count_with_nothing_new_writes_nothing(
+    count, used, add, redis_url: str, redis_container_url: str
+) -> None:
+    add(outcome(noon(2)))
+    count()
+
+    # A Redis that takes no writes. One would also fail the transaction of another process.
+    with _demoted(redis_url, started=redis_container_url):
+        count()
+
+    assert used() == (day(2), {(2, "kid-1"): 1})
+
+
 def test_what_does_not_count_holds_up_nothing_behind_it(
     count, used, add, raw_redis: Redis, stream: str, redis_key_prefix: str
 ) -> None:
@@ -319,11 +360,12 @@ def test_a_connection_that_is_lost_every_time_ends_the_count(
         tries.append(None)
         raise WatchError("A ConnectionError occurred while watching one or more keys")
 
-    with monkeypatch.context() as patched, pytest.raises(WatchError):
+    # As a lost connection, which a failover may explain.
+    with monkeypatch.context() as patched, pytest.raises(RedisConnectionError):
         patched.setattr(Pipeline, "xrange", never)
         count()
 
-    assert len(tries) == daily_usage.WATCH_ATTEMPTS
+    assert len(tries) == daily_usage.TRIES
     count()
     assert used() == (day(5), {(5, "kid-1"): 1})
 

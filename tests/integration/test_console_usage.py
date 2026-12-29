@@ -147,7 +147,7 @@ def test_nobody_used_anything_is_an_empty_answer(client: TestClient) -> None:
     assert issue(client, project="p").status_code == 201
 
     assert usage(client) == {
-        # The key just issued is the first this gateway's stream ever had.
+        # The stream begins today, with what the lines above left in it.
         "first_day": str(day(29)), "last_day": str(day(0)), "counted_from": str(day(0)),
         "rows": [], "total": {"requests": 0, "total_tokens": 0, **NO_COST},
     }
