@@ -141,6 +141,13 @@ NEW_HELPERS = (
     "statusBadge",
     "expiryDate",
     "expiryCell",
+    "clearMyUsage",
+    "usageDay",
+    "countText",
+    "money",
+    "addLine",
+    "costCell",
+    "usageRow",
 )
 NEW_LISTENERS = (
     ("revoke-confirm", "click"),
@@ -150,6 +157,8 @@ NEW_LISTENERS = (
     ("secret-close", "click"),
     ("login-show-password", "change"),
     ("change-show-passwords", "change"),
+    ("my-usage-7", "click"),
+    ("my-usage-30", "click"),
 )
 
 GUARD = "if (generation !== signedInGeneration) { return; }"
@@ -173,6 +182,7 @@ WRITERS = {
 # Every live region on the page, and the two writers that only ever write into one.
 LIVE_REGION_IDS = (
     "login-error", "issue-error", "password-error", "page-status", "keys-empty", "copy-status",
+    "my-usage-since", "my-usage-status",
 )
 # A form's submit listener takes the event, to stop the submission (#107); the others take none.
 TOP_LEVEL_LISTENER = re.compile(
@@ -203,6 +213,10 @@ SIGNED_IN_LEFTOVERS = (
     SECRET_DROPPED,
     ROWS_EMPTIED,
     '$("keys-empty").classList.remove("hidden");',
+    '$("my-usage-table").classList.add("hidden");',
+    '$("my-usage-rows").replaceChildren();',
+    'text($("my-usage-since"), "");',
+    'text($("my-usage-status"), "");',
     *(f'text($("{line}"), "");' for line in SIGNED_IN_ERROR_LINES),
 )
 # The helpers that hide the secret, clear the view and mask the fields (#86, PR #88 review):
@@ -1382,6 +1396,7 @@ def test_logout_reloads_only_when_the_server_signed_the_session_out() -> None:
         PENDING_STILL_STANDING,
         f'announce("{LOGOUT_FAILED}");',
         "loadKeys();",
+        "loadUsage(usageDays);",
     )
     _assert_in_order(failed, steps, "the logout's failure arm")
     # #86, PR #88 review: nothing runs before the guard but giving the button back -- a stale

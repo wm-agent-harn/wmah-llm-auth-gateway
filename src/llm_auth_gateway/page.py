@@ -116,7 +116,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      browsers fade the placeholder on top of its colour. */
   input::placeholder { color: #415158; color: light-dark(#415158, #9AA9B0); opacity: 1; }
   button { font: inherit; padding: .4rem .9rem; min-height: 2.25rem; cursor: pointer; border-radius: 6px; border: 1px solid; border-color: #7A858C; border-color: light-dark(#7A858C, #63717A); background: #FFFFFF; background: light-dark(#FFFFFF, #161D22); color: #131314; color: light-dark(#131314, #E8EDF1); }
-  button.primary { font-weight: 600; border-color: #136DEB; border-color: light-dark(#136DEB, #1F6FE0); background: #136DEB; background: light-dark(#136DEB, #1F6FE0); color: #FFFFFF; }
+  button.primary, button[aria-pressed="true"] { font-weight: 600; border-color: #136DEB; border-color: light-dark(#136DEB, #1F6FE0); background: #136DEB; background: light-dark(#136DEB, #1F6FE0); color: #FFFFFF; }
   /* The destructive red is for destructive buttons and nothing else, so it keeps meaning. */
   button.danger { border-color: #C81E1E; border-color: light-dark(#C81E1E, #F87171); color: #C81E1E; color: light-dark(#C81E1E, #F87171); }
   /* Disabled looks it: 발급 while a secret is on screen, logout while it is under way. Without
@@ -134,6 +134,16 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      six columns fit one 1280px column without that scroll for ordinary values. */
   #key-rows td:first-child { font-family: ui-monospace, monospace; font-size: .8rem; white-space: nowrap; }
   #key-rows button { padding: .3rem .65rem; }
+  /* 「내 사용량」: a cell's lines, the first of them a kid like those above. A model's name is
+     whatever was called, so it wraps anywhere, but not down to a letter a line. */
+  .choices { display: flex; flex-wrap: wrap; gap: .5rem; }
+  #my-usage-since:empty, #my-usage-status:empty { margin: 0; }
+  .kid { display: block; font-family: ui-monospace, monospace; font-size: .8rem; white-space: nowrap; }
+  .amount { display: block; white-space: nowrap; }
+  .detail { display: block; color: #415158; color: light-dark(#415158, #9AA9B0); }
+  .wraps { display: block; min-width: 7rem; overflow-wrap: anywhere; }
+  .total td { font-weight: 600; }
+  .total .detail { font-weight: 400; }
   .expiry-date { white-space: nowrap; }
   .expiry-left { display: block; white-space: nowrap; color: #415158; color: light-dark(#415158, #9AA9B0); }
   /* Status badges: a shape and a word. The word carries the meaning (1.4.1); the shape is
@@ -200,6 +210,8 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
      block of the absolutely positioned .visually-hidden text in the cells; without it that
      text is positioned against the page, escapes this clip and widens the page instead. */
   .table-scroll { overflow-x: auto; max-width: 100%; position: relative; }
+  /* The same for the usage table, whose rows stay rows at every width. */
+  .scroll-x { overflow-x: auto; max-width: 100%; position: relative; }
   /* Two columns from 1280px. Half of a narrower page is less than the key table needs: at
      1100px a column gives it 472px while a row with a project and a label needs 498px, so the
      expiry date and the revoke button would sit behind the table's own scroll. Below 1280px the
@@ -319,6 +331,21 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
           </table>
         </div>
         <p class="note" id="keys-empty" role="status">아직 key가 없습니다. 새 API key 발급에서 첫 key를 만드세요.</p>
+      </fieldset>
+
+      <fieldset>
+        <legend>내 사용량</legend>
+        <div class="choices" role="group" aria-label="기간"><button id="my-usage-7" type="button" aria-pressed="false">최근 7일</button> <button id="my-usage-30" type="button" aria-pressed="true">최근 30일</button></div>
+        <p class="note">금액은 단가로 계산한 추정치이며 실제 청구액과 다를 수 있습니다. 날짜는 UTC 기준이라 한국 시각 오전 9시에 바뀝니다.</p>
+        <p class="note" id="my-usage-since" role="status"></p>
+        <p class="note" id="my-usage-status" role="status"></p>
+        <div id="my-usage-table" class="scroll-x hidden" tabindex="0" role="region" aria-label="내 사용량 표, 가로로 스크롤할 수 있음">
+          <table>
+            <caption class="visually-hidden">내 사용량</caption>
+            <thead><tr><th scope="col">key</th><th scope="col">모델</th><th scope="col">요청</th><th scope="col">토큰</th><th scope="col">금액(추정)</th></tr></thead>
+            <tbody id="my-usage-rows"></tbody>
+          </table>
+        </div>
       </fieldset>
 
       <details class="panel">
@@ -468,6 +495,12 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   // back, and a request that never settled cannot block the sign-in after it.
   var issuingGeneration = null;
 
+  // 「내 사용량」 (#129): the days last asked for, which a refused logout asks for again, and the
+  // number of that read. Two periods pressed one after the other are two requests, and the
+  // first can answer last; only the last read's answer is drawn.
+  var usageDays = 30;
+  var usageRead = 0;
+
   function api(path, options) {
     options = options || {};
     options.credentials = "same-origin";
@@ -533,6 +566,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     $("login-panel").classList.add("hidden");
     $("app").classList.remove("hidden");
     loadKeys();
+    loadUsage(30);
   }
 
   // Tears the signed-in view down without reloading, because a reload would discard the very
@@ -651,8 +685,17 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     $("issue-button").removeAttribute("aria-describedby");
   }
 
+  // The usage of one read taken down, before the next one and with the sign-in it belongs to.
+  function clearMyUsage() {
+    $("my-usage-table").classList.add("hidden");
+    $("my-usage-rows").replaceChildren();
+    text($("my-usage-since"), "");
+    text($("my-usage-status"), "");
+  }
+
   // What a sign-in leaves in the signed-in view: the secret panel, the key rows (the
-  // empty-state line comes back in their place) and the error lines of the two forms in it.
+  // empty-state line comes back in their place), its usage and the error lines of the two
+  // forms in it.
   // The teardown takes them down, and showApp clears them again before the next sign-in is
   // shown, because a late answer of the ended sign-in can write into the hidden view: an issue
   // answer landing after a teardown still carries the old generation and puts its secret into
@@ -664,6 +707,7 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     var rows = $("key-rows");
     while (rows.firstChild) { rows.removeChild(rows.firstChild); }
     $("keys-empty").classList.remove("hidden");
+    clearMyUsage();
     text($("issue-error"), "");
     text($("password-error"), "");
   }
@@ -738,6 +782,71 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     return cell;
   }
 
+  // A day of the server's, YYYY-MM-DD in UTC, as the same date in every reader's time zone.
+  function usageDay(day) {
+    return new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "long", day: "numeric", timeZone: "UTC" }).format(new Date(day));
+  }
+
+  function countText(value) { return new Intl.NumberFormat("ko-KR").format(value); }
+
+  // An amount as the admin app writes it (admin-ui/src/lib/format.ts); a unit test holds the
+  // two alike. 0 is a price of 0, so an amount too small to show is not written as one.
+  function money(item) {
+    var value = Number(item.amount);
+    if (value === 0) { return item.currency + " 0"; }
+    if (value < 0.0001) { return item.currency + " 0.0001 미만"; }
+    return item.currency + " " + new Intl.NumberFormat("ko-KR", { minimumFractionDigits: 2, maximumFractionDigits: value < 1 ? 4 : 2 }).format(value);
+  }
+
+  // One more line in a cell, with the hidden comma expiryCell has between its two.
+  function addLine(cell, value, className) {
+    if (cell.firstChild) {
+      var gap = document.createElement("span");
+      gap.className = "visually-hidden";
+      text(gap, ", ");
+      cell.appendChild(gap);
+    }
+    var line = document.createElement("span");
+    line.className = className;
+    text(line, value);
+    cell.appendChild(line);
+  }
+
+  // A line per currency, or why there is no amount; under them how many requests they leave
+  // out, and for the whole period (`reasons`) why. The admin app's rule (admin-ui/src/lib/usage.ts).
+  function costCell(counts, reasons) {
+    var cell = document.createElement("td");
+    var missing = [
+      { reason: "단가 없음", requests: counts.unpriced_requests },
+      { reason: "토큰 기록 없음", requests: counts.unmeasured_requests }
+    ].filter(function (item) { return item.requests > 0; });
+    var lines = counts.cost.length > 0 ? counts.cost.map(money) : [missing.length > 0 ? missing[0].reason : "—"];
+    lines.forEach(function (line) { addLine(cell, line, "amount"); });
+    if (missing.length === 0 || (counts.cost.length === 0 && !reasons)) { return cell; }
+    var note = countText(counts.unpriced_requests + counts.unmeasured_requests) + "건 제외";
+    if (reasons) {
+      // A narrow cell wraps between the reasons, not inside one.
+      note += ": " + missing.map(function (item) {
+        return (item.reason + " " + countText(item.requests)).replace(/ /g, "\u00a0");
+      }).join(", ");
+    }
+    addLine(cell, note, "detail");
+    return cell;
+  }
+
+  // A row's counts after the cells that say what it is about.
+  function usageRow(about, counts, reasons) {
+    var tr = document.createElement("tr");
+    about.forEach(function (cell) { tr.appendChild(cell); });
+    [counts.requests, counts.total_tokens].forEach(function (value) {
+      var cell = document.createElement("td");
+      text(cell, countText(value));
+      tr.appendChild(cell);
+    });
+    tr.appendChild(costCell(counts, reasons));
+    return tr;
+  }
+
   function loadKeys() {
     var generation = signedInGeneration;
     api("/console/keys").then(function (response) {
@@ -797,6 +906,59 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
         rows.appendChild(tr);
       });
     });
+  }
+
+  // What this person's keys used over the last `days` days (#129). Its answer is no news worth
+  // closing an open revoke dialog for, so unlike the others it leaves the dialog alone: the row
+  // button the dialog hands focus back to is in the other table and stays. A failure is said
+  // beside the table, never in #page-status.
+  function loadUsage(days) {
+    var generation = signedInGeneration;
+    usageDays = days;
+    usageRead += 1;
+    var read = usageRead;
+    $("my-usage-7").setAttribute("aria-pressed", String(days === 7));
+    $("my-usage-30").setAttribute("aria-pressed", String(days === 30));
+    clearMyUsage();
+    text($("my-usage-status"), "사용량을 불러오는 중입니다.");
+    var failed = function () {
+      if (generation !== signedInGeneration) { return; }
+      if (read !== usageRead) { return; }
+      text($("my-usage-status"), "사용량을 불러오지 못했습니다. 잠시 후 다시 시도하세요.");
+    };
+    api("/console/usage" + "?days=" + days).then(function (response) {
+      if (!response.ok) {
+        return errorCode(response).then(function (code) {
+          if (!handledSessionEnd(response, code, generation)) { failed(); }
+        });
+      }
+      return response.json().then(function (body) {
+        if (generation !== signedInGeneration) { return; }
+        if (read !== usageRead) { return; }
+        var rows = body.rows.map(function (item) {
+          var key = document.createElement("td");
+          addLine(key, item.kid, "kid");
+          var scope = [item.project, item.label].filter(Boolean).join(" · ");
+          if (scope) { addLine(key, scope, "detail wraps"); }
+          var model = document.createElement("td");
+          addLine(model, item.model || "(없음)", "wraps");
+          return usageRow([key, model], item, false);
+        });
+        var empty = rows.length === 0;
+        if (!empty) {
+          var all = document.createElement("td");
+          all.colSpan = 2;
+          text(all, "합계");
+          var total = usageRow([all], body.total, true);
+          total.className = "total";
+          rows.push(total);
+        }
+        rows.forEach(function (row) { $("my-usage-rows").appendChild(row); });
+        $("my-usage-table").classList.toggle("hidden", empty);
+        text($("my-usage-since"), body.counted_from ? usageDay(body.counted_from) + " 도중부터 모은 사용량입니다. 그 전에 쓴 것은 들어 있지 않습니다." : "");
+        text($("my-usage-status"), empty ? "이 기간에 사용한 기록이 없습니다." : "");
+      });
+    }).then(null, failed);
   }
 
   function revoke(kid) {
@@ -881,17 +1043,19 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
     // a refusal, or no answer at all -- keeps this signed-in view rather than reloading into a
     // sign-in form over a session that may still be live. Every answer from before the click
     // is stale now and writes nothing, so what those answers would have changed -- a revoke's
-    // refreshed list, the row of a key issued just before -- would never reach the screen; the
-    // list is read again under this generation instead, which also finds out at once whether
-    // the session is still alive (a 401 there puts the sign-in form up). The pending sentence
-    // is replaced only while it is still the logout's own: something an action started since
-    // has written there is added to, never erased.
+    // refreshed list, the row of a key issued just before, the usage still being read -- would
+    // never reach the screen; the list and the usage are read again under this generation
+    // instead, which also finds out at once whether the session is still alive (a 401 there
+    // puts the sign-in form up). The pending sentence is replaced only while it is still the
+    // logout's own: something an action started since has written there is added to, never
+    // erased.
     var failed = function () {
       $("logout-button").disabled = false;
       if (generation !== signedInGeneration) { return; }
       if ($("page-status").textContent === LOGOUT_PENDING_MESSAGE) { text($("page-status"), ""); }
       announce("로그아웃하지 못했습니다. session이 아직 유효할 수 있으니 다시 시도하세요.");
       loadKeys();
+      loadUsage(usageDays);
     };
     api("/console/logout", { method: "POST" }).then(function (response) {
       if (response.ok) { window.location.reload(); return; }
@@ -1129,6 +1293,14 @@ _CONSOLE_PAGE_TEMPLATE = """<!doctype html>
   $("secret-close").addEventListener("click", function () {
     hideSecretPanel();
     $("issue-button").focus();
+  });
+
+  $("my-usage-7").addEventListener("click", function () {
+    loadUsage(7);
+  });
+
+  $("my-usage-30").addEventListener("click", function () {
+    loadUsage(30);
   });
 
   $("login-show-password").addEventListener("change", function () {

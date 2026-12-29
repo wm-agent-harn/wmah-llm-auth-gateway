@@ -30,6 +30,7 @@ import {
   CONSOLE_KEY_PREFIX,
   CONSOLE_LANE_STATE_ENV,
   CONSOLE_OUTPUT_DIR_ENV,
+  CONSOLE_PROVIDER,
   SECRET_PREFIXES,
   SECRET_VALUE_CHARS,
   type ConsoleLaneState,
@@ -76,7 +77,7 @@ export default async function globalSetup(
       // hide a call that should not have happened.
       providers: [
         {
-          name: "e2e",
+          name: CONSOLE_PROVIDER,
           url: `http://${LOOPBACK_HOST}:${await freePort()}`,
           key: secrets.providerKey,
         },

@@ -19,9 +19,11 @@ import {
 import { POLL_INTERVAL_MS, SETTLE_MS } from "../e2e-shared/lane.ts"
 import {
   ADMIN_CONSOLE_USERS_PATH,
+  ADMIN_MODELS_PATH,
   ADMIN_SECRETS_PATH,
   CONSOLE_KEYS_PATH,
   CONSOLE_PATH,
+  CONSOLE_PROVIDER,
   consoleLaneState,
   GENERATED_SECRET_BYTES,
   JSON_MEDIA_TYPE,
@@ -179,6 +181,26 @@ export async function adminIssueKey(
   })
   seen.add(issued.secret)
   return issued
+}
+
+/** A model with a made-up price that has applied since long before any use a spec records. */
+export async function addPricedModel(
+  lane: ConsoleLaneState,
+  name: string
+): Promise<void> {
+  await admin(lane, ADMIN_MODELS_PATH, {
+    name,
+    provider: CONSOLE_PROVIDER,
+    provider_model: name,
+    price: {
+      effective_from: "2020-01-01",
+      currency: "USD",
+      input_per_1m: "1.00",
+      cached_input_per_1m: "0.10",
+      cache_write_per_1m: "1.25",
+      output_per_1m: "4.00",
+    },
+  })
 }
 
 /** A password the console accepts: long, random, on no common list. */
