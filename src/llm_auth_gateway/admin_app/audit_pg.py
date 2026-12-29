@@ -153,11 +153,17 @@ TOTAL_TOKENS_MAX = 2**63 - 1
 # Without the last two, one absurd provider value made the ::bigint cast fail, and every
 # usage read of the period with it (a 500). The inner CASE is nested, not an AND: PostgreSQL
 # does not promise to evaluate an AND left to right, and a string is no ::numeric.
-_TOTAL_TOKENS_SQL = f"""least(coalesce(sum(
-    case when jsonb_typeof(provider_usage->'total_tokens') = 'number' then
+_REQUEST_TOKENS_SQL = f"""case when jsonb_typeof(provider_usage->'total_tokens') = 'number' then
         case when (provider_usage->>'total_tokens')::numeric between 0 and {TOTAL_TOKENS_MAX}
              then trunc((provider_usage->>'total_tokens')::numeric) end
-    end), 0), {TOTAL_TOKENS_MAX})::bigint"""
+    end"""
+
+
+def _sum_tokens_sql(value: str) -> str:
+    return f"least(coalesce(sum({value}), 0), {TOTAL_TOKENS_MAX})::bigint"
+
+
+_TOTAL_TOKENS_SQL = _sum_tokens_sql(_REQUEST_TOKENS_SQL)
 
 # The tokens a request is priced by. Chat completions and responses name them differently; a
 # name that is there counts even when its value is no count.
@@ -579,7 +585,7 @@ class AuditReader:
         starts = sorted({row.effective_from for rows in prices.values() for row in rows})
         query = f"""
 with read as materialized (
-    select {column} as key, result, provider_status_code, provider_usage,
+    select {column} as key, result, provider_status_code, {_REQUEST_TOKENS_SQL} as total,
            case when model = any(%(priced)s::text[]) then model end as priced_model,
            width_bucket(occurred_at, %(price_starts)s::timestamptz[]) as price_period,
            {_token_count_sql(_INPUT_SQL)} as input,
@@ -598,7 +604,7 @@ with read as materialized (
     select key, priced_model, price_period, measured and cache_write > 0 as wrote,
            count(*) as requests,
            count(*) filter (where result = 'success') as successes,
-           {_TOTAL_TOKENS_SQL} as total_tokens,
+           {_sum_tokens_sql('total')} as total_tokens,
            count(*) filter (where measured) as measured_requests,
            count(*) filter (
                where not measured and (provider_status_code < 400 or result = %(timeout)s)
