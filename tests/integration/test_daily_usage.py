@@ -145,7 +145,7 @@ def test_counted_by_many_at_once_each_event_counts_once(
 
     run(all_at_once, counters=3)
 
-    assert used() == (None, {(2, "kid-1"): events})
+    assert used() == (day(2), {(2, "kid-1"): events})
     # In one process they take turns instead of each reading the same events.
     assert set(most.values()) == {1}
 
@@ -171,7 +171,7 @@ def test_what_another_process_counted_in_between_is_not_counted_again(
     run(one_overtakes, counters=2)
 
     assert others == []
-    assert used() == (None, {(2, "kid-1"): 2})
+    assert used() == (day(2), {(2, "kid-1"): 2})
 
 
 def test_what_does_not_count_holds_up_nothing_behind_it(
@@ -200,7 +200,7 @@ def test_what_does_not_count_holds_up_nothing_behind_it(
 
     count()
 
-    assert used() == (None, {(3, "kid-1"): 1})
+    assert used() == (day(3), {(3, "kid-1"): 1})
     # And for nobody else either.
     assert len(_stored(raw_redis, redis_key_prefix)) == 2
 
@@ -284,7 +284,7 @@ def test_a_count_that_fails_changes_nothing_and_the_next_one_has_it_all(
 
     assert _stored(raw_redis, redis_key_prefix) == before
     count()
-    assert used() == (None, {(5, "kid-1"): 1, (4, "kid-1"): 1, (3, "kid-1"): 1})
+    assert used() == (day(5), {(5, "kid-1"): 1, (4, "kid-1"): 1, (3, "kid-1"): 1})
 
 
 def test_a_connection_lost_with_the_answer_counts_nothing_twice(
@@ -306,7 +306,26 @@ def test_a_connection_lost_with_the_answer_counts_nothing_twice(
     count()
 
     assert len(lost) == 1
-    assert used() == (None, {(5, "kid-1"): 1})
+    assert used() == (day(5), {(5, "kid-1"): 1})
+
+
+def test_a_connection_that_is_lost_every_time_ends_the_count(
+    count, used, add, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(outcome(noon(5)))
+    tries: list[None] = []
+
+    async def never(self: Pipeline, *_args: Any, **_options: Any) -> None:
+        tries.append(None)
+        raise WatchError("A ConnectionError occurred while watching one or more keys")
+
+    with monkeypatch.context() as patched, pytest.raises(WatchError):
+        patched.setattr(Pipeline, "xrange", never)
+        count()
+
+    assert len(tries) == daily_usage.WATCH_ATTEMPTS
+    count()
+    assert used() == (day(5), {(5, "kid-1"): 1})
 
 
 # --- what left the stream ---------------------------------------------------------------------
@@ -316,7 +335,9 @@ def test_what_was_counted_stays_when_the_stream_is_trimmed(
     count, used, add, raw_redis: Redis, stream: str, caplog: pytest.LogCaptureFixture
 ) -> None:
     # Older than the days that are kept: skipped, and how many of them is not known.
-    add(outcome(noon(40)), outcome(noon(35)), outcome(noon(20)), outcome(noon(6)))
+    add(outcome(noon(40)), outcome(noon(35)))
+    raw_redis.xadd(stream, outcome(noon(19)).to_redis_fields(), id=f"{entry_id(noon(35))}-*")
+    add(outcome(noon(20)), outcome(noon(6)))
     count()
     _trim(raw_redis, stream, 10)
     add(outcome(noon(2)))
@@ -406,7 +427,7 @@ def test_a_trim_in_the_middle_of_a_count_is_told_from_a_loss(
         _trim(raw_redis, stream, 3)  # 4 was never read.
     count()
     rest = {(3, "kid-1"): 1, (2, "kid-1"): 1}
-    assert used() == ((day(3), rest) if lost else (None, every | rest))
+    assert used() == ((day(3), rest) if lost else (day(8 if first else 9), every | rest))
 
 
 # --- while the gateway runs -------------------------------------------------------------------
@@ -444,7 +465,7 @@ def test_the_gateway_counts_when_it_starts_with_no_console_open(
             lambda: raw_redis.exists(f"{redis_key_prefix}:usage:daily:state"), "it never counted"
         )
 
-    assert used() == (None, {(1, "kid-1"): 1})
+    assert used() == (day(1), {(1, "kid-1"): 1})
 
 
 def test_a_count_that_always_fails_leaves_the_calls_alone(

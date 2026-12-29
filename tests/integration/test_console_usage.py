@@ -83,7 +83,7 @@ def cost(**amounts: str) -> dict[str, Any]:
 def test_each_person_sees_only_their_own_keys(client: TestClient) -> None:
     kids: dict[str, str] = {}
     secrets: dict[str, str] = {}
-    # carol's namesake is in another team: the name alone is not the person.
+    # Alice has a namesake in another team: the name alone is not the person.
     for owner, team in (("alice", "wm-team"), ("bob", "wm-team"), ("alice", "other-team")):
         who = f"{owner} of {team}"
         issued = issue_gateway_secret(client, owner=owner, team=team, project=team, label=who)
@@ -147,7 +147,8 @@ def test_nobody_used_anything_is_an_empty_answer(client: TestClient) -> None:
     assert issue(client, project="p").status_code == 201
 
     assert usage(client) == {
-        "first_day": str(day(29)), "last_day": str(day(0)), "counted_from": None,
+        # The key just issued is the first this gateway's stream ever had.
+        "first_day": str(day(29)), "last_day": str(day(0)), "counted_from": str(day(0)),
         "rows": [], "total": {"requests": 0, "total_tokens": 0, **NO_COST},
     }
 
@@ -209,7 +210,8 @@ def test_the_console_prices_each_use_as_of_its_utc_day(
     )
     tokens = {"input_tokens": 1000, "output_tokens": 0}
     second = timedelta(seconds=1)
-    # All of them were added after midnight. What decides is when they occurred.
+    add(outcome(noon(9), owner="bob"))
+    # All of hers were added after midnight. What decides is when they occurred.
     add(
         outcome(datetime.combine(day(5), time(0), UTC) - second, tokens, kid="too-early"),
         outcome(midnight - second, tokens, kid="before"),

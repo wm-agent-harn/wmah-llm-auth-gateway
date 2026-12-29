@@ -40,6 +40,8 @@ from llm_auth_gateway.wire_json import read_json
 
 # The longest period the console shows is 30 days, today among them.
 KEPT = timedelta(days=31)
+# Losing this often in a row is no other process counting: Redis goes away in every transaction.
+WATCH_ATTEMPTS = 100
 
 _LOGGER = logging.getLogger("llm_auth_gateway.audit")
 
@@ -72,14 +74,16 @@ class RedisDailyUsage:
     async def count_new(self) -> None:
         """Add what the stream gained since the last time to the sums of its days."""
         async with self._lock:
-            more = True
+            more, lost = True, 0
             while more:
                 try:
-                    more = await self._count_batch()
+                    more, lost = await self._count_batch(), 0
                 except WatchError:
                     # Another process counted these first, or the connection went away without
                     # saying whether they were stored. The state says which.
-                    continue
+                    lost += 1
+                    if lost == WATCH_ATTEMPTS:
+                        raise
 
     async def _count_batch(self) -> bool:
         """Count the next QUERY_BATCH_SIZE entries. True when there may be more.
@@ -96,13 +100,13 @@ class RedisDailyUsage:
             if not state:
                 start = datetime.now(UTC) - KEPT
                 first_left = await self._first_left(pipe)
-                gone = added - stream["length"]
                 state = {
                     "last": f"{int(start.timestamp() * 1000)}-0",
-                    "since": (first_left if gone else start).isoformat(),
+                    # Also when nothing was trimmed: the stream may be new because Redis was lost.
+                    "since": max(first_left, start).isoformat(),
                 }
                 if first_left > start:
-                    state["read"] = gone
+                    state["read"] = added - stream["length"]
             entries = await pipe.xrange(
                 self._stream_key, min=f"({state['last']}", max=end, count=QUERY_BATCH_SIZE
             )
