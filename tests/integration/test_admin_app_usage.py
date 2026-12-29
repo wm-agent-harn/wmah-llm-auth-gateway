@@ -204,6 +204,28 @@ def test_the_other_groups_and_the_total_stop_at_bigint_too(audit_admin, lag_audi
     assert body["other"]["total_tokens"] == body["total"]["total_tokens"] == TOTAL_TOKENS_MAX
 
 
+def test_a_fraction_of_a_token_is_dropped_so_every_grouping_adds_up(
+    audit_admin, lag_audit_dsn
+) -> None:
+    seed_events(
+        lag_audit_dsn,
+        [
+            _event(str(n), START, kid="k1", team=f"team-{n}",
+                   provider_usage={"total_tokens": 1.75})
+            for n in range(4)
+        ],
+    )
+
+    by_kid, by_team = (_read(audit_admin, SUMMARY, by=by) for by in ("kid", "team"))
+    trend = _read(audit_admin, "/api/usage/timeseries", bucket="day", tz="UTC")
+
+    # Four of 1: as one sum they would be 7, and rounded one by one 8.
+    assert [row["total_tokens"] for row in by_kid["rows"]] == [4]
+    assert [row["total_tokens"] for row in by_team["rows"]] == [1, 1, 1, 1]
+    assert by_kid["total"]["total_tokens"] == by_team["total"]["total_tokens"] == 4
+    assert [point["total_tokens"] for point in trend["points"]] == [4]
+
+
 # --- what it cost ---------------------------------------------------------------------------
 
 USD = {

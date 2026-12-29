@@ -146,7 +146,8 @@ _STEP = {"hour": timedelta(hours=1), "6h": timedelta(hours=6)}
 TOTAL_TOKENS_MAX = 2**63 - 1
 # The tokens of a period, as summary() and timeseries() both count them. provider_usage is
 # what the provider sent, so nothing bounds it:
-#   - a total_tokens that is a JSON number in [0, TOTAL_TOKENS_MAX] is counted;
+#   - a total_tokens that is a JSON number in [0, TOTAL_TOKENS_MAX] is counted, without its
+#     fraction, so that however the requests are grouped the sums add up to one total;
 #   - anything else -- not a number, negative, or past bigint -- counts as nothing;
 #   - the period's sum stops at TOTAL_TOKENS_MAX instead of overflowing.
 # Without the last two, one absurd provider value made the ::bigint cast fail, and every
@@ -155,7 +156,7 @@ TOTAL_TOKENS_MAX = 2**63 - 1
 _TOTAL_TOKENS_SQL = f"""least(coalesce(sum(
     case when jsonb_typeof(provider_usage->'total_tokens') = 'number' then
         case when (provider_usage->>'total_tokens')::numeric between 0 and {TOTAL_TOKENS_MAX}
-             then (provider_usage->>'total_tokens')::numeric end
+             then trunc((provider_usage->>'total_tokens')::numeric) end
     end), 0), {TOTAL_TOKENS_MAX})::bigint"""
 
 # The tokens a request is priced by. Chat completions and responses name them differently; a
