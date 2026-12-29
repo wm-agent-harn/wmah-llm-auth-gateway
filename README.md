@@ -72,6 +72,8 @@ pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실�
 Redis 대상은 **`LAG_REDIS_CANDIDATES`와 `LAG_REDIS_URL` 중 최소 하나**가 필요합니다. 둘 다
 비어 있으면 설정 검증이 실패합니다. 게이트웨이는 시작할 때 Redis에 씁니다(연결된 Provider의 이름). 그래서
 `LAG_REDIS_URL` 하나만 주었는데 그것이 읽기 전용 복제본이면 `ReadOnlyError`로 기동이 실패합니다.
+**Redis 7.0 이상**이어야 합니다. 그보다 낮으면 호출은 되지만 콘솔의 [내 사용량](#콘솔의-내-사용량)이
+답하지 못하고, 로그에 `lag_daily_usage_failed: KeyError`가 남습니다.
 
 설정은 환경 변수에서만 로드합니다. `.env`, `*.key`, `id_rsa`, `credentials.json` 파일은
 사용하지 않습니다.
@@ -191,7 +193,7 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 | `POST /admin/console/users/{username}/reset` | admin bearer | 새 임시 비밀번호를 한 번만 반환합니다. 그 계정의 기존 세션은 모두 무효가 됩니다. |
 | `DELETE /admin/console/users/{username}` | admin bearer | 계정만 삭제합니다. 그 사람의 활성 key는 폐기하지 않으므로, 따로 폐기하거나 만료될 때까지 유효합니다. key까지 폐기하려면 아래 offboard를 씁니다. |
 | `POST /admin/console/users/{username}/offboard` | admin bearer | 그 사람의 활성 key를 모두 폐기하고 계정을 삭제한 뒤 폐기한 `kid` 목록을 반환합니다. 폐기하지 못한 key가 있으면 `500 offboard_incomplete`로 남은 `kid`와 계정 삭제 여부를 알립니다. |
-| `GET /console`, `/console/*` | 콘솔 세션 쿠키(페이지·글꼴·로그인·로그아웃 제외) | 개발자 콘솔 페이지와 그 API(로그인·로그아웃·세션 확인·자기 key 목록·발급·폐기·비밀번호 변경). 상태 변경 요청은 `LAG_CONSOLE_ALLOWED_ORIGINS`에 있는 `Origin`이 필요합니다. [페이지 전달](#개발자-콘솔-페이지-전달) 참조 |
+| `GET /console`, `/console/*` | 콘솔 세션 쿠키(페이지·글꼴·로그인·로그아웃 제외) | 개발자 콘솔 페이지와 그 API(로그인·로그아웃·세션 확인·자기 key 목록·발급·폐기·[자기 사용량](#콘솔의-내-사용량)·비밀번호 변경). 상태 변경 요청은 `LAG_CONSOLE_ALLOWED_ORIGINS`에 있는 `Origin`이 필요합니다. [페이지 전달](#개발자-콘솔-페이지-전달) 참조 |
 | `GET /healthz` | 없음 | `{"status": "ok"}`를 반환합니다. Redis와 Provider 상태는 확인하지 않습니다. |
 
 - `POST /admin/secrets` payload는 `owner`, `team` 필수와 `project`, `label`, `ttl_days` 선택 필드만 사용합니다.
@@ -648,7 +650,7 @@ curl -sS "$LAG_URL/admin/models/resume" -H "Authorization: Bearer $LAG_ADMIN_TOK
 
 `price`는 토큰 1,000,000개당 금액입니다. 입력, 캐시된 입력, 출력 세 금액이 모두 있어야 하고, 0 이상
 1,000,000,000 이하에 소수점 아래 6자리까지입니다. 캐시된 입력의 가격이 따로 없는 Provider면 입력 금액을 그대로 다시
-적고, 아예 없는 금액(예: 출력 토큰이 없는 모델의 출력)은 `0`으로 적습니다. 관리 앱은 이 가격으로 사용량의
+적고, 아예 없는 금액(예: 출력 토큰이 없는 모델의 출력)은 `0`으로 적습니다. 관리 앱과 콘솔은 이 가격으로 사용량의
 [금액](#금액)을 계산합니다.
 
 - **캐시 쓰기** `cache_write_per_1m`은 선택입니다. Provider가 자기 캐시에 쓴 입력을 다른 단가로 과금하는 모델에
@@ -683,8 +685,8 @@ curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN
 
 ### 금액
 
-관리 앱의 사용량은 요청마다 Provider가 답에 적은 토큰 수에 그 모델의 단가를 곱합니다. **추정치이며 실제 청구액과 다를
-수 있습니다.**
+관리 앱의 사용량과 콘솔의 「내 사용량」은 요청마다 Provider가 답에 적은 토큰 수에 그 모델의 단가를 곱합니다.
+**추정치이며 실제 청구액과 다를 수 있습니다.**
 
 ```
 금액 = ((입력 - 캐시된 입력 - 캐시 쓰기) × 입력 단가 + 캐시된 입력 × 캐시된 입력 단가
@@ -713,6 +715,32 @@ curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN
 모델마다 가격과 캐시 쓰기 단가를 채운 뒤 관리 앱의 사용량을 모델별로 보면, 아직 「단가 없음」인 모델과 일부만 빠져
 「N건 제외」인 모델이 보입니다. 단가 때문에 빠진 수는 CSV의 `unpriced_requests`에 있습니다.
 
+### 콘솔의 「내 사용량」
+
+콘솔에 로그인한 사람은 자기 key가 최근 30일이나 7일에 쓴 요청, 토큰, 금액을 key와 모델별로 봅니다
+(`GET /console/usage?days=30|7`). 날짜는 **UTC**이고 오늘을 포함하므로, 한국 시각으로는 오전 9시에 바뀝니다.
+
+- **「내 key」는 화면의 key 목록과 같습니다**: owner와 team이 로그인한 계정의 이름과 팀인 key입니다. 요청에는 사람이나
+  key를 고르는 자리가 없습니다. 관리자가 같은 owner와 team으로 발급한 key도 보이고, 계정을 지우고 같은 이름과 팀으로
+  다시 만들면 30일 안의 이전 사용도 보입니다. 거절된 key의 요청은 세지 않습니다. 누구나 남의 `kid`를 적어 보낼 수
+  있기 때문입니다.
+- **감사 DB와 관리 앱이 없어도 됩니다.** 게이트웨이가 자기 usage stream을 읽어 하루 합계를 Redis에 31일 동안 둡니다.
+  콘솔이 사용량을 읽을 때마다, 그리고 게이트웨이가 시작할 때와 한 시간마다 셉니다.
+- **모으기 시작한 날보다 앞은 보이지 않습니다.** 처음에는 stream에 남아 있는 것부터 셉니다(sink가 자르면 보통 최근
+  7일). 세기 전에 stream에서 사라진 이벤트가 있으면(한참 이전 버전으로 되돌려 두었거나 세기가 오래 실패함) 그 뒤부터
+  다시 시작하고, 로그에 `lag_daily_usage_gap`이 남습니다. 시작한 날이 보고 있는 기간 안이면 화면이 그 날짜를 말합니다.
+- 시작할 때나 한 시간마다 하는 세기가 실패하면 `lag_daily_usage_failed: <오류 종류>`를 남기고 다음 시간에 다시 합니다.
+  콘솔이 읽을 때 실패하면 그 조회만 오류로 답합니다. 호출에는 영향이 없습니다.
+- Redis를 잃으면 이 합계도 사라지고 그때부터 다시 모읍니다. 관리 앱의 이력은 PostgreSQL에 있어 남습니다.
+
+**관리 앱의 소유자별 사용량과 다를 수 있습니다.** 금액을 셈하는 규칙은 같고, 다음 때문에 다릅니다.
+
+1. 콘솔은 UTC 날짜로 자르고, 관리 앱은 운영자가 고른 시각으로 자릅니다.
+2. 콘솔은 모으기 시작한 뒤의 사용만 압니다.
+3. 관리 앱의 소유자별은 팀을 가리지 않습니다. 이름이 같고 팀이 다른 owner가 한 줄입니다.
+4. 관리 앱의 요청 수에는 거절된 key의 요청이 듭니다. 토큰이 없어 금액은 같습니다.
+5. 관리 앱은 1분쯤 늦고, sink가 멈추면 더 늦습니다. 숫자가 어긋나면 이것부터 봅니다.
+
 ### 백업과 복구
 
 모델 표는 Redis에만 있어서 Redis를 잃으면 key, 계정과 함께 사라집니다. **되살릴 수 있는 백업은 export 파일뿐이므로,
@@ -739,7 +767,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 
 - **Redis를 잃었을 때**: `LAG_MODELS`가 설정되어 있지 않은지 보고(있으면 그것이 표를 먼저 채웁니다), 게이트웨이를
   재시작한 뒤 마지막 파일을 import합니다. 재시작해야 관리 앱이 볼 Provider 목록이 다시 생깁니다. 파일에는 모델만
-  있으므로 gateway key와 콘솔 계정은 다시 발급해야 합니다.
+  있으므로 gateway key와 콘솔 계정은 다시 발급해야 합니다. 콘솔의 「내 사용량」은 그때부터 다시 모읍니다.
 - **import 되돌리기**: 표를 통째로 지우고 다시 import합니다. 그 사이 모든 요청은 `404 model_not_found`입니다.
   `redis-cli DEL <prefix>:models` (`<prefix>`는 `LAG_REDIS_KEY_PREFIX`, 기본 `lag`). 감사 이벤트는 남지 않습니다.
 - **읽을 수 없는 항목**: 손으로 고치다 망가진 항목은 그 모델만 제공되지 않고, 목록의 `unreadable`과 오류 로그
@@ -1006,8 +1034,8 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 | 개발자 콘솔 브라우저 E2E | `cd admin-ui && LAG_CONSOLE_REQUIRE_E2E=1 npm run e2e:console` |
 
 Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
-없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다. 단 `tests/integration/test_console_no_store.py`는
-Redis를 `REPLICAOF`로 강등하는 시험이 있어(서버 전체가 바뀝니다) 두 변수와 관계없이 **언제나 직접 띄운 컨테이너**를
+없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다. 단 `tests/integration/test_console_no_store.py`와
+`test_daily_usage.py`는 Redis를 `REPLICAOF`로 강등하는 시험이 있어(서버 전체가 바뀝니다) 두 변수와 관계없이 **언제나 직접 띄운 컨테이너**를
 쓰므로 Docker가 필요합니다. `tests/security`의 일부(secret 누출 검사 등)도 같은 Redis를 씁니다. 컨테이너를 띄우지 못하면 `AC-6 BLOCKED`로 **SKIP하고 종료 코드는 0**입니다 —
 `LAG_TEST_REQUIRE_REDIS=1`이 그 SKIP을 실패로 바꿉니다. 검증 기록에는 이 스위치를 켠 결과를 적습니다.
 
@@ -1025,7 +1053,8 @@ Docker·`uv`·Chromium이 없으면 **조용히 SKIP**합니다 — `LAG_ADMIN_R
 session 복원 파일에 남지 않음, 1280px 경계의 열 배치, 화면 motion, 글자를 실제로 그린 글꼴을 확인합니다. #107 뒤로는 세 form의
 Enter 제출(이동 없음, 꾹 누른 Enter는 1건), 한 번에 하나인 발급(응답 전 다른 project로 다시 보내기·두 번 클릭 모두 요청 1건, 첫 secret 유지, 409 문구 없음), 응답을 기다리는 동안 비밀번호 칸에서 입력하던 포커스 유지, secret이 떠 있는 동안 막힌 「발급」(클릭·Enter·스크립트 제출 모두
 요청 0건, 닫으면 다시 발급), 409 문구, 「이 key 쓰는 법」의 base URL과 두 줄(secret 미노출, 밝은 테마와 어두운
-테마·reduced motion 각각), 390·320·699px의 카드 배치와 접근성 트리, 700px의 표 배치도 확인합니다.
+테마·reduced motion 각각), 390·320·699px의 카드 배치와 접근성 트리, 700px의 표 배치도 확인합니다. #129 뒤로는 「내 사용량」의
+기간과 합계, 읽는 중·없음·실패의 문장, 다음 사람의 화면, 늦게 온 응답, 열려 있는 폐기 창, 거절된 로그아웃도 확인합니다(`usage.spec.ts`).
 PostgreSQL과 migration은 필요 없고 Docker·`uv`·Chromium만 있으면 됩니다. 없으면 SKIP하며,
 `LAG_CONSOLE_REQUIRE_E2E=1`이 그 SKIP을 실패로 바꿉니다.
 
@@ -1036,22 +1065,22 @@ in-app sentinel logic, AC-7 완료를 범위 안이라고 주장하지 않습니
 
 ## 개발자 콘솔 접근성
 
-`/console` 페이지는 **WCAG 2.2 Level AA에 적합**합니다(2026-12-16 평가 — 색을 RentalBooking Blue 테마로, 글꼴을 IBM Plex Sans KR로 바꾼 뒤 다시 잰 결과. 2026-12-26에 글꼴을 Pretendard로 바꾸고 글꼴이 바꾸는 항목을 다시 쟀습니다. 직전 평가 2026-12-05, 최초 평가 2026-08-20).
+`/console` 페이지는 **WCAG 2.2 Level AA에 적합**합니다(2026-12-16 평가 — 색을 RentalBooking Blue 테마로, 글꼴을 IBM Plex Sans KR로 바꾼 뒤 다시 잰 결과. 2026-12-26에 글꼴을 Pretendard로 바꾸고 글꼴이 바꾸는 항목을, 2026-12-29에 「내 사용량」을 더하고 그 부분을 다시 쟀습니다. 직전 평가 2026-12-05, 최초 평가 2026-08-20).
 
 WCAG 2.2 §5.2.1은 적합성 레벨을 *"met in full"*로 규정하고 §5.2.2는 *"cannot be achieved if part of a web page is excluded"*라고 못박습니다. 따라서 이 선언은 일부 항목만 고친 결과가 아니라 Level A·AA 전 항목을 훑은 결과입니다. 공식 부분 적합성 진술(§5.4 third-party content / §5.5 language)은 둘 다 *"does not conform"*으로 시작하는 비준수 선언이라 여기에 해당하지 않습니다.
 
 | 항목 | 내용 |
 |---|---|
-| 대상 | `GET /console` 단일 페이지(글꼴 `GET /console/fonts/…`는 이 페이지의 리소스). 로그인 → key 발급과 1회성 secret 복사·닫기 → 확인 dialog를 거친 key 폐기 → 비밀번호 변경(성공하면 모든 session에서 로그아웃)까지 이 한 페이지 안에서 닫히므로 §5.2.3(complete processes)상 자기완결적입니다 |
+| 대상 | `GET /console` 단일 페이지(글꼴 `GET /console/fonts/…`는 이 페이지의 리소스). 로그인 → key 발급과 1회성 secret 복사·닫기 → 확인 dialog를 거친 key 폐기 → 내 사용량 보기 → 비밀번호 변경(성공하면 모든 session에서 로그아웃)까지 이 한 페이지 안에서 닫히므로 §5.2.3(complete processes)상 자기완결적입니다 |
 | 범위 밖 | `/admin/*`는 `curl` 전용이라 UI가 없습니다. [관리 앱](#관리-앱)(`admin-ui/`)은 별도 프로세스가 별도 origin에서 서빙하는 별개 페이지라 이 선언에 들지 않으며, **접근성 평가를 하지 않았습니다**. `wmah-ops-console`은 별도 제품입니다 |
 | 평가 방법 | 실제 게이트웨이(일회용 Redis)에 Chromium(headless shell 153.0.8010.12)으로 접속한 실측 — 대비·타깃 크기·포커스 표시·포커스 순서·reflow·텍스트 확대(1.4.4)·텍스트 간격(1.4.12)·포커스 가림(2.4.11). 밝은/어두운 테마 각각, 로그인 전·로그인 후·secret 패널 열림(비밀번호 변경 펼침)·폐기 dialog 열림 네 상태에서 잽니다 + 마크업 검사(레이블·role·autocomplete·언어) + 해당없음 판정(미디어·다중 페이지 SC) |
-| 회귀 방지 | `tests/security/test_console_page_invariants.py`, `tests/security/test_console_page_presentation.py`, `tests/unit/test_console_page_behaviour.py`, `tests/unit/test_console_page_forms.py` — **마크업·CSS·스크립트의 모양만** 고정합니다. 아래 측정값은 렌더링 결과라 이 테스트가 지키지 못하므로, CSS를 바꾸면 다시 재야 합니다 |
+| 회귀 방지 | `tests/security/test_console_page_invariants.py`, `tests/security/test_console_page_presentation.py`, `tests/unit/test_console_page_behaviour.py`, `tests/unit/test_console_page_forms.py`, `tests/unit/test_console_page_usage.py` — **마크업·CSS·스크립트의 모양만** 고정합니다. 아래 측정값은 렌더링 결과라 이 테스트가 지키지 못하므로, CSS를 바꾸면 다시 재야 합니다 |
 
 WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. 그 형식으로 다시 적으면:
 
 | 필수 항목 | 값 |
 |---|---|
-| 선언 일자 | 2026-12-16(그 뒤 바뀐 항목은 2026-12-23과 2026-12-26에 다시 측정) |
+| 선언 일자 | 2026-12-16(그 뒤 바뀐 항목은 2026-12-23, 2026-12-26, 2026-12-29에 다시 측정) |
 | 지침 제목·버전·URI | Web Content Accessibility Guidelines (WCAG) 2.2, W3C Recommendation — https://www.w3.org/TR/WCAG22/ |
 | 충족 등급 | Level AA |
 | 대상 웹 페이지 | `GET /console` — 개발자 셀프서비스 콘솔 단일 페이지 |
@@ -1137,6 +1166,20 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 | 1.4.10 Reflow | 네 상태 모두 `scrollWidth`가 뷰포트와 같음 | 320 |
 | 1.4.4 글자만 200%(320·390·640·1280px) | 잘림 0(카드 배치에서 일부러 숨기는 표 머리글 행 제외), 겹침 0, 잃은 컨트롤 0, 페이지 가로 스크롤 없음 | 0 |
 | 1.4.12 Text Spacing(320·390·640·1280px) | 잘림 0(같은 행 제외), 겹침 0, 잃은 컨트롤 0. 카드 배치의 열 이름과 값 사이는 최소 21.6px(이전 글꼴 25.6px) | 0 |
+
+2026-12-29에 「내 사용량」을 더했습니다(#129): 기간 버튼 둘, 문장 셋, 다섯 열의 표입니다. 같은 게이트웨이·Chromium으로 로그인한 상태에서 새 부분과 페이지의 폭을 쟀고, 위 표의 다른 값은 그대로입니다. 실패한 항목은 없습니다.
+
+| 항목 | 「내 사용량」 실측 | 요구 |
+|---|---|---|
+| 1.4.3 글자 | 제목·표 칸·금액·kid·누르지 않은 기간 버튼 18.57:1 / 14.45:1, 안내 문장·표 머리글·칸의 둘째 줄(project와 label, 「N건 제외」) 8.26:1 / 7.04:1, 누른 기간 버튼 4.76:1 / 4.76:1 — 밝은 / 어두운 테마 | 4.5:1 |
+| 1.4.11 기간 버튼 | 누르지 않은 버튼의 테두리 3.78:1 / 3.39:1, 누른 버튼의 채움 4.76:1 / 3.58:1. 고른 기간은 색 말고도 굵기와 `aria-pressed`로 나타납니다 | 3:1 |
+| 1.4.10 Reflow | 320·640·900·1280px에서 페이지 `scrollWidth`가 뷰포트와 같음. 700px 미만에서도 카드로 바뀌지 않는 표이고, 320px에서는 자기 영역 안에서 가로로 스크롤됩니다(504 / 254) | 320 |
+| 1.4.4 글자만 200%(320·640·1280px) | 잘림 0, 겹침 0, 페이지 가로 스크롤 없음. 표 칸 13.6→27.2px, 표는 자기 영역 안에서 스크롤 | 0 |
+| 1.4.12 Text Spacing(320·1280px) | 잘림 0, 겹침 0. 표는 자기 영역 안에서 스크롤(571 / 254, 571 / 562) | 0 |
+| 2.5.8 타깃 크기 | 「최근 7일」 82.8×37.3, 「최근 30일」 92.8×37.3 | 24×24 |
+| 2.4.3 포커스 순서 | key 표와 그 「폐기」들 → 「최근 7일」 → 「최근 30일」 → 사용량 표(스크롤 영역) → 「비밀번호 변경」. 읽는 순서와 같습니다. 사용이 없으면 표가 숨어 정지점이 아닙니다 | 예상 순서 |
+| 2.4.7 포커스 표시 | 로그인한 화면의 Tab 정지점 전부에 계산값 outline(2px solid) — 두 테마 각각. 픽셀 측정은 하지 않았습니다 | 전부 |
+| 1.3.1·4.1.2 | Chromium 접근성 트리에서 표 이름 「내 사용량」, 스크롤 영역 이름 「내 사용량 표, 가로로 스크롤할 수 있음」, 기간 묶음 이름 「기간」, 고른 기간은 `pressed` | 연결 |
 
 **언어(3.1.1·3.1.2)**: 페이지는 `<html lang="ko">`입니다. 화면에 섞인 영어 낱말(key, kid, project, label, session, secret, API key, base URL, client, streaming)과 코드(`OPENAI_BASE_URL`, `ChatOpenAI(…)`)는 3.1.2가 예외로 두는 *technical terms*라 `lang`을 따로 달지 않습니다.
 

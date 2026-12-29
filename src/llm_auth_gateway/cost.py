@@ -1,16 +1,67 @@
-"""What requests cost (#129): the price that applied on a day, and amounts that say what they
-leave out. No I/O: a screen reads the tokens from wherever it has them and has them priced here,
-so that the rule for an amount is in one place.
+"""What requests cost (#129): the tokens a provider's answer can be trusted for, the price that
+applied on a day, and amounts that say what they leave out. No I/O: a screen reads the tokens from
+wherever it has them and has them priced here, so that the rule for an amount is in one place.
+
+Only the rule for the tokens is written twice: the admin app has PostgreSQL apply it
+(admin_app/audit_pg.py). tests/usage_tokens.py holds both to the same answers.
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from llm_auth_gateway.model_table import Price
+
+
+# The largest total_tokens a summary reports: PostgreSQL's bigint, and Redis's integer.
+TOTAL_TOKENS_MAX = 2**63 - 1
+_TOKEN_COUNT_END = 10**12
+
+
+def total_tokens(usage: Mapping[str, Any]) -> int:
+    """The total a provider stated, without its fraction; 0 for one that is no number, is below
+    zero or is past TOTAL_TOKENS_MAX."""
+    total = usage.get("total_tokens")
+    if type(total) not in (int, float) or not 0 <= total <= TOTAL_TOKENS_MAX:
+        return 0
+    # By way of its digits, as PostgreSQL reads it: a large float is not exactly what it says.
+    return int(Decimal(str(total)))
+
+
+def counted_tokens(usage: Mapping[str, Any]) -> dict[str, int] | None:
+    """The tokens a request is priced by, as Cost.add() takes them, or None when `usage` does not
+    say: it needs an input of 1 or more, and an output.
+
+    A count is an integer from 0 up to 12 digits. Chat completions and responses name them
+    differently; a name that is there counts even when its value is no count. The two parts of the
+    input never add up to more than it."""
+    input_tokens = _token_count(_either(usage, "prompt_tokens", "input_tokens"))
+    output = _token_count(_either(usage, "completion_tokens", "output_tokens"))
+    if not input_tokens or output is None:
+        return None
+    details = _either(usage, "prompt_tokens_details", "input_tokens_details")
+    if not isinstance(details, dict):
+        details = {}
+    cached = min(_token_count(details.get("cached_tokens")) or 0, input_tokens)
+    written = min(_token_count(details.get("cache_write_tokens")) or 0, input_tokens - cached)
+    return {
+        "input": input_tokens,
+        "cached_input": cached,
+        "cache_write": written,
+        "output": output,
+    }
+
+
+def _either(usage: Mapping[str, Any], name: str, other: str) -> Any:
+    return usage[name] if name in usage else usage.get(other)
+
+
+def _token_count(value: Any) -> int | None:
+    # Not isinstance: true is an int as well.
+    return value if type(value) is int and 0 <= value < _TOKEN_COUNT_END else None
 
 
 def price_on(prices: Sequence[Price], day: date) -> Price | None:

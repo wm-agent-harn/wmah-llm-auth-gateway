@@ -150,6 +150,8 @@ def test_every_element_the_page_writes_into_can_be_announced() -> None:
         ("password-error", "alert"),
         ("page-status", "status"),
         ("keys-empty", "status"),
+        ("my-usage-since", "status"),
+        ("my-usage-status", "status"),
         ("secret-box", "status"),
     ]:
         assert f'role="{role}"' in _open_tag(element_id), \

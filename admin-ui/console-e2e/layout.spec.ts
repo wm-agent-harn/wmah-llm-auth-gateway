@@ -143,7 +143,7 @@ test("below 700px each key row is a card: 상태, 만료 and 폐기 are in view 
     exact: true,
   })
   const headers = await page
-    .locator("thead th")
+    .locator(".table-scroll thead th")
     .evaluateAll((cells) => cells.map((cell) => cell.textContent ?? ""))
 
   for (const width of CARD_WIDTHS) {
@@ -202,7 +202,7 @@ test("below 700px each key row is a card: 상태, 만료 and 폐기 are in view 
       `cell ${index} is read with its column name in front: ${tree.cells[index]}`
     ).toBe(false)
   // On screen the header row is gone (one clipped pixel, the visually-hidden way).
-  const hiddenHeader = await page.locator("thead").boundingBox()
+  const hiddenHeader = await page.locator(".table-scroll thead").boundingBox()
   expect(hiddenHeader!.height).toBeLessThanOrEqual(1)
 
   // From 700px the row is a table row again, under a header row on screen (#94/#96).
@@ -210,7 +210,7 @@ test("below 700px each key row is a card: 상태, 만료 and 폐기 are in view 
   expect(
     await row.evaluate((element) => getComputedStyle(element).display)
   ).toBe("table-row")
-  const header = await page.locator("thead").boundingBox()
+  const header = await page.locator(".table-scroll thead").boundingBox()
   expect(
     header!.height,
     "700px: the header row is not on screen"

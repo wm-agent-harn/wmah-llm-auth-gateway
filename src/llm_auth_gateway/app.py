@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
@@ -18,6 +19,7 @@ from llm_auth_gateway.claude_provider import AnthropicProvider
 from llm_auth_gateway.config import Settings, load_settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
+from llm_auth_gateway.daily_usage import RedisDailyUsage
 from llm_auth_gateway.failover import failover_response
 from llm_auth_gateway.logging import configure_logging
 from llm_auth_gateway.model_table import (
@@ -35,11 +37,15 @@ from llm_auth_gateway.vault import RedisVault
 
 
 _AUDIT_LOGGER = logging.getLogger("llm_auth_gateway.audit")
+# The audit sink can be set to keep a day of the stream at the least.
+COUNT_USAGE_EVERY_SECONDS = 3600
+# A count that is called off still waits for Redis to answer, which one that hangs never does.
+END_COUNT_WITHIN_SECONDS = 5
 
 
-async def _reselect_redis_master(request: Request, reason: str) -> None:
+async def _reselect_redis_master(app: FastAPI, reason: str) -> None:
     """Ask the Redis facade to re-probe for the current master. Never raises."""
-    supervisor = getattr(request.app.state, "redis", None)
+    supervisor = getattr(app.state, "redis", None)
     reselect = getattr(supervisor, "reselect", None)
     if reselect is None:
         return
@@ -52,6 +58,20 @@ async def _reselect_redis_master(request: Request, reason: str) -> None:
             "redis_master_reselect_failed",
             extra={"lag_redis_reselect_reason": reason},
         )
+
+
+async def _keep_counting_usage(app: FastAPI) -> None:
+    """Count the console's daily usage now and every hour, so that events are counted before they
+    are trimmed although nobody opens the console (#129). Whatever fails is tried again the next
+    hour: what was not counted is still in the stream."""
+    while True:
+        try:
+            await app.state.daily_usage.count_new()
+        except Exception as exc:
+            _AUDIT_LOGGER.warning("lag_daily_usage_failed: %s", type(exc).__name__)
+            if isinstance(exc, ReadOnlyError | RedisConnectionError):
+                await _reselect_redis_master(app, "daily_usage")
+        await asyncio.sleep(COUNT_USAGE_EVERY_SECONDS)
 
 
 async def _start_model_table(settings: Settings, store: RedisModelStore) -> None:
@@ -112,6 +132,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         configure_logging(secrets=resolved_settings.secret_values)
         redis_client = None
         providers: dict[str, Provider] = {}
+        counting = None
         try:
             redis_client = MasterAwareRedis(
                 resolved_settings.redis_candidate_list,
@@ -163,6 +184,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 store_redis,
                 resolved_settings.redis_key_prefix,
             )
+            app.state.daily_usage = RedisDailyUsage(
+                store_redis,
+                resolved_settings.redis_key_prefix,
+            )
             app.state.model_store = RedisModelStore(
                 store_redis,
                 resolved_settings.redis_key_prefix,
@@ -170,8 +195,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             app.state.providers = providers
             await _start_model_table(resolved_settings, app.state.model_store)
+            counting = asyncio.create_task(_keep_counting_usage(app))
             yield
         finally:
+            if counting is not None:
+                counting.cancel()
+                await asyncio.wait([counting], timeout=END_COUNT_WITHIN_SECONDS)
             for provider in providers.values():
                 await provider.aclose()
             if redis_client is not None:
@@ -213,14 +242,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         # The elected master demoted under us (failover). Re-resolve so the NEXT request
         # lands on the new master; this request is failed rather than silently retried, so
         # an in-flight WATCH/MULTI/EXEC is dropped whole (no partial write).
-        await _reselect_redis_master(request, "read_only")
+        await _reselect_redis_master(request.app, "read_only")
         return failover_response(request)
 
     @app.exception_handler(RedisConnectionError)
     async def _redis_connection_handler(
         request: Request, _exc: RedisConnectionError
     ) -> JSONResponse:
-        await _reselect_redis_master(request, "connection_lost")
+        await _reselect_redis_master(request.app, "connection_lost")
         return failover_response(request)
 
     @app.get("/healthz")

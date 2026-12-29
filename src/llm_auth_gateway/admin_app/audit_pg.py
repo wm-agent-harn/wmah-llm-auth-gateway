@@ -37,7 +37,7 @@ from zoneinfo import ZoneInfo, available_timezones
 import psycopg
 from psycopg.rows import dict_row
 
-from llm_auth_gateway.cost import Cost, price_on
+from llm_auth_gateway.cost import TOTAL_TOKENS_MAX, Cost, price_on
 from llm_auth_gateway.model_table import Price
 from llm_auth_gateway.openai_errors import UPSTREAM_TIMEOUT
 
@@ -142,8 +142,6 @@ USAGE_BUCKETS: tuple[str, ...] = get_args(UsageBucket)
 HISTOGRAM_BUCKETS: tuple[str, ...] = get_args(HistogramBucket)
 _STEP = {"hour": timedelta(hours=1), "6h": timedelta(hours=6)}
 
-# The largest total_tokens a read reports: PostgreSQL's bigint, which the JSON answer carries.
-TOTAL_TOKENS_MAX = 2**63 - 1
 # The tokens of a period, as summary() and timeseries() both count them. provider_usage is
 # what the provider sent, so nothing bounds it:
 #   - a total_tokens that is a JSON number in [0, TOTAL_TOKENS_MAX] is counted, without its

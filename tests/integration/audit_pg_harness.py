@@ -10,6 +10,7 @@ As in production, the app connects as a role that OWNS lag_audit.
 
 from __future__ import annotations
 
+import json
 import os
 import time
 from collections.abc import Iterator
@@ -20,6 +21,7 @@ import psycopg
 import pytest
 from psycopg.types.json import Jsonb
 
+from llm_auth_gateway.usage import UsageEvent
 from tests.integration.admin_app_harness import sign_in
 
 REQUIRE_ENV = "LAG_ADMIN_REQUIRE_PG"
@@ -124,3 +126,16 @@ def seed_events(dsn: str, rows: list[dict[str, Any]]) -> None:
                 f"values ({placeholders}, %(raw)s)",
                 values,
             )
+
+
+def as_the_sink_copies(entry_id: str, event: UsageEvent) -> dict[str, Any]:
+    """The row wmah-data's sink makes of a stream entry: its columns where it has them, and in
+    `raw` every field as the text the stream holds."""
+    fields = event.to_redis_fields()
+    row: dict[str, Any] = {
+        name: value for name, value in fields.items() if name in EVENT_INSERT_COLUMNS and value
+    }
+    for name in ("actor", "provider_usage"):
+        if name in row:
+            row[name] = json.loads(row[name])
+    return {**row, "stream_entry_id": entry_id, "raw": fields}

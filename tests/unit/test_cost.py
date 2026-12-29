@@ -8,8 +8,10 @@ from typing import Any
 
 import pytest
 
-from llm_auth_gateway.cost import Cost, price_on
+from llm_auth_gateway.cost import Cost, counted_tokens, price_on, total_tokens
 from llm_auth_gateway.model_table import Price
+from llm_auth_gateway.wire_json import read_json
+from tests import usage_tokens
 
 USD = {
     "effective_from": "2030-01-01",
@@ -112,3 +114,20 @@ def test_the_price_of_a_day_is_the_last_one_that_has_started(day: date, amount: 
 
     assert (None if price is None else str(price.input_per_1m)) == amount
     assert price_on([], day) is None
+
+
+@pytest.mark.parametrize(("raw", "amount"), usage_tokens.USAGES.values(), ids=usage_tokens.USAGES)
+def test_only_a_token_count_that_can_be_trusted_is_counted(raw: str, amount: str | None) -> None:
+    # The same table the admin app's SQL is held to, so the two screens count alike.
+    tokens = counted_tokens(read_json(raw) or {})
+
+    if amount is None:
+        assert tokens is None
+    else:
+        assert _cost((usage_tokens.PRICE, tokens)) == _amount("USD", amount)
+
+
+@pytest.mark.parametrize(("raw", "counted"), usage_tokens.TOTALS.items())
+def test_the_providers_total_is_a_whole_number_that_fits_or_nothing(raw: str, counted: int) -> None:
+    assert total_tokens(read_json(f'{{"total_tokens": {raw}}}')) == counted
+    assert total_tokens({}) == 0

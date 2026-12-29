@@ -5,6 +5,7 @@ from fastapi import Request
 from llm_auth_gateway.config import Settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
+from llm_auth_gateway.daily_usage import RedisDailyUsage
 from llm_auth_gateway.model_table import RedisModelStore
 from llm_auth_gateway.provider import Provider
 from llm_auth_gateway.usage import RedisUsageStore
@@ -37,6 +38,10 @@ def get_vault(request: Request) -> RedisVault:
 
 def get_usage_store(request: Request) -> RedisUsageStore:
     return request.app.state.usage_store
+
+
+def get_daily_usage(request: Request) -> RedisDailyUsage:
+    return request.app.state.daily_usage
 
 
 def get_model_store(request: Request) -> RedisModelStore:

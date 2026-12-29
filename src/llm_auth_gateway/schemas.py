@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import date
+from enum import IntEnum
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -269,3 +271,43 @@ class ConsoleKeyIssuedResponse(ConsoleKeyResponse):
 
 class ConsoleKeyListResponse(BaseModel):
     keys: list[ConsoleKeyResponse]
+
+
+class ConsoleUsageDays(IntEnum):
+    """The periods the console shows. An enum, because a Literal of numbers does not take the
+    text a query parameter is."""
+
+    WEEK = 7
+    MONTH = 30
+
+
+class UsageAmount(BaseModel):
+    currency: str
+    amount: str
+
+
+class ConsoleUsageCounts(BaseModel):
+    requests: int
+    total_tokens: int
+    cost: list[UsageAmount]
+    # How many requests `cost` leaves out, and why (cost.py).
+    unpriced_requests: int
+    unmeasured_requests: int
+
+
+class ConsoleUsageRow(ConsoleUsageCounts):
+    kid: str
+    project: str | None
+    label: str | None
+    # None for the requests that went to no provider.
+    model: str | None
+
+
+class ConsoleUsageResponse(BaseModel):
+    # UTC days, both included.
+    first_day: date
+    last_day: date
+    # The day the sums begin on, unless that is before first_day. They begin during it.
+    counted_from: date | None
+    rows: list[ConsoleUsageRow]
+    total: ConsoleUsageCounts

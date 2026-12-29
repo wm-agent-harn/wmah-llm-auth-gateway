@@ -42,6 +42,11 @@ export const CONSOLE_OUTPUT_DIR_PREFIX = "lag-console-e2e-results-"
 // --- the gateway ------------------------------------------------------------------------------
 
 export const CONSOLE_KEY_PREFIX = "lagconsolee2e"
+// usage.py usage_stream_key: where the gateway records every call, and reads usage from.
+export const CONSOLE_STREAM_KEY = `${CONSOLE_KEY_PREFIX}:usage:stream`
+export const MS_PER_DAY = 86_400_000
+// The one provider the lane's gateway is connected to. It is never called.
+export const CONSOLE_PROVIDER = "e2e"
 // The gateway's expiring-soon threshold (page.py), read from the package the lane runs rather
 // than written here again: the lane checks the page against the gateway's own number.
 export const EXPIRING_SOON_CONSTANT = "CONSOLE_EXPIRING_SOON_DAYS"
@@ -58,10 +63,12 @@ export const CONSOLE_PATH = "/console"
 export const CONSOLE_SESSION_PATH = `${CONSOLE_PATH}/session`
 export const CONSOLE_KEYS_PATH = `${CONSOLE_PATH}/keys`
 export const CONSOLE_LOGOUT_PATH = `${CONSOLE_PATH}/logout`
+export const CONSOLE_USAGE_PATH = `${CONSOLE_PATH}/usage`
 export const CONSOLE_PASSWORD_PATH = `${CONSOLE_PATH}/password`
 export const ADMIN_CONSOLE_USERS_PATH = "/admin/console/users"
 export const JSON_MEDIA_TYPE = "application/json"
 export const ADMIN_SECRETS_PATH = "/admin/secrets"
+export const ADMIN_MODELS_PATH = "/admin/models"
 // What every console answer but the page and its fonts carries (routers/console.py, #83).
 export const NO_STORE = "no-store"
 // What the page's CSP header adds to the policy its meta element carries: the one directive a

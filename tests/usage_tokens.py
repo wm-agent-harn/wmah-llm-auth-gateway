@@ -108,5 +108,26 @@ USAGES: dict[str, tuple[str, str | None]] = {
     ),
 }
 
+# {`total_tokens` as the provider spelled it: how many a summary counts}
+TOTALS: dict[str, int] = {
+    "0": 0,
+    "155": 155,
+    # Without its fraction.
+    "1.75": 1,
+    "2e3": 2000,
+    "9223372036854775807": 9223372036854775807,
+    # Read as the float 1.2345678901234568e+18, which counts as what that spells.
+    "1234567890123456789.0": 1234567890123456800,
+    # Past the end of a bigint, below zero, or no number.
+    "9223372036854775808": 0,
+    "1e30": 0,
+    "-5": 0,
+    "-0.5": 0,
+    '"155"': 0,
+    "true": 0,
+    "null": 0,
+    "[155]": 0,
+}
+
 # The ones that wrote to the cache, once the counts are kept within the input.
 WROTE_TO_THE_CACHE = frozenset({"chat", "responses", "written only", "more written than is left"})

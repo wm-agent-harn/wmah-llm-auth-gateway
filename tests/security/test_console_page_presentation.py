@@ -307,17 +307,18 @@ def test_two_columns_from_1280px_in_reading_order() -> None:
             assert name not in REORDERING_PROPERTIES, f"{selector} reorders with {name}"
             assert "-reverse" not in value, f"{selector} reverses the flow"
 
-    left, password, right, secret = (
+    left, usage, password, right, secret = (
         "<legend>내 API key</legend>",
+        "<legend>내 사용량</legend>",
         "<summary>비밀번호 변경</summary>",
         "<legend>새 API key 발급</legend>",
         'id="secret-box"',
     )
-    for marker in (left, 'id="key-rows"', password, right, 'id="project"', secret):
+    for marker in (left, 'id="key-rows"', usage, password, right, 'id="project"', secret):
         assert marker in STATIC_MARKUP, f"{marker} is gone from the markup"
     key_fieldset = STATIC_MARKUP.split(left, 1)[1].split("</fieldset>", 1)[0]
     assert 'class="table-scroll"' in key_fieldset, "the key table left its fieldset"
-    order = [STATIC_MARKUP.index(marker) for marker in (left, password, right, secret)]
+    order = [STATIC_MARKUP.index(marker) for marker in (left, usage, password, right, secret)]
     assert order == sorted(order), "the markup no longer reads left column, then right"
 
 
@@ -355,7 +356,8 @@ def test_below_700px_each_key_row_stacks_under_its_column_names() -> None:
         if "thead" in selector or "th" in selector.split():
             assert ("display", "none") not in declarations, f"{selector} takes the header cells away"
 
-    headers = re.findall(r'<th scope="col">([^<]*)</th>', STATIC_MARKUP)
+    key_table = STATIC_MARKUP.split('<tbody id="key-rows">', 1)[0]
+    headers = re.findall(r'<th scope="col">([^<]*)</th>', key_table)
     assert len(headers) == 6, headers
     labels = []
     for column in range(1, len(headers) + 1):
