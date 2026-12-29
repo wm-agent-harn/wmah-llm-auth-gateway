@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -14,6 +15,7 @@ from llm_auth_gateway.schemas import (
     SecretListResponse,
     SecretMetadataResponse,
     SecretReissueRequest,
+    SecretReissueResponse,
     UsageEventKind,
     UsageListResponse,
 )
@@ -21,6 +23,7 @@ from llm_auth_gateway.usage import RedisUsageStore
 from llm_auth_gateway.vault import (
     SECONDS_PER_DAY,
     DuplicateActiveSecretError,
+    PreviousKeyStillValidError,
     RedisVault,
     SecretLifecycleConflictError,
     SecretNotFoundError,
@@ -32,8 +35,8 @@ BOOTSTRAP_ADMIN_ACTOR = {"kind": "bootstrap_admin_bearer", "id": "bootstrap_admi
 router = APIRouter(prefix="/admin", tags=["admin"])
 
 
-def _error_response(status_code: int, error: str) -> HTTPException:
-    return HTTPException(status_code=status_code, detail={"error": error})
+def _error_response(status_code: int, error: str, **extra: str) -> HTTPException:
+    return HTTPException(status_code=status_code, detail={"error": error, **extra})
 
 
 def _requested_ttl_seconds(ttl_days: int | None) -> int | None:
@@ -43,19 +46,21 @@ def _requested_ttl_seconds(ttl_days: int | None) -> int | None:
 
 
 def _secret_metadata(record: SecretRecord) -> dict[str, Any]:
+    now = datetime.now(UTC)
     return {
         "kid": record.kid,
         "owner": record.owner,
         "team": record.team,
         "project": record.project,
         "label": record.label,
-        "status": record.effective_status().value,
+        "status": record.effective_status(at=now).value,
         "created_at": record.created_at,
         "expires_at": record.expires_at,
         "revoked_at": record.revoked_at,
         "superseded_at": record.superseded_at,
-        "superseded_by_kid": record.superseded_by_kid,
+        "superseded_by_kid": record.successor_kid,
         "supersedes_kid": record.supersedes_kid,
+        "grace_until": record.grace_until(now),
     }
 
 
@@ -142,7 +147,7 @@ async def revoke_secret(
 
 @router.post(
     "/secrets/{kid}/reissue",
-    response_model=SecretIssueResponse,
+    response_model=SecretReissueResponse,
 )
 async def reissue_secret(
     kid: str,
@@ -161,14 +166,26 @@ async def reissue_secret(
             route=f"/admin/secrets/{kid}/reissue",
             kid=kid,
             ttl_seconds=_requested_ttl_seconds(payload.ttl_days if payload is not None else None),
+            keep_old_key=payload is not None and payload.keep_old_key,
         )
     except SecretNotFoundError as exc:
         raise _error_response(status.HTTP_404_NOT_FOUND, "secret_not_found") from exc
     except SecretLifecycleConflictError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, f"{exc.status.value}_secret") from exc
+    except PreviousKeyStillValidError as exc:
+        raise _error_response(
+            status.HTTP_409_CONFLICT,
+            "previous_key_still_valid",
+            kid=exc.record.kid,
+            # Not grace_until(), which is None once the key stops, even right after the refusal.
+            grace_until=exc.record.expires_at,
+        ) from exc
     except DuplicateActiveSecretError as exc:
         raise _error_response(status.HTTP_409_CONFLICT, "active_secret_exists") from exc
-    return _secret_issue_response(result.new_record, raw_secret)
+    return {
+        **_secret_issue_response(result.new_record, raw_secret),
+        "replaced_key": _secret_metadata(result.old_record),
+    }
 
 
 @router.get(

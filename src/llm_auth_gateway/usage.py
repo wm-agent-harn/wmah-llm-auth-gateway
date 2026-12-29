@@ -90,6 +90,8 @@ class UsageEvent:
     provider: str | None = None
     # model_lifecycle only: {field: [before, after]} for every field that changed.
     changes: dict[str, object] | None = None
+    # Only on the supersede of a key left working (#130): when it stops.
+    grace_until: str | None = None
 
     def __post_init__(self) -> None:
         owner = self.owner if self.owner is not None else self.subject_id
@@ -200,6 +202,7 @@ class UsageEvent:
             "lost_window_start": self.lost_window_start,
             "provider": self.provider,
             "changes": self.changes,
+            "grace_until": self.grace_until,
         }
         for key, value in optional_values.items():
             if value is None:
@@ -520,6 +523,7 @@ def _normalize_event(
                 "superseded_at": fields.get("superseded_at") or None,
                 "superseded_by_kid": fields.get("superseded_by_kid") or None,
                 "replaces_kid": fields.get("replaces_kid") or None,
+                "grace_until": fields.get("grace_until") or None,
             }
         )
     return event

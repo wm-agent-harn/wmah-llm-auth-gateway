@@ -108,6 +108,7 @@ from llm_auth_gateway.vault import (
     MAX_SECRET_TTL_DAYS,
     SECONDS_PER_DAY,
     DuplicateActiveSecretError,
+    PreviousKeyStillValidError,
     RedisVault,
     SecretLifecycleConflictError,
     SecretNotFoundError,
@@ -178,10 +179,11 @@ def _error(status: int, code: str, **extra: Any) -> JSONResponse:
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, code: str) -> None:
+    def __init__(self, status: int, code: str, **extra: str) -> None:
         super().__init__(code)
         self.status = status
         self.code = code
+        self.extra = extra
 
 
 class ExportEndedEarly(Exception):
@@ -536,8 +538,9 @@ def _key(record: SecretRecord, now: datetime) -> dict[str, Any]:
         "remaining_days": remaining_days(record, now),
         "revoked_at": record.revoked_at,
         "superseded_at": record.superseded_at,
-        "superseded_by_kid": record.superseded_by_kid,
+        "superseded_by_kid": record.successor_kid,
         "supersedes_kid": record.supersedes_kid,
+        "grace_until": record.grace_until(now),
     }
 
 
@@ -622,14 +625,28 @@ def _add_key_routes(app: FastAPI) -> None:
                 route=f"{API_PREFIX}/keys/{kid}/reissue",
                 kid=kid,
                 ttl_seconds=_ttl_seconds(payload.ttl_days if payload is not None else None),
+                keep_old_key=payload is not None and payload.keep_old_key,
             )
         except SecretNotFoundError:
             raise ApiError(404, "key_not_found") from None
         except SecretLifecycleConflictError as exc:
             raise ApiError(409, f"{exc.status.value}_key") from None
+        except PreviousKeyStillValidError as exc:
+            raise ApiError(
+                409,
+                "previous_key_still_valid",
+                kid=exc.record.kid,
+                # Not grace_until(): it is None once the key stops, even right after the refusal.
+                grace_until=exc.record.expires_at,
+            ) from None
         except DuplicateActiveSecretError:
             raise ApiError(409, "active_secret_exists") from None
-        return {**_key(result.new_record, datetime.now(UTC)), "secret": raw_secret}
+        now = datetime.now(UTC)
+        return {
+            **_key(result.new_record, now),
+            "secret": raw_secret,
+            "replaced_key": _key(result.old_record, now),
+        }
 
     @app.post(f"{API_PREFIX}/keys/{{kid}}/revoke")
     async def revoke_key(request: Request, kid: str) -> dict[str, Any]:
@@ -1157,7 +1174,7 @@ async def _validation_error(_request: Request, exc: Exception) -> JSONResponse:
 
 async def _api_error(_request: Request, exc: Exception) -> JSONResponse:
     error = cast(ApiError, exc)
-    return _error(error.status, error.code)
+    return _error(error.status, error.code, **error.extra)
 
 
 async def _model_refused(_request: Request, exc: Exception) -> JSONResponse:

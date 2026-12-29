@@ -61,6 +61,7 @@ EXPORT_CHUNK_ROWS = 1000
 RAW_EVENT_COLUMNS = {
     "provider": "raw->>'provider'",
     "changes": "(raw->>'changes')::jsonb",
+    "grace_until": "raw->>'grace_until'",
 }
 EVENT_COLUMNS = (
     "stream_entry_id",

@@ -36,6 +36,9 @@ class SecretReissueRequest(BaseModel):
 
     # Omitted (or no body at all) carries the replaced key's lifetime over.
     ttl_days: int | None = Field(default=None, ge=1, le=MAX_SECRET_TTL_DAYS, strict=True)
+    # Leaves the replaced key working for a while (#130). Never what a caller gets without asking:
+    # a leaked key is reissued to block it.
+    keep_old_key: bool = Field(default=False, strict=True)
 
 
 class SecretMetadataResponse(BaseModel):
@@ -51,10 +54,16 @@ class SecretMetadataResponse(BaseModel):
     superseded_at: str | None = None
     superseded_by_kid: str | None = None
     supersedes_kid: str | None = None
+    # When the key stops working, only while it is replaced and still works (#130).
+    grace_until: str | None = None
 
 
 class SecretIssueResponse(SecretMetadataResponse):
     secret: str
+
+
+class SecretReissueResponse(SecretIssueResponse):
+    replaced_key: SecretMetadataResponse
 
 
 class SecretListResponse(BaseModel):
@@ -114,6 +123,7 @@ class AdminLifecycleEvent(UsageEventBase):
     superseded_at: str | None = None
     superseded_by_kid: str | None = None
     replaces_kid: str | None = None
+    grace_until: str | None = None
 
 
 class ConsoleLifecycleEvent(UsageEventBase):

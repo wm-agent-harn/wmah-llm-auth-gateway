@@ -4,7 +4,7 @@ import logging
 from typing import Literal
 
 from llm_auth_gateway.usage import RedisUsageStore, UsageEvent, UsageEventKind
-from llm_auth_gateway.vault import SecretRecord
+from llm_auth_gateway.vault import SecretRecord, SecretStatus
 
 
 logger = logging.getLogger("llm_auth_gateway.audit")
@@ -46,7 +46,13 @@ async def append_lifecycle_event(
     correlation_id: str,
     record: SecretRecord,
     replaces_kid: str | None = None,
+    grace_until: str | None = None,
 ) -> None:
+    # A replaced key left working (#130) is recorded as replaced: no event follows when it stops,
+    # so a reader who takes a key's last event for its state would count it as active for good.
+    status_after = (
+        SecretStatus.SUPERSEDED if action == "supersede" else record.effective_status()
+    )
     event = UsageEvent(
         event_kind=UsageEventKind.ADMIN_LIFECYCLE,
         correlation_id=correlation_id,
@@ -57,12 +63,13 @@ async def append_lifecycle_event(
         project=record.project,
         actor=actor,
         action=action,
-        status_after=record.effective_status().value,
+        status_after=status_after.value,
         label=record.label,
         revoked_at=record.revoked_at,
         superseded_at=record.superseded_at,
-        superseded_by_kid=record.superseded_by_kid,
+        superseded_by_kid=record.successor_kid,
         replaces_kid=replaces_kid,
+        grace_until=grace_until,
     )
     await _append_or_log(usage_store, event, "lag_admin_lifecycle_event_append_failed")
 

@@ -30,6 +30,7 @@ KEY_FIELDS = {
     "superseded_at",
     "superseded_by_kid",
     "supersedes_kid",
+    "grace_until",
 }
 ACCOUNT_FIELDS = {"username", "team", "created_at", "password_changed_at"}
 

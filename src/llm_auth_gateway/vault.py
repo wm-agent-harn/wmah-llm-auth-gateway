@@ -16,6 +16,8 @@ SECONDS_PER_DAY = 24 * 60 * 60
 DEFAULT_SECRET_TTL_SECONDS = 30 * SECONDS_PER_DAY
 # Upper bound on an admin-chosen lifetime (#60). The console path never chooses one.
 MAX_SECRET_TTL_DAYS = 365
+# How long a reissue may keep the replaced key working (#130), never past the key's own expiry.
+REISSUE_GRACE = timedelta(hours=24)
 CANONICAL_EMPTY_PROJECT = ""
 
 
@@ -30,6 +32,14 @@ class DuplicateActiveSecretError(Exception):
     def __init__(self, record: "SecretRecord") -> None:
         self.record = record
         super().__init__("duplicate active secret scope")
+
+
+class PreviousKeyStillValidError(Exception):
+    """`record` was replaced in this scope and still works, so nothing in it can be reissued."""
+
+    def __init__(self, record: "SecretRecord") -> None:
+        self.record = record
+        super().__init__("a replaced key of this scope still works")
 
 
 class SecretLifecycleConflictError(Exception):
@@ -60,6 +70,9 @@ class SecretRecord:
     superseded_at: str | None
     superseded_by_kid: str | None
     supersedes_kid: str | None
+    # The key that replaced this one while it was left working (#130). Not `superseded_by_kid`:
+    # any value there blocks a key at once, in every version that has read these records.
+    replaced_by_kid: str | None = None
 
     @property
     def project(self) -> str | None:
@@ -77,8 +90,23 @@ class SecretRecord:
     def scope_tuple(self) -> tuple[str, str, str]:
         return (self.owner, self.team, self.project_key)
 
+    @property
+    def successor_kid(self) -> str | None:
+        """The key that replaced this one, whether or not this one was left working."""
+        return self.superseded_by_kid or self.replaced_by_kid
+
+    def grace_until(self, at: datetime) -> str | None:
+        """When this key stops working, if it was replaced and still works at `at`."""
+        if self.replaced_by_kid and self.effective_status(at=at) is SecretStatus.ACTIVE:
+            return self.expires_at
+        return None
+
     def lifetime_seconds(self) -> int:
-        """The lifetime this key was issued with, which a reissue carries over by default."""
+        """The lifetime this key was issued with, which a reissue carries over by default.
+
+        Not that of a key left working when it was replaced: its expiry was brought forward and
+        the one it was issued with is gone. No such key is ever reissued.
+        """
         issued = datetime.fromisoformat(self.created_at)
         return int((datetime.fromisoformat(self.expires_at) - issued).total_seconds())
 
@@ -108,6 +136,7 @@ class SecretRecord:
             superseded_at=data.get("superseded_at") or None,
             superseded_by_kid=data.get("superseded_by_kid") or None,
             supersedes_kid=data.get("supersedes_kid") or None,
+            replaced_by_kid=data.get("replaced_by_kid") or None,
         )
 
     def public_dict(self) -> dict[str, str | None]:
@@ -133,6 +162,8 @@ class SecretRecord:
 class ReissueSecretResult:
     old_record: SecretRecord
     new_record: SecretRecord
+    # What this reissue wrote, whatever has happened to the old key since. None: blocked at once.
+    grace_until: str | None = None
 
 
 def canonical_project_key(project: str | None) -> str:
@@ -268,10 +299,12 @@ class RedisVault:
         parts: SecretParts,
         pepper: str,
         ttl_seconds: int | None = None,
+        keep_old_key: bool = False,
     ) -> ReissueSecretResult:
         # None carries the replaced key's lifetime over. A 30-day default here would silently
         # shorten a key that was issued for longer, the moment it is rotated (#60).
         while True:
+            now = datetime.now(UTC)
             async with self._redis.pipeline(transaction=True) as pipe:
                 try:
                     record_key = self.secret_key(kid)
@@ -280,13 +313,21 @@ class RedisVault:
                     if not data:
                         raise SecretNotFoundError(kid)
                     old_record = SecretRecord.from_redis(data)
-                    old_status = old_record.effective_status()
+                    old_status = old_record.effective_status(at=now)
                     if old_status != SecretStatus.ACTIVE:
                         raise SecretLifecycleConflictError(kid, old_status)
 
                     scope_key = self.scope_active_key(*old_record.scope_tuple)
                     await pipe.watch(scope_key)
                     active_kid = await pipe.get(scope_key)
+                    # Whichever key is asked for and however: blocking one of two working keys
+                    # would leave the operator believing that both are blocked. The records need
+                    # no WATCH, since whatever adds a working key to the scope writes scope_key.
+                    for record in await self.list_secret_records_for_subject(
+                        team=old_record.team, owner=old_record.owner
+                    ):
+                        if record.project_key == old_record.project_key and record.grace_until(now):
+                            raise PreviousKeyStillValidError(record)
                     if active_kid != old_record.kid:
                         active_record = await self.get_secret_record(active_kid) if active_kid else None
                         if active_record is not None and active_record.effective_status() == SecretStatus.ACTIVE:
@@ -305,20 +346,26 @@ class RedisVault:
                         ),
                         supersedes_kid=old_record.kid,
                     )
-                    superseded_at = datetime.now(UTC).isoformat()
+                    replaced_at = datetime.now(UTC)
+                    grace_until = None
+                    if keep_old_key:
+                        # Every version refuses a key past its expiry, so this one needs nothing
+                        # else to stop. min(): the choice never makes a key last longer.
+                        own_expiry = datetime.fromisoformat(old_record.expires_at)
+                        grace_until = min(replaced_at + REISSUE_GRACE, own_expiry).isoformat()
+                        replaced = {"expires_at": grace_until, "replaced_by_kid": new_record.kid}
+                    else:
+                        replaced = {
+                            "status": SecretStatus.SUPERSEDED.value,
+                            "superseded_at": replaced_at.isoformat(),
+                            "superseded_by_kid": new_record.kid,
+                        }
 
                     pipe.multi()
                     pipe.hset(self.secret_key(new_record.kid), mapping=self._record_mapping(new_record))
                     pipe.sadd(self.all_secrets_key, new_record.kid)
                     pipe.sadd(self.subject_secrets_key(new_record.team, new_record.owner), new_record.kid)
-                    pipe.hset(
-                        record_key,
-                        mapping={
-                            "status": SecretStatus.SUPERSEDED.value,
-                            "superseded_at": superseded_at,
-                            "superseded_by_kid": new_record.kid,
-                        },
-                    )
+                    pipe.hset(record_key, mapping=replaced)
                     pipe.set(scope_key, new_record.kid)
                     await pipe.execute()
                     updated_old = await self.get_secret_record(old_record.kid)
@@ -328,6 +375,7 @@ class RedisVault:
                     return ReissueSecretResult(
                         old_record=updated_old,
                         new_record=updated_new,
+                        grace_until=grace_until,
                     )
                 except WatchError:
                     continue
