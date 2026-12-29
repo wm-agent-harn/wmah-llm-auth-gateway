@@ -40,6 +40,7 @@ from llm_auth_gateway.admin_app.audit_pg import (
 )
 from llm_auth_gateway.admin_app.operators import format_operator
 from llm_auth_gateway.admin_app.settings import AdminAppSettings
+from llm_auth_gateway.vault import REISSUE_GRACE
 from tests.conftest import ADMIN_PORT, SENTINEL_PEPPER, UNUSED_DSN, UNUSED_REDIS_URL
 
 SEOUL = ZoneInfo("Asia/Seoul")
@@ -442,6 +443,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # chart) before a read the backend would refuse.
 UI_CONSTANTS = REPO_ROOT / "admin-ui" / "src" / "lib" / "constants.ts"
 UI_MAX_CHART_BUCKETS = re.compile(r"^export const MAX_CHART_BUCKETS = (.+?);?$", re.MULTILINE)
+# Its copy of REISSUE_GRACE, which the reissue dialog promises the operator.
+UI_REISSUE_GRACE_HOURS = re.compile(r"^export const REISSUE_GRACE_HOURS = (\d+);?$", re.MULTILINE)
 _ARITHMETIC = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}
 
 
@@ -464,6 +467,13 @@ def test_the_uis_chart_bucket_cap_is_the_backends() -> None:
 
     assert match, f"{UI_CONSTANTS} no longer exports MAX_CHART_BUCKETS"
     assert _integer_arithmetic(match.group(1)) == MAX_BUCKETS
+
+
+def test_the_hours_the_ui_says_a_replaced_key_is_kept_are_the_vaults() -> None:
+    match = UI_REISSUE_GRACE_HOURS.search(UI_CONSTANTS.read_text(encoding="utf-8"))
+
+    assert match, f"{UI_CONSTANTS} no longer exports REISSUE_GRACE_HOURS"
+    assert timedelta(hours=int(match.group(1))) == REISSUE_GRACE
 
 
 @pytest.mark.parametrize("text", ["MAX_BUCKETS", "31 * days()", "2 ** 10", "31 * 24.0", "'744'"])

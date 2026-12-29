@@ -18,13 +18,19 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { parseTtlDays } from "@/lib/api"
-import type { IssuedKey, Key } from "@/lib/api-types"
-import { MAX_TTL_DAYS, MIN_TTL_DAYS } from "@/lib/constants"
+import type { Key, KeyList, ReissuedKey } from "@/lib/api-types"
+import {
+  MAX_TTL_DAYS,
+  MIN_TTL_DAYS,
+  REISSUE_GRACE_HOURS,
+} from "@/lib/constants"
+import { formatTimestamp } from "@/lib/format"
+import { withReissued } from "@/lib/keys"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
-/** Replace an active key with a new one in the same scope. The old key stops working at
- * once; the new raw value is shown here once. */
+/** Replace an active key with a new one in the same scope. The old key stops working at once,
+ * or goes on for a while when that is chosen (#130); the new raw value is shown here once. */
 export function ReissueKeyDialog({
   target,
   finalFocus,
@@ -34,20 +40,24 @@ export function ReissueKeyDialog({
   target: Key | null
   // Where focus goes on close: the button that opened this is gone once the key is replaced.
   finalFocus?: React.ComponentProps<typeof DialogContent>["finalFocus"]
-  // The new key's kid — never its raw value, which stays in this dialog.
-  onReissued?: (successorKid: string) => void
+  // The old key as it now is — never the new one's raw value, which stays in this dialog.
+  onReissued?: (replaced: Key) => void
   onClose: () => void
 }) {
   const api = useApi()
   const queryClient = useQueryClient()
   const [ttlDays, setTtlDays] = React.useState("")
+  const [keepOldKey, setKeepOldKey] = React.useState(false)
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<unknown>(null)
-  const [issued, setIssued] = React.useState<IssuedKey | null>(null)
+  const [issued, setIssued] = React.useState<ReissuedKey | null>(null)
+  const blockedAt = issued?.replaced_key.grace_until ?? null
 
   function handleOpenChange(next: boolean) {
     if (next || pending) return
     setTtlDays("")
+    // Left on, it would keep the next key working too: a leaked one, say.
+    setKeepOldKey(false)
     setError(null)
     setIssued(null)
     onClose()
@@ -59,9 +69,19 @@ export function ReissueKeyDialog({
     setPending(true)
     setError(null)
     try {
-      const result = await api.reissueKey(target.kid, parseTtlDays(ttlDays))
+      const result = await api.reissueKey(
+        target.kid,
+        parseTtlDays(ttlDays),
+        keepOldKey
+      )
       setIssued(result)
-      onReissued?.(result.kid)
+      onReissued?.(result.replaced_key)
+      // The list is not waited for (#114), and its copy of a key is the one shown: until it is
+      // read again, it would hold the old key as it was and not the new one.
+      queryClient.setQueriesData<KeyList>(
+        { queryKey: queryKeys.keys },
+        (list) => list && withReissued(list, result)
+      )
       // Announced by kid only; the raw key is on screen, never in the announcement.
       toast.add({
         title: `${target.kid} 재발급됨 · 새 키 ${result.kid}`,
@@ -94,12 +114,20 @@ export function ReissueKeyDialog({
                   {issued.kid}
                 </span>{" "}
                 · 남은 {issued.remaining_days}일
+                {blockedAt !== null && (
+                  <span className="mt-1 block text-foreground">
+                    기존 키는 {formatTimestamp(blockedAt)}에 막힙니다. 그 전에
+                    새 키로 바꾸세요.
+                  </span>
+                )}
               </>
             ) : (
               <>
                 <span className="font-mono">{target?.kid}</span> (
-                {target?.owner} · {target?.team}) 키를 교체합니다. 기존 키는
-                즉시 차단됩니다.
+                {target?.owner} · {target?.team}) 키를 교체합니다.{" "}
+                {keepOldKey
+                  ? `기존 키는 ${REISSUE_GRACE_HOURS}시간 뒤에 차단됩니다. 만료가 먼저면 그때 차단됩니다.`
+                  : "기존 키는 즉시 차단됩니다."}
               </>
             )}
           </DialogDescription>
@@ -128,6 +156,24 @@ export function ReissueKeyDialog({
               />
               <FieldDescription>
                 기본값: 기존 발급 기간 · 지금부터 적용
+              </FieldDescription>
+            </Field>
+            <Field>
+              <label className="flex min-h-6 items-center gap-2 text-sm pointer-coarse:min-h-11">
+                <input
+                  type="checkbox"
+                  checked={keepOldKey}
+                  aria-describedby="reissue-keep-old-note"
+                  onChange={(event) => setKeepOldKey(event.target.checked)}
+                  className="size-4 accent-primary outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                />
+                기존 키를 {REISSUE_GRACE_HOURS}시간 더 유지
+              </label>
+              <FieldDescription id="reissue-keep-old-note">
+                그동안 두 키가 모두 동작합니다.{" "}
+                <strong className="font-semibold text-foreground">
+                  키가 유출됐다면 고르지 마세요.
+                </strong>
               </FieldDescription>
             </Field>
             <DialogFooter>

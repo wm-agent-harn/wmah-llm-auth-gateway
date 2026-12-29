@@ -47,6 +47,10 @@ export const MIN_TTL_DAYS = 1
 export const MAX_TTL_DAYS = 365
 export const DEFAULT_TTL_DAYS = 30
 
+// vault.py REISSUE_GRACE: how long a reissue can keep the old key working.
+// tests/unit/test_admin_app_buckets.py reads this line and fails when the two differ.
+export const REISSUE_GRACE_HOURS = 24
+
 // schemas.py CONSOLE_USERNAME_PATTERN.
 export const CONSOLE_USERNAME_PATTERN = "^[a-z0-9][a-z0-9._-]{1,31}$"
 

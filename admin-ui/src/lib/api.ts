@@ -20,6 +20,7 @@ import type {
   ModelImport,
   ModelList,
   OffboardResult,
+  ReissuedKey,
   Session,
   SummaryBy,
   UsageBucket,
@@ -49,6 +50,7 @@ import {
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
 } from "@/lib/constants"
+import { formatTimestamp } from "@/lib/format"
 
 export type Method = "GET" | "POST" | "DELETE"
 
@@ -217,6 +219,14 @@ export function describeApiError(error: ApiError): ErrorDescription {
         "활성 키만 재발급할 수 있습니다",
         `현재 상태: ${code.replace(/_key$/, "")}. 목록을 새로고침하세요.`
       )
+    case "previous_key_still_valid":
+      return make(
+        "conflict",
+        "교체 유예 중에는 재발급할 수 없습니다",
+        `기존 키 ${String(body.kid)}가 ${formatTimestamp(String(body.grace_until))}까지 동작합니다. ` +
+          "서비스가 아직 기존 키를 쓰면 새 키를 폐기하고 새로 발급하세요(기간과 라벨은 다시 입력). " +
+          "기존 키를 폐기하면 재발급할 수 있지만, 그 키를 쓰는 서비스는 바로 끊깁니다."
+      )
     case "account_exists":
       return make(
         "conflict",
@@ -369,6 +379,19 @@ export function issueKeyBody(input: IssueKeyInput): Record<string, unknown> {
   const ttlDays = parseTtlDays(input.ttlDays)
   if (ttlDays !== null) body.ttl_days = ttlDays
   return body
+}
+
+/** The reissue body, or none when nothing was chosen: the new key gets the lifetime the old one
+ * was issued with, and the old one is blocked at once. */
+export function reissueKeyBody(
+  ttlDays: number | null,
+  keepOldKey: boolean
+): Record<string, unknown> | undefined {
+  if (ttlDays === null && !keepOldKey) return undefined
+  return {
+    ...(ttlDays !== null && { ttl_days: ttlDays }),
+    ...(keepOldKey && { keep_old_key: true }),
+  }
 }
 
 /** A whole number of days, or null when the field is blank. */
@@ -581,12 +604,15 @@ export class ApiClient {
     return this.send("POST", KEYS_PATH, issueKeyBody(input))
   }
 
-  /** `ttlDays` null gives the new key the lifetime the old one was issued with. */
-  reissueKey(kid: string, ttlDays: number | null): Promise<IssuedKey> {
+  reissueKey(
+    kid: string,
+    ttlDays: number | null,
+    keepOldKey: boolean
+  ): Promise<ReissuedKey> {
     return this.send(
       "POST",
       `${KEYS_PATH}/${segment(kid)}/reissue`,
-      ttlDays === null ? undefined : { ttl_days: ttlDays }
+      reissueKeyBody(ttlDays, keepOldKey)
     )
   }
 

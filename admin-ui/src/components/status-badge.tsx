@@ -10,8 +10,8 @@ import {
   type LucideIcon,
 } from "lucide-react"
 
-import type { Key, Model } from "@/lib/api-types"
-import { keyDisplayStatus, type KeyDisplayStatus } from "@/lib/keys"
+import type { Model } from "@/lib/api-types"
+import type { KeyDisplayStatus } from "@/lib/keys"
 import { KEY_STATUS_LABELS } from "@/lib/labels"
 import { modelStatus, type ModelStatus } from "@/lib/models"
 import { cn } from "@/lib/utils"
@@ -34,6 +34,7 @@ const DISPLAY: Record<KeyDisplayStatus, Display> = {
     icon: CircleCheckIcon,
     tone: "ok",
   },
+  grace: { label: "교체 유예", icon: ArrowLeftRightIcon, tone: "ok" },
   expiring: { label: "만료 임박", icon: TriangleAlertIcon, tone: "warn" },
   superseded: {
     label: KEY_STATUS_LABELS.superseded,
@@ -76,12 +77,7 @@ export function StatusLabel({
   )
 }
 
-export function StatusBadge({
-  item,
-}: {
-  item: Pick<Key, "status" | "remaining_days">
-}) {
-  const status = keyDisplayStatus(item)
+export function StatusBadge({ status }: { status: KeyDisplayStatus }) {
   const { label, icon, tone } = DISPLAY[status]
   return (
     <StatusLabel

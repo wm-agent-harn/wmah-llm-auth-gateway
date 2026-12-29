@@ -101,7 +101,7 @@ export function IssueKeyDialog({
                 · {issued.team} · 남은 {issued.remaining_days}일
               </>
             ) : (
-              "owner·team·project 조합당 활성 키 1개"
+              "owner·team·project 조합당 활성 키 1개 (교체 유예 중인 키는 별도)"
             )}
           </DialogDescription>
         </DialogHeader>

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
+import { formatTimestamp } from "@/lib/format"
 import {
   eventFields,
   eventOutcome,
@@ -34,8 +35,17 @@ function event(overrides: Partial<AuditEvent>): AuditEvent {
     label: null,
     provider: null,
     changes: null,
+    grace_until: null,
     ...overrides,
   }
+}
+
+// A reissue that kept the old key for a while (#130).
+const KEPT = {
+  event_kind: "admin_lifecycle",
+  action: "supersede",
+  status_after: "superseded",
+  grace_until: "2026-12-04T09:05:00+00:00",
 }
 
 describe("eventOutcome", () => {
@@ -45,6 +55,12 @@ describe("eventOutcome", () => {
     )
     expect(eventOutcome(event({ status_after: "revoked" }))).toBe("revoked")
     expect(eventOutcome(event({ result: "" }))).toBe("—")
+  })
+
+  it("a replaced key that goes on working says until when", () => {
+    expect(eventOutcome(event(KEPT))).toBe(
+      `superseded · 유예 ${formatTimestamp(KEPT.grace_until)}까지`
+    )
   })
 })
 
@@ -107,6 +123,14 @@ describe("eventSummary", () => {
         event({ route: "/v1/chat/completions", result: "provider_error" })
       )
     ).toBe("/v1/chat/completions · provider_error")
+  })
+
+  it("a replaced key that goes on working: until when, after who replaced it", () => {
+    expect(
+      eventSummary(event({ ...KEPT, actor: { kind: "admin_ui", id: "alice" } }))
+    ).toBe(
+      `교체 · admin_ui · alice, 유예 ${formatTimestamp(KEPT.grace_until)}까지`
+    )
   })
 
   it("with nothing else known, the kind", () => {

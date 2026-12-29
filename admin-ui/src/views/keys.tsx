@@ -25,8 +25,14 @@ import {
   KEY_STATUSES,
   RECENT_REVOKED_DAYS,
 } from "@/lib/constants"
-import { formatDate, formatTimestamp, isExpiringSoon } from "@/lib/format"
-import { keyEnd, keyFigures, keyLastUsed } from "@/lib/keys"
+import { formatDate, formatTimestamp } from "@/lib/format"
+import {
+  keyDisplayStatus,
+  keyEnd,
+  keyFigures,
+  keyLastUsed,
+  type KeyDisplayStatus,
+} from "@/lib/keys"
 import { KEY_STATUS_LABELS, labelOf } from "@/lib/labels"
 import { keyListQuery } from "@/lib/query"
 import { cn } from "@/lib/utils"
@@ -193,6 +199,7 @@ export function KeysView() {
                       <KeyRow
                         key={item.kid}
                         item={item}
+                        displayStatus={keyDisplayStatus(item, keys)}
                         lastUsedAvailable={lastUsedAvailable}
                         now={now}
                         selected={drawerOpen && current?.kid === item.kid}
@@ -230,12 +237,14 @@ export function KeysView() {
 
 function KeyRow({
   item,
+  displayStatus,
   lastUsedAvailable,
   now,
   selected,
   onOpen,
 }: {
   item: ListedKey
+  displayStatus: KeyDisplayStatus
   lastUsedAvailable: boolean
   now: Date
   selected: boolean
@@ -247,7 +256,7 @@ function KeyRow({
     <TableRow
       data-kid={item.kid}
       data-status={item.status}
-      data-expiring={isExpiringSoon(item) || undefined}
+      data-expiring={displayStatus === "expiring" || undefined}
       data-selected={selected || undefined}
       onClick={onOpen}
       className="cursor-pointer data-selected:bg-primary/7 data-selected:[&>td:first-child]:shadow-[inset_3px_0_0_var(--color-primary)]"
@@ -278,7 +287,7 @@ function KeyRow({
       </TableCell>
       <TableCell>{item.project ?? "—"}</TableCell>
       <TableCell>
-        <StatusBadge item={item} />
+        <StatusBadge status={displayStatus} />
       </TableCell>
       <TableCell className="tabular-nums">
         {formatDate(end.at)}

@@ -1,14 +1,16 @@
 import { describe, expect, it } from "vitest"
 
-import type { Key } from "@/lib/api-types"
+import type { Key, KeyList, ReissuedKey } from "@/lib/api-types"
 import { EXPIRING_SOON_DAYS, RECENT_REVOKED_DAYS } from "@/lib/constants"
+import { formatTimestamp } from "@/lib/format"
 import {
   keyDisplayStatus,
   keyEnd,
   keyFigures,
   keyLastUsed,
   keyLineage,
-  supersededBy,
+  revokeNote,
+  withReissued,
 } from "@/lib/keys"
 
 const NOW = new Date("2026-12-03T12:00:00Z")
@@ -33,6 +35,7 @@ function key(overrides: Partial<Key>): Key {
     superseded_at: null,
     superseded_by_kid: null,
     supersedes_kid: null,
+    grace_until: null,
     ...overrides,
   }
 }
@@ -40,20 +43,19 @@ function key(overrides: Partial<Key>): Key {
 describe("keyDisplayStatus", () => {
   it("sets an active key near its end apart", () => {
     expect(
-      keyDisplayStatus({ status: "active", remaining_days: EXPIRING_SOON_DAYS })
+      keyDisplayStatus(key({ remaining_days: EXPIRING_SOON_DAYS }), [])
     ).toBe("expiring")
     expect(
-      keyDisplayStatus({
-        status: "active",
-        remaining_days: EXPIRING_SOON_DAYS + 1,
-      })
+      keyDisplayStatus(key({ remaining_days: EXPIRING_SOON_DAYS + 1 }), [])
     ).toBe("active")
   })
 
   it.each(["revoked", "expired", "superseded"] as const)(
     "a %s key shows its status",
     (status) => {
-      expect(keyDisplayStatus({ status, remaining_days: null })).toBe(status)
+      expect(keyDisplayStatus(key({ status, remaining_days: null }), [])).toBe(
+        status
+      )
     }
   )
 })
@@ -145,23 +147,213 @@ describe("keyLineage", () => {
   })
 })
 
-describe("supersededBy", () => {
-  it("a reissued key is superseded by the new kid and no longer active", () => {
-    const old = key({ kid: "k-old" })
-    const replaced = supersededBy(old, "k-new")
-    expect(replaced).toMatchObject({
-      kid: "k-old",
-      status: "superseded",
+// A reissue that keeps the old key for 24 hours (#130): `old` is replaced by `fresh`; `third` is
+// issued in the same scope once `fresh` is revoked.
+describe("while a replaced key goes on working", () => {
+  // Local time, as the screen writes it.
+  const BLOCKED_AT = new Date(2026, 11, 4, 18, 5).toISOString()
+  const old = key({
+    kid: "old",
+    expires_at: BLOCKED_AT,
+    grace_until: BLOCKED_AT,
+    remaining_days: 1,
+    superseded_by_kid: "fresh",
+  })
+  const fresh = key({ kid: "fresh", supersedes_kid: "old" })
+  const third = key({ kid: "third" })
+  const revoked = (item: Key) =>
+    key({
+      ...item,
+      status: "revoked",
       remaining_days: null,
-      superseded_by_kid: "k-new",
+      revoked_at: daysAgo(0),
+      grace_until: null,
     })
-    expect(keyDisplayStatus(replaced)).toBe("superseded")
-    expect(keyLineage(replaced, []).next).toEqual({
-      kid: "k-new",
-      listed: false,
-    })
-    // The key it was is left as it was.
-    expect(old.status).toBe("active")
+  const graceOver = key({
+    ...old,
+    status: "expired",
+    remaining_days: null,
+    grace_until: null,
+  })
+  // Other scopes, each one part away, and a key of this scope that no longer works.
+  const others = [
+    key({ kid: "other-owner", owner: "jun" }),
+    key({ kid: "other-team", team: "data" }),
+    key({ kid: "other-project", project: "batch" }),
+    key({ kid: "earlier", status: "superseded", remaining_days: null }),
+  ]
+  const worksOn = (item: Key) =>
+    `같은 범위의 키 ${item.kid}는 ${formatTimestamp(item.expires_at)}까지 계속 동작합니다.`
+  const NOTHING_ELSE = "같은 범위에 동작하는 다른 키가 없습니다."
+
+  const states: {
+    state: string
+    keys: Key[]
+    old: {
+      status: string
+      end: string
+      expiringSoon: number
+      note: string | null
+    }
+    // The scope's other key, and what its revoke dialog adds.
+    other: { key: Key; note: string | null }
+  }[] = [
+    {
+      state: "just reissued",
+      keys: [old, fresh],
+      old: {
+        status: "grace",
+        end: "18:05에 막힘",
+        expiringSoon: 0,
+        note: worksOn(fresh),
+      },
+      other: { key: fresh, note: worksOn(old) },
+    },
+    {
+      state: "the new key revoked",
+      keys: [old, revoked(fresh)],
+      old: {
+        status: "expiring",
+        end: "18:05에 막힘",
+        expiringSoon: 1,
+        note: NOTHING_ELSE,
+      },
+      other: { key: revoked(fresh), note: null },
+    },
+    {
+      state: "the new key revoked and a third one issued",
+      keys: [old, revoked(fresh), third],
+      old: {
+        status: "grace",
+        end: "18:05에 막힘",
+        expiringSoon: 0,
+        note: worksOn(third),
+      },
+      other: { key: third, note: worksOn(old) },
+    },
+    {
+      state: "the old key revoked",
+      keys: [revoked(old), fresh],
+      old: { status: "revoked", end: "폐기한 날", expiringSoon: 0, note: null },
+      other: { key: fresh, note: null },
+    },
+    {
+      state: "the 24 hours over",
+      keys: [graceOver, fresh],
+      old: {
+        status: "expired",
+        end: "교체 유예 끝남",
+        expiringSoon: 0,
+        note: null,
+      },
+      other: { key: fresh, note: null },
+    },
+    {
+      state: "both revoked",
+      keys: [revoked(old), revoked(fresh)],
+      old: { status: "revoked", end: "폐기한 날", expiringSoon: 0, note: null },
+      other: { key: revoked(fresh), note: null },
+    },
+    {
+      state: "the new key revoked and the 24 hours over",
+      keys: [graceOver, revoked(fresh)],
+      old: {
+        status: "expired",
+        end: "교체 유예 끝남",
+        expiringSoon: 0,
+        note: null,
+      },
+      other: { key: revoked(fresh), note: null },
+    },
+  ]
+
+  it.each(states)("$state", ({ keys, old: expected, other }) => {
+    const list = [...others, ...keys]
+    const item = keys[0]
+    expect(keyDisplayStatus(item, list)).toBe(expected.status)
+    expect(keyEnd(item).note).toBe(expected.end)
+    expect(keyFigures(list, NOW).expiringSoon).toBe(expected.expiringSoon)
+    expect(revokeNote(item, list)).toBe(expected.note)
+    expect(revokeNote(other.key, list)).toBe(other.note)
+  })
+
+  it("both keys count as active", () => {
+    expect(keyFigures([old, fresh], NOW).active).toBe(2)
+  })
+
+  it("the 만료 column gives the time the old key is blocked", () => {
+    expect(keyEnd(old).at).toBe(BLOCKED_AT)
+  })
+})
+
+describe("withReissued", () => {
+  const SECRET = "raw-value-shown-once"
+  const old = key({ kid: "old", label: "batch" })
+  const list = (...keys: Key[]): KeyList => ({
+    keys: keys.map((item) => ({ ...item, last_used_at: daysAgo(1) })),
+    last_used_available: true,
+  })
+  const answer = (replaced: Partial<Key>): ReissuedKey => ({
+    ...key({ kid: "new", label: "batch", supersedes_kid: "old" }),
+    secret: SECRET,
+    replaced_key: { ...old, superseded_by_kid: "new", ...replaced },
+  })
+  const kept = answer({
+    grace_until: daysAgo(-1),
+    expires_at: daysAgo(-1),
+    remaining_days: 1,
+  })
+  const blocked = answer({
+    status: "superseded",
+    superseded_at: daysAgo(0),
+    remaining_days: null,
+  })
+
+  it.each([
+    ["kept", kept],
+    ["blocked", blocked],
+  ])("the old key %s: no raw value in the list", (_, reissued) => {
+    const result = withReissued(list(old), reissued)
+    expect(JSON.stringify(result)).not.toContain(SECRET)
+    for (const item of result.keys) {
+      expect(item).not.toHaveProperty("secret")
+      expect(item).not.toHaveProperty("replaced_key")
+    }
+  })
+
+  it("the list holds the old key as the answer gives it, and the new key, not used yet", () => {
+    const bystander = key({ kid: "bystander" })
+    const before = list(old, bystander)
+    const result = withReissued(before, kept)
+    expect(result.keys).toEqual([
+      { ...kept.replaced_key, last_used_at: daysAgo(1) },
+      { ...bystander, last_used_at: daysAgo(1) },
+      {
+        ...key({ kid: "new", label: "batch", supersedes_kid: "old" }),
+        last_used_at: null,
+      },
+    ])
+    // The list it was is left as it was.
+    expect(before).toEqual(list(old, bystander))
+  })
+
+  it("right after it, the two keys name each other", () => {
+    const { keys } = withReissued(list(old), kept)
+    expect(keyDisplayStatus(keys[0], keys)).toBe("grace")
+    expect(revokeNote(keys[0], keys)).toContain("같은 범위의 키 new는")
+    expect(revokeNote(keys[1], keys)).toContain("같은 범위의 키 old는")
+  })
+
+  it("an old key blocked at once is superseded, and its lineage leads to the new one", () => {
+    const { keys } = withReissued(list(old), blocked)
+    expect(keyDisplayStatus(keys[0], keys)).toBe("superseded")
+    expect(keyLineage(keys[0], keys).next).toEqual({ kid: "new", listed: true })
+    expect(revokeNote(keys[1], keys)).toBeNull()
+  })
+
+  it("a list that does not hold the old key is left as it is", () => {
+    const other = list(key({ kid: "other", status: "expired" }))
+    expect(withReissued(other, kept)).toBe(other)
   })
 })
 
