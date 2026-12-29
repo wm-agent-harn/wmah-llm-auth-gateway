@@ -149,7 +149,7 @@ export function ModelDialog({
   const known = prices.some(({ effective_from }) => effective_from === starts)
   // The one amount that may be left out: a new price, which starts out blank, would lose it
   // unnoticed.
-  const cacheWriteNow = price.cache_write_per_1m
+  const cacheWriteThen = price.cache_write_per_1m
     ? undefined
     : priceOn(prices, starts)?.cache_write_per_1m
   let priceTitle = "새 가격 (선택)"
@@ -322,8 +322,8 @@ export function ModelDialog({
                 >
                   캐시 쓰기를 따로 과금하지 않는 모델은 입력과 같은 값 · 비우면
                   캐시에 쓴 요청은 「단가 없음」
-                  {cacheWriteNow !== undefined &&
-                    ` (지금 단가 ${cacheWriteNow})`}
+                  {cacheWriteThen !== undefined &&
+                    ` (그날 단가 ${cacheWriteThen})`}
                 </FieldDescription>
                 <Field>
                   <FieldLabel htmlFor={`${id}-currency`}>통화</FieldLabel>
