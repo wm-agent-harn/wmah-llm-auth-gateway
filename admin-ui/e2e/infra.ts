@@ -67,6 +67,10 @@ export function psql(
       "-i",
       container,
       "psql",
+      // Not the socket: the image first starts a server on that alone to set the database up, and
+      // it is gone a moment later.
+      "-h",
+      "127.0.0.1",
       "-U",
       user,
       "-d",
