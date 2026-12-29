@@ -67,6 +67,8 @@ export const MODELS_KEY = `${KEY_PREFIX}:models`
 export const PROVIDERS_KEY = `${KEY_PREFIX}:providers`
 // console_sessions.py, namespace "admin" (app.py SESSION_NAMESPACE).
 export const SESSION_KEY_PATTERN = `${KEY_PREFIX}:admin:session:*`
+// vault.py secret_key: a key's record, before its kid.
+export const SECRET_KEY_PREFIX = `${KEY_PREFIX}:secret:`
 // vault.py scope_active_key: each scope's active kid, held as a string.
 export const SCOPE_ACTIVE_KEY_PATTERN = `${KEY_PREFIX}:scope:*:active`
 // The backend's session cookie (app.py SESSION_COOKIE_NAME). The UI never reads it — it is
