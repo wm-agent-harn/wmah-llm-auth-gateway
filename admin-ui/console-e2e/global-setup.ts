@@ -10,6 +10,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 
 import type { FullConfig } from "@playwright/test"
+import { createClient } from "redis"
 
 import {
   generatedSecret,
@@ -31,10 +32,24 @@ import {
   CONSOLE_LANE_STATE_ENV,
   CONSOLE_OUTPUT_DIR_ENV,
   CONSOLE_PROVIDER,
+  CONSOLE_STREAM_KEY,
   SECRET_PREFIXES,
   SECRET_VALUE_CHARS,
   type ConsoleLaneState,
 } from "./lane.ts"
+
+/** Begins the usage stream longer ago than the console shows. On a new one the usage starts with
+ * the first event, and the past uses usage.spec.ts records would be from before it. */
+async function beginUsageStream(redisUrl: string): Promise<void> {
+  const client = createClient({ url: redisUrl })
+  await client.connect()
+  try {
+    const at = Date.now() - 40 * 86_400_000
+    await client.xAdd(CONSOLE_STREAM_KEY, `${at}-0`, { event_kind: "e2e" })
+  } finally {
+    await client.close()
+  }
+}
 
 export default async function globalSetup(
   config: FullConfig
@@ -69,6 +84,7 @@ export default async function globalSetup(
   }
   try {
     const redis = await startRedis(label)
+    await beginUsageStream(redis.url)
     gateway = await startGateway({
       workDir,
       redisUrl: redis.url,
