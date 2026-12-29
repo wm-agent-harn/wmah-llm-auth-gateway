@@ -259,11 +259,14 @@ READ = {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
 def store_models(raw_redis: Redis, redis_key_prefix: str):
     """Put models into the table as Redis holds them: each a list of prices, or raw text."""
 
-    def store(models: dict[str, list[dict[str, str]] | str]) -> None:
+    def store(
+        models: dict[str, list[dict[str, str]] | str], stopped: tuple[str, ...] = ()
+    ) -> None:
         entries = {
             name: prices if isinstance(prices, str) else json.dumps(
                 {"name": name, "provider": "azure", "provider_model": f"{name}-eu",
-                 "prices": prices, "offered": True, "features": None, "revision": 1}
+                 "prices": prices, "offered": name not in stopped, "features": None,
+                 "revision": 1}
             )
             for name, prices in models.items()
         }
@@ -330,6 +333,7 @@ def test_the_total_cost_is_the_amount_worked_out_by_hand(
     ]
     assert named[5:] == [_priced(USD="0.00196")] * 195
     assert nameless == NOTHING_TO_PRICE | {"unpriced_requests": 1}
+    assert body["other"]["folded"] == FOLDED
     # Folded are 46 * 0.00196 = 0.09016, 0.00093 and 0.00098.
     assert _money(body["other"]) == {
         "cost": [{"currency": "KRW", "amount": "1.96"}, {"currency": "USD", "amount": "0.09207"}],
@@ -420,6 +424,26 @@ def test_what_has_no_price_is_counted_as_missing_never_as_zero(
         "cost": [{"currency": "USD", "amount": "0"}],
         "unpriced_requests": 5,
         "unmeasured_requests": 2,
+    }
+
+
+def test_tokens_are_priced_when_the_answer_was_a_refusal_or_the_model_is_stopped_since(
+    audit_admin, lag_audit_dsn, store_models
+) -> None:
+    store_models({"demo-small": [USD], "demo-stopped": [USD]}, stopped=("demo-stopped",))
+    seed_events(
+        lag_audit_dsn,
+        [
+            _answered("1-0", READ, model="demo-small", status=400, result="provider_error"),
+            _answered("2-0", READ, model="demo-stopped"),
+        ],
+    )
+
+    body = _read(audit_admin, SUMMARY, by="model")
+
+    # (700 * 1.00 + 300 * 0.10 + 50 * 4.00) / 1,000,000
+    assert {row["key"]: _money(row) for row in body["rows"]} == {
+        "demo-small": _priced(USD="0.00093"), "demo-stopped": _priced(USD="0.00093")
     }
 
 
