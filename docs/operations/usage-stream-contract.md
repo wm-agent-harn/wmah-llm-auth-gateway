@@ -1,6 +1,6 @@
 # Usage 이벤트 Redis Stream 계약 (`{prefix}:usage:stream`)
 
-이 문서는 gateway가 발행하는 usage/lifecycle 이벤트 stream의 **포맷 계약**이다. 발행자는 이 레포(`src/llm_auth_gateway/usage.py`의 `UsageEvent.to_redis_fields()`), 1차 소비자는 `wmah-data`의 micro-batch sink(`wmah-data` `src/lag_usage_sink.py` → PG `lag_audit` 스키마, wmah-data#111)다. 필드를 바꾸기 전에 반드시 아래 [호환성 계약](#호환성-계약)을 따른다.
+이 문서는 gateway가 발행하는 usage/lifecycle 이벤트 stream의 **포맷 계약**이다. 발행자는 이 레포(`src/llm_auth_gateway/usage.py`의 `UsageEvent.to_redis_fields()`), 1차 소비자는 `wmah-data`의 micro-batch sink(`wmah-data` `src/lag_usage_sink.py` → PG `lag_audit` 스키마, wmah-data#111)다. gateway 자신도 읽는다(아래 [gateway도 이 stream의 소비자다](#gateway도-이-stream의-소비자다-129)). 필드를 바꾸기 전에 반드시 아래 [호환성 계약](#호환성-계약)을 따른다.
 
 ## Stream key
 
@@ -215,3 +215,12 @@ Claude 모델이 들어오면서 필드는 그대로(29종)이고 값의 뜻이 
 - 트림 기준은 **entry-id(= XADD 시각, Redis 서버 시계)**이지 `occurred_at`(gateway 호스트 시계)이 아니다.
 - 미복제 entry는 절대 트림되지 않는다(threshold의 checkpoint 하한). gateway는 트림 로직을 갖지 않는다 — 이 레포에 XTRIM 추가 금지.
 - 결과적으로 `/admin/usage`는 **최근 retention 창(기본 7일) 실시간 조회면**으로 격하된다 (stream에 남은 entry만 읽으므로 창이 물리적으로 줄어든다 — #4 참조). 조회는 stream 끝에서부터 거꾸로 읽어 조건에 맞는 최신 `limit`개를 모으면 멈추고, 응답은 오래된 순이다(#111).
+
+## gateway도 이 stream의 소비자다 (#129)
+
+콘솔의 「내 사용량」은 gateway가 이 stream을 읽어 만든 하루 합계다(`daily_usage.py`). sink와 서로 기대지 않는다. 어디까지 읽었는지는 `{prefix}:usage:daily:state`에 따로 적는다.
+
+- **읽는 때**: 콘솔이 사용량을 물을 때, gateway가 시작할 때, 한 시간마다. sink의 보존 기간을 한 시간 가까이로 줄이면 세기 전에 잘릴 수 있다. 지금 설정의 최소는 하루다.
+- **읽는 것**: `event_kind=proxy_usage`이고 `phase=outcome`이며 `result`가 `auth_failure`가 아닌 이벤트의 `occurred_at`, `team`, `owner`, `kid`, `model`, `result`, `provider`(있는지만), `provider_status_code`, `provider_usage`. 읽을 수 없는 entry는 건너뛴다.
+- **`entries-added`를 쓴다**(`XINFO STREAM`, Redis 7.0 이상): 잘린 뒤에도 남는 이 수를 읽은 수와 비교해, 세기 전에 사라진 entry가 있는지 안다. 있으면 `lag_daily_usage_gap`을 남기고 합계의 시작을 남은 첫 entry로 옮긴다. `XTRIM`과 `XADD`는 이 비교를 어긋나게 하지 않는다. **`XSETID`로 이 수를 바꾸거나, 아직 세지 않은 entry를 `XDEL`로 지우면 어긋난다.**
+- **토큰을 읽는 규칙은 두 곳에 있다**: 관리 앱은 SQL(`admin_app/audit_pg.py`), 콘솔은 Python(`cost.py`의 `counted_tokens`와 `total_tokens`). `provider_usage`나 위 필드의 뜻을 바꾸면 두 화면의 금액이 함께 바뀐다. 같은 답을 내는지는 `tests/usage_tokens.py`의 표와 `tests/integration/test_console_usage.py`가 본다.

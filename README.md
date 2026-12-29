@@ -72,6 +72,7 @@ pydantic이 기본값을 제공하지 않으므로 미설정 시 기동이 실�
 Redis 대상은 **`LAG_REDIS_CANDIDATES`와 `LAG_REDIS_URL` 중 최소 하나**가 필요합니다. 둘 다
 비어 있으면 설정 검증이 실패합니다. 게이트웨이는 시작할 때 Redis에 씁니다(연결된 Provider의 이름). 그래서
 `LAG_REDIS_URL` 하나만 주었는데 그것이 읽기 전용 복제본이면 `ReadOnlyError`로 기동이 실패합니다.
+**Redis 7.0 이상**이어야 합니다. 그보다 낮으면 호출은 되지만 콘솔의 [내 사용량](#콘솔의-내-사용량)이 답하지 못합니다.
 
 설정은 환경 변수에서만 로드합니다. `.env`, `*.key`, `id_rsa`, `credentials.json` 파일은
 사용하지 않습니다.
@@ -191,7 +192,7 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 | `POST /admin/console/users/{username}/reset` | admin bearer | 새 임시 비밀번호를 한 번만 반환합니다. 그 계정의 기존 세션은 모두 무효가 됩니다. |
 | `DELETE /admin/console/users/{username}` | admin bearer | 계정만 삭제합니다. 그 사람의 활성 key는 폐기하지 않으므로, 따로 폐기하거나 만료될 때까지 유효합니다. key까지 폐기하려면 아래 offboard를 씁니다. |
 | `POST /admin/console/users/{username}/offboard` | admin bearer | 그 사람의 활성 key를 모두 폐기하고 계정을 삭제한 뒤 폐기한 `kid` 목록을 반환합니다. 폐기하지 못한 key가 있으면 `500 offboard_incomplete`로 남은 `kid`와 계정 삭제 여부를 알립니다. |
-| `GET /console`, `/console/*` | 콘솔 세션 쿠키(페이지·글꼴·로그인·로그아웃 제외) | 개발자 콘솔 페이지와 그 API(로그인·로그아웃·세션 확인·자기 key 목록·발급·폐기·비밀번호 변경). 상태 변경 요청은 `LAG_CONSOLE_ALLOWED_ORIGINS`에 있는 `Origin`이 필요합니다. [페이지 전달](#개발자-콘솔-페이지-전달) 참조 |
+| `GET /console`, `/console/*` | 콘솔 세션 쿠키(페이지·글꼴·로그인·로그아웃 제외) | 개발자 콘솔 페이지와 그 API(로그인·로그아웃·세션 확인·자기 key 목록·발급·폐기·[자기 사용량](#콘솔의-내-사용량)·비밀번호 변경). 상태 변경 요청은 `LAG_CONSOLE_ALLOWED_ORIGINS`에 있는 `Origin`이 필요합니다. [페이지 전달](#개발자-콘솔-페이지-전달) 참조 |
 | `GET /healthz` | 없음 | `{"status": "ok"}`를 반환합니다. Redis와 Provider 상태는 확인하지 않습니다. |
 
 - `POST /admin/secrets` payload는 `owner`, `team` 필수와 `project`, `label`, `ttl_days` 선택 필드만 사용합니다.
@@ -648,7 +649,7 @@ curl -sS "$LAG_URL/admin/models/resume" -H "Authorization: Bearer $LAG_ADMIN_TOK
 
 `price`는 토큰 1,000,000개당 금액입니다. 입력, 캐시된 입력, 출력 세 금액이 모두 있어야 하고, 0 이상
 1,000,000,000 이하에 소수점 아래 6자리까지입니다. 캐시된 입력의 가격이 따로 없는 Provider면 입력 금액을 그대로 다시
-적고, 아예 없는 금액(예: 출력 토큰이 없는 모델의 출력)은 `0`으로 적습니다. 관리 앱은 이 가격으로 사용량의
+적고, 아예 없는 금액(예: 출력 토큰이 없는 모델의 출력)은 `0`으로 적습니다. 관리 앱과 콘솔은 이 가격으로 사용량의
 [금액](#금액)을 계산합니다.
 
 - **캐시 쓰기** `cache_write_per_1m`은 선택입니다. Provider가 자기 캐시에 쓴 입력을 다른 단가로 과금하는 모델에
@@ -683,8 +684,8 @@ curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN
 
 ### 금액
 
-관리 앱의 사용량은 요청마다 Provider가 답에 적은 토큰 수에 그 모델의 단가를 곱합니다. **추정치이며 실제 청구액과 다를
-수 있습니다.**
+관리 앱의 사용량과 콘솔의 「내 사용량」은 요청마다 Provider가 답에 적은 토큰 수에 그 모델의 단가를 곱합니다.
+**추정치이며 실제 청구액과 다를 수 있습니다.**
 
 ```
 금액 = ((입력 - 캐시된 입력 - 캐시 쓰기) × 입력 단가 + 캐시된 입력 × 캐시된 입력 단가
@@ -713,6 +714,31 @@ curl -sS "$LAG_URL/admin/models/edit" -H "Authorization: Bearer $LAG_ADMIN_TOKEN
 모델마다 가격과 캐시 쓰기 단가를 채운 뒤 관리 앱의 사용량을 모델별로 보면, 아직 「단가 없음」인 모델과 일부만 빠져
 「N건 제외」인 모델이 보입니다. 단가 때문에 빠진 수는 CSV의 `unpriced_requests`에 있습니다.
 
+### 콘솔의 「내 사용량」
+
+콘솔에 로그인한 사람은 자기 key가 최근 30일이나 7일에 쓴 요청, 토큰, 금액을 key와 모델별로 봅니다
+(`GET /console/usage?days=30|7`). 날짜는 **UTC**이고 오늘을 포함하므로, 한국 시각으로는 오전 9시에 바뀝니다.
+
+- **「내 key」는 화면의 key 목록과 같습니다**: owner와 team이 로그인한 계정의 이름과 팀인 key입니다. 요청에는 사람이나
+  key를 고르는 자리가 없습니다. 관리자가 같은 owner와 team으로 발급한 key도 보이고, 계정을 지우고 같은 이름과 팀으로
+  다시 만들면 30일 안의 이전 사용도 보입니다. 거절된 key의 요청은 세지 않습니다. 누구나 남의 `kid`를 적어 보낼 수
+  있기 때문입니다.
+- **감사 DB와 관리 앱이 없어도 됩니다.** 게이트웨이가 자기 usage stream을 읽어 하루 합계를 Redis에 31일 동안 둡니다.
+  콘솔이 사용량을 읽을 때마다, 그리고 게이트웨이가 시작할 때와 한 시간마다 셉니다.
+- **모으기 시작한 날보다 앞은 보이지 않습니다.** 처음에는 stream에 남아 있는 것부터 셉니다(sink가 자르면 보통 최근
+  7일). 세기 전에 stream에서 사라진 이벤트가 있으면(한참 이전 버전으로 되돌려 두었거나 세기가 오래 실패함) 그 뒤부터
+  다시 시작합니다. 화면이 시작한 날짜를 말하고, 로그에 `lag_daily_usage_gap`이 남습니다.
+- 세지 못하면 `lag_daily_usage_failed: <오류 종류>`를 남기고 다음 시간에 다시 합니다. 호출에는 영향이 없습니다.
+- Redis를 잃으면 이 합계도 사라집니다. 관리 앱의 이력은 PostgreSQL에 있어 남습니다.
+
+**관리 앱의 소유자별 사용량과 다를 수 있습니다.** 금액을 셈하는 규칙은 같고, 다음 때문에 다릅니다.
+
+1. 콘솔은 UTC 날짜로 자르고, 관리 앱은 운영자가 고른 시각으로 자릅니다.
+2. 콘솔은 모으기 시작한 뒤의 사용만 압니다.
+3. 관리 앱의 소유자별은 팀을 가리지 않습니다. 이름이 같고 팀이 다른 owner가 한 줄입니다.
+4. 관리 앱의 요청 수에는 거절된 key의 요청이 듭니다. 토큰이 없어 금액은 같습니다.
+5. 관리 앱은 1분쯤 늦고, sink가 멈추면 더 늦습니다. 숫자가 어긋나면 이것부터 봅니다.
+
 ### 백업과 복구
 
 모델 표는 Redis에만 있어서 Redis를 잃으면 key, 계정과 함께 사라집니다. **되살릴 수 있는 백업은 export 파일뿐이므로,
@@ -739,7 +765,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 
 - **Redis를 잃었을 때**: `LAG_MODELS`가 설정되어 있지 않은지 보고(있으면 그것이 표를 먼저 채웁니다), 게이트웨이를
   재시작한 뒤 마지막 파일을 import합니다. 재시작해야 관리 앱이 볼 Provider 목록이 다시 생깁니다. 파일에는 모델만
-  있으므로 gateway key와 콘솔 계정은 다시 발급해야 합니다.
+  있으므로 gateway key와 콘솔 계정은 다시 발급해야 합니다. 콘솔의 「내 사용량」은 그때부터 다시 모읍니다.
 - **import 되돌리기**: 표를 통째로 지우고 다시 import합니다. 그 사이 모든 요청은 `404 model_not_found`입니다.
   `redis-cli DEL <prefix>:models` (`<prefix>`는 `LAG_REDIS_KEY_PREFIX`, 기본 `lag`). 감사 이벤트는 남지 않습니다.
 - **읽을 수 없는 항목**: 손으로 고치다 망가진 항목은 그 모델만 제공되지 않고, 목록의 `unreadable`과 오류 로그
@@ -1006,8 +1032,8 @@ MVP에서 아래 다섯 가지는 **알고 받아들인 잔여 위험**입니다
 | 개발자 콘솔 브라우저 E2E | `cd admin-ui && LAG_CONSOLE_REQUIRE_E2E=1 npm run e2e:console` |
 
 Redis 통합 테스트는 실제 Redis가 필요합니다. `LAG_TEST_REDIS_URL` 또는 `LAG_REDIS_URL`이
-없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다. 단 `tests/integration/test_console_no_store.py`는
-Redis를 `REPLICAOF`로 강등하는 시험이 있어(서버 전체가 바뀝니다) 두 변수와 관계없이 **언제나 직접 띄운 컨테이너**를
+없으면 Testcontainers가 Docker로 Redis 컨테이너를 시작합니다. 단 `tests/integration/test_console_no_store.py`와
+`test_daily_usage.py`는 Redis를 `REPLICAOF`로 강등하는 시험이 있어(서버 전체가 바뀝니다) 두 변수와 관계없이 **언제나 직접 띄운 컨테이너**를
 쓰므로 Docker가 필요합니다. `tests/security`의 일부(secret 누출 검사 등)도 같은 Redis를 씁니다. 컨테이너를 띄우지 못하면 `AC-6 BLOCKED`로 **SKIP하고 종료 코드는 0**입니다 —
 `LAG_TEST_REQUIRE_REDIS=1`이 그 SKIP을 실패로 바꿉니다. 검증 기록에는 이 스위치를 켠 결과를 적습니다.
 
