@@ -29,7 +29,7 @@ import functools
 import json
 from collections.abc import AsyncIterator, Iterable, Mapping, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any, Literal, get_args
 from zoneinfo import ZoneInfo, available_timezones
@@ -37,6 +37,8 @@ from zoneinfo import ZoneInfo, available_timezones
 import psycopg
 from psycopg.rows import dict_row
 
+from llm_auth_gateway.cost import Cost, price_on
+from llm_auth_gateway.model_table import Price
 from llm_auth_gateway.openai_errors import UPSTREAM_TIMEOUT
 
 PG_CONNECT_TIMEOUT_SECONDS = 5
@@ -102,9 +104,11 @@ SUMMARY_GROUPS = {
 }
 # The `by` values the routes take: the keys above, as TimeseriesGroup below is made.
 SummaryGroup = Literal[tuple(SUMMARY_GROUPS)]
-# What a summary counts, and a row's fields in the order an export's header has them.
-SUMMARY_COUNTS = ("requests", "successes", "total_tokens")
-SUMMARY_COLUMNS = ("key", *SUMMARY_COUNTS)
+# A group's fields in the order an export's header has them. Behind them it has one column for
+# each currency the period was priced in.
+SUMMARY_COLUMNS = (
+    "key", "requests", "successes", "total_tokens", "unpriced_requests", "unmeasured_requests"
+)
 
 # The per-key usage trend: the column its series are grouped by -- chosen from this map and
 # never from the request text -- and how many leading keys get a series of their own (the
@@ -142,17 +146,41 @@ _STEP = {"hour": timedelta(hours=1), "6h": timedelta(hours=6)}
 TOTAL_TOKENS_MAX = 2**63 - 1
 # The tokens of a period, as summary() and timeseries() both count them. provider_usage is
 # what the provider sent, so nothing bounds it:
-#   - a total_tokens that is a JSON number in [0, TOTAL_TOKENS_MAX] is counted;
+#   - a total_tokens that is a JSON number in [0, TOTAL_TOKENS_MAX] is counted, without its
+#     fraction, so that however the requests are grouped the sums add up to one total;
 #   - anything else -- not a number, negative, or past bigint -- counts as nothing;
 #   - the period's sum stops at TOTAL_TOKENS_MAX instead of overflowing.
 # Without the last two, one absurd provider value made the ::bigint cast fail, and every
 # usage read of the period with it (a 500). The inner CASE is nested, not an AND: PostgreSQL
 # does not promise to evaluate an AND left to right, and a string is no ::numeric.
-_TOTAL_TOKENS_SQL = f"""least(coalesce(sum(
-    case when jsonb_typeof(provider_usage->'total_tokens') = 'number' then
+_REQUEST_TOKENS_SQL = f"""case when jsonb_typeof(provider_usage->'total_tokens') = 'number' then
         case when (provider_usage->>'total_tokens')::numeric between 0 and {TOTAL_TOKENS_MAX}
-             then (provider_usage->>'total_tokens')::numeric end
-    end), 0), {TOTAL_TOKENS_MAX})::bigint"""
+             then trunc((provider_usage->>'total_tokens')::numeric) end
+    end"""
+
+
+def _sum_tokens_sql(value: str) -> str:
+    return f"least(coalesce(sum({value}), 0), {TOTAL_TOKENS_MAX})::bigint"
+
+
+_TOTAL_TOKENS_SQL = _sum_tokens_sql(_REQUEST_TOKENS_SQL)
+
+# The tokens a request is priced by. Chat completions and responses name them differently; a
+# name that is there counts even when its value is no count.
+_INPUT_SQL = "coalesce(provider_usage->'prompt_tokens', provider_usage->'input_tokens')"
+_OUTPUT_SQL = "coalesce(provider_usage->'completion_tokens', provider_usage->'output_tokens')"
+_DETAILS_SQL = (
+    "coalesce(provider_usage->'prompt_tokens_details', provider_usage->'input_tokens_details')"
+)
+# The provider answered, or ran out of time: a request that took the provider's work.
+_ANSWERED_SQL = "(provider_status_code < 400 or result = %(timeout)s)"
+
+
+def _token_count_sql(value: str) -> str:
+    """The jsonb `value` as a count, or NULL when it is none: only an integer from 0 up to 12
+    digits is, so no sum of them comes near the end of a bigint."""
+    return f"case when ({value})::text ~ '^[0-9]{{1,12}}$' then ({value})::text::bigint end"
+
 
 # The search filters: (SQL column, parameter name). Values are always bound parameters.
 _FILTER_COLUMNS = (
@@ -397,6 +425,44 @@ class AuditSearch:
     cursor: AuditCursor | None = None
 
 
+# Each model's prices by its name, in the order of their dates, as the model table holds them.
+Prices = Mapping[str, Sequence[Price]]
+
+
+@dataclass
+class UsageGroup:
+    """What a summary counts of the requests that share a `key`."""
+
+    key: str | None = None
+    folded: int = 0
+    requests: int = 0
+    successes: int = 0
+    total_tokens: int = 0
+    cost: Cost = field(default_factory=Cost)
+
+    def add(self, row: Mapping[str, Any], price: Price | None) -> None:
+        self.requests += row["requests"]
+        self.successes += row["successes"]
+        self.total_tokens = min(self.total_tokens + row["total_tokens"], TOTAL_TOKENS_MAX)
+        self.cost.unmeasured_requests += row["unmeasured_requests"]
+        self.cost.add(
+            price,
+            requests=row["measured_requests"],
+            input=row["input"],
+            cached_input=row["cached_input"],
+            cache_write=row["cache_write"],
+            output=row["output"],
+        )
+
+    def counts(self) -> dict[str, Any]:
+        return {
+            "requests": self.requests,
+            "successes": self.successes,
+            "total_tokens": self.total_tokens,
+            **self.cost.as_json(),
+        }
+
+
 class AuditReader:
     def __init__(self, dsn: str) -> None:
         self._dsn = dsn
@@ -483,63 +549,117 @@ class AuditReader:
                 return
             chunk = replace(chunk, cursor=next_page)
 
-    async def summary(self, *, by: str, since: datetime, until: datetime) -> dict[str, Any]:
+    async def summary(
+        self, *, by: str, since: datetime, until: datetime, prices: Prices
+    ) -> dict[str, Any]:
         """summary_rows() with SUMMARY_MAX_ROWS named groups, the rest of them as `other` --
         with how many it folds -- and the `total` of all of it: the period's every outcome."""
-        groups = await self.summary_rows(by=by, since=since, until=until, limit=SUMMARY_MAX_ROWS)
-        total = {name: sum(group[name] for group in groups) for name in SUMMARY_COUNTS}
-        total["total_tokens"] = min(total["total_tokens"], TOTAL_TOKENS_MAX)
+        groups, total = await self.summary_rows(
+            by=by, since=since, until=until, limit=SUMMARY_MAX_ROWS, prices=prices
+        )
         # Only the fold has any, and it comes last.
-        other = groups.pop() if groups and groups[-1]["folded"] else None
+        other = groups.pop() if groups and groups[-1].folded else None
         return {
             "by": by,
-            "rows": [{name: group[name] for name in SUMMARY_COLUMNS} for group in groups],
-            "other": None if other is None else {
-                name: other[name] for name in (*SUMMARY_COUNTS, "folded")
-            },
-            "total": total,
+            "rows": [{"key": group.key, **group.counts()} for group in groups],
+            "other": None if other is None else {**other.counts(), "folded": other.folded},
+            "total": total.counts(),
         }
 
     async def summary_rows(
-        self, *, by: str, since: datetime, until: datetime, limit: int | None
-    ) -> list[dict[str, Any]]:
-        """Proxy outcomes per value of SUMMARY_GROUPS[by] over the period: requests, successes,
-        tokens (SUMMARY_COLUMNS), most requests first, ties by key. The outcomes that have no
-        value there are a group of their own, its key None, ranked apart and so never folded.
+        self, *, by: str, since: datetime, until: datetime, limit: int | None, prices: Prices
+    ) -> tuple[list[UsageGroup], UsageGroup]:
+        """Proxy outcomes per value of SUMMARY_GROUPS[by] over the period, most requests first,
+        ties by key, and the total of all of them. The outcomes that have no value there are a
+        group of their own, its key None, ranked apart and so never folded.
 
-        Named groups past the `limit` first ones are folded into one last row, which says how
-        many it holds (`folded`, 0 in every other row). A `limit` of None folds none -- a rank
-        compared with NULL is no fold -- which is what an export asks for."""
+        Named groups past the `limit` first ones are folded into one last group, which says how
+        many it holds (`folded`, 0 in every other one). A `limit` of None folds none -- a rank
+        compared with NULL is no fold -- which is what an export asks for.
+
+        What it cost is worked out in cost.py, not here: the query adds up the tokens of each
+        group by model and by the period between two dates on which any model's price changes,
+        within which every price is one price. Models without a price are taken together:
+        callers may send any name, and each would be a row. `read` is materialized because
+        PostgreSQL would otherwise read each token count again wherever it is used, which took
+        twice as long."""
         column = SUMMARY_GROUPS[by]
+        starts = sorted({row.effective_from for rows in prices.values() for row in rows})
         query = f"""
-with grouped as (
-    select {column} as key,
-           count(*) as requests,
-           count(*) filter (where result = 'success') as successes,
-           {_TOTAL_TOKENS_SQL} as total_tokens
+with read as materialized (
+    select {column} as key, result, provider_status_code, {_REQUEST_TOKENS_SQL} as total,
+           case when model = any(%(priced)s::text[]) then model end as priced_model,
+           width_bucket(occurred_at, %(price_starts)s::timestamptz[]) as price_period,
+           {_token_count_sql(_INPUT_SQL)} as input,
+           {_token_count_sql(_OUTPUT_SQL)} as output,
+           coalesce({_token_count_sql(f"{_DETAILS_SQL}->'cached_tokens'")}, 0) as cached,
+           coalesce({_token_count_sql(f"{_DETAILS_SQL}->'cache_write_tokens'")}, 0) as written
     from lag_audit.usage_events
     where event_kind = 'proxy_usage' and phase = 'outcome'
       and occurred_at >= %(since)s and occurred_at < %(until)s
-    group by {column}
+), counted as (
+    select *, coalesce(input >= 1 and output is not null, false) as measured,
+           least(cached, input) as cached_input,
+           least(written, input - least(cached, input)) as cache_write
+    from read
+), grouped as (
+    select key, priced_model, price_period, measured and cache_write > 0 as wrote,
+           count(*) as requests,
+           count(*) filter (where result = 'success') as successes,
+           {_sum_tokens_sql('total')} as total_tokens,
+           count(*) filter (where measured) as measured_requests,
+           count(*) filter (where not measured and {_ANSWERED_SQL}) as unmeasured_requests,
+           coalesce(sum(input) filter (where measured), 0) as input,
+           coalesce(sum(cached_input) filter (where measured), 0) as cached_input,
+           coalesce(sum(cache_write) filter (where measured), 0) as cache_write,
+           coalesce(sum(output) filter (where measured), 0) as output
+    from counted
+    group by 1, 2, 3, 4
 ), ranked as (
-    select *, coalesce(
-        row_number() over (partition by key is null order by requests desc, key) > %(limit)s,
-        false) as past_limit
-    from grouped
+    select *, dense_rank() over (
+        partition by key is null order by key_requests desc, key) as rank
+    from (select *, sum(requests) over (partition by key) as key_requests from grouped) as by_key
+), listed as (
+    select *, coalesce(rank > %(limit)s, false) as past_limit
+    from ranked
 )
-select case when not past_limit then key end as key,
+select past_limit, case when not past_limit then key end as key, priced_model, price_period,
+       max(rank) - %(limit)s as folded,
        sum(requests)::bigint as requests,
        sum(successes)::bigint as successes,
        least(sum(total_tokens), {TOTAL_TOKENS_MAX})::bigint as total_tokens,
-       count(*) filter (where past_limit) as folded
-from ranked
-group by past_limit, 1
-order by past_limit, requests desc, key
+       sum(measured_requests)::bigint as measured_requests,
+       sum(unmeasured_requests)::bigint as unmeasured_requests,
+       sum(input)::bigint as input,
+       sum(cached_input)::bigint as cached_input,
+       sum(cache_write)::bigint as cache_write,
+       sum(output)::bigint as output
+from listed
+group by 1, 2, 3, 4, wrote
+order by past_limit, max(key_requests) desc, key
 """
-        params = {"since": since, "until": until, "limit": limit}
+        params = {
+            "since": since,
+            "until": until,
+            "limit": limit,
+            "timeout": UPSTREAM_TIMEOUT,
+            "priced": list(prices),
+            "price_starts": [datetime.combine(day, time(0), UTC) for day in starts],
+        }
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, params)).fetchall()
-        return [dict(row) for row in rows]
+        groups: dict[tuple[bool, str | None], UsageGroup] = {}
+        total = UsageGroup()
+        for row in rows:
+            model, period = row["priced_model"], row["price_period"]
+            # Period 0 is the one before the first price of any model.
+            price = price_on(prices[model], starts[period - 1]) if model and period else None
+            group = groups.setdefault((row["past_limit"], row["key"]), UsageGroup(row["key"]))
+            if row["past_limit"]:
+                group.folded = max(group.folded, row["folded"])
+            for counted in (group, total):
+                counted.add(row, price)
+        return list(groups.values()), total
 
     async def latency(self, *, since: datetime, until: datetime) -> dict[str, Any]:
         """How long each model took over the period's requests, in milliseconds: the median and
@@ -554,7 +674,7 @@ order by past_limit, requests desc, key
         A GROUP BY brings the two events together, not a join of the table with itself: on a
         table with no statistics yet, one just restored, PostgreSQL ran that join as a nested
         loop, past the statement timeout for a single day."""
-        query = """
+        query = f"""
 select model,
        count(*) as answers,
        round(percentile_cont(0.5) within group (order by took_ms))::bigint as p50_ms,
@@ -563,8 +683,7 @@ from (
     select model,
            extract(epoch from
                max(occurred_at) filter (
-                   where phase = 'outcome' and occurred_at >= %(since)s
-                     and (provider_status_code < 400 or result = %(timeout)s))
+                   where phase = 'outcome' and occurred_at >= %(since)s and {_ANSWERED_SQL})
                - max(occurred_at) filter (where phase = 'attempt')
            ) * 1000 as took_ms
     from lag_audit.usage_events

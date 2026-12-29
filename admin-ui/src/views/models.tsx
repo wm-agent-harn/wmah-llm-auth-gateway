@@ -350,7 +350,14 @@ function CurrentPrice({ model, now }: { model: Model; now: Date }) {
     <>
       {current === undefined
         ? "—"
-        : `입력 ${current.input_per_1m} · 캐시 ${current.cached_input_per_1m} · 출력 ${current.output_per_1m} ${current.currency}`}
+        : [
+            `입력 ${current.input_per_1m}`,
+            `캐시 ${current.cached_input_per_1m}`,
+            ...(current.cache_write_per_1m
+              ? [`캐시 쓰기 ${current.cache_write_per_1m}`]
+              : []),
+            `출력 ${current.output_per_1m} ${current.currency}`,
+          ].join(" · ")}
       {next !== undefined && (
         <span className="block text-xs text-muted-foreground">
           다음 가격 {next.effective_from} (UTC)부터

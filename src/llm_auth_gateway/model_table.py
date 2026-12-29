@@ -131,6 +131,11 @@ class Price(_TableModel):
     currency: Annotated[str, StringConstraints(pattern=r"^[A-Z]{3}$")]
     input_per_1m: PricePer1M
     cached_input_per_1m: PricePer1M
+    # None is no field in what is stored and exported: a table that states no such price can be
+    # imported by a version that does not know the field.
+    cache_write_per_1m: Annotated[
+        PricePer1M | None, Field(exclude_if=lambda amount: amount is None)
+    ] = None
     output_per_1m: PricePer1M
 
 

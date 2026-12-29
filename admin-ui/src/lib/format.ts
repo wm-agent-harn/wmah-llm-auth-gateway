@@ -1,4 +1,4 @@
-import type { AuditActor, Key } from "@/lib/api-types"
+import type { AuditActor, Key, Money } from "@/lib/api-types"
 import { EXPIRING_SOON_DAYS, UI_LOCALE } from "@/lib/constants"
 
 const TIMESTAMP_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
@@ -69,6 +69,18 @@ const SHORT_FORMAT = new Intl.NumberFormat(UI_LOCALE, {
   useGrouping: true,
 })
 
+// Two places from 1 up, and up to four below it. An amount smaller than those can show is
+// not written as nothing.
+const MONEY_FORMAT = new Intl.NumberFormat(UI_LOCALE, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+})
+const SMALL_MONEY_FORMAT = new Intl.NumberFormat(UI_LOCALE, {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+})
+const SMALLEST_MONEY = 0.0001
+
 export function formatTimestamp(iso: string | null): string {
   return formatWith(TIMESTAMP_FORMAT, iso)
 }
@@ -110,6 +122,15 @@ export function formatCompact(value: number): string {
 
 export function formatAverage(value: number): string {
   return AVERAGE_FORMAT.format(value)
+}
+
+/** An amount after its currency's code: "USD 1.23", "USD 0.0001 미만", and "USD 0" for nothing. */
+export function formatMoney({ currency, amount }: Money): string {
+  const value = Number(amount)
+  if (value === 0) return `${currency} 0`
+  if (value < SMALLEST_MONEY) return `${currency} ${SMALLEST_MONEY} 미만`
+  const format = value < 1 ? SMALL_MONEY_FORMAT : MONEY_FORMAT
+  return `${currency} ${format.format(value)}`
 }
 
 /** Milliseconds as seconds, e.g. "2.9초", "65초". */

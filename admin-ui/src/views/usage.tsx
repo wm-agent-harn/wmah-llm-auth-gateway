@@ -41,7 +41,7 @@ import {
 import { formatCount, formatSeconds } from "@/lib/format"
 import { presetChoice } from "@/lib/period"
 import { keyListQuery, queryKeys } from "@/lib/query"
-import { barPercent } from "@/lib/usage"
+import { barPercent, costText } from "@/lib/usage"
 import { cn } from "@/lib/utils"
 import { browserTimeZone } from "@/lib/time-zone"
 import { useApi } from "@/session"
@@ -76,7 +76,7 @@ function BarCell({
         <div
           aria-hidden="true"
           className={cn(
-            "h-2 w-36 shrink-0 overflow-hidden rounded-full",
+            "h-2 w-20 shrink-0 overflow-hidden rounded-full",
             max !== undefined && "bg-secondary"
           )}
         >
@@ -128,6 +128,26 @@ function SuccessCell({ row }: { row: UsageCounts }) {
   )
 }
 
+/** What the requests cost, by the prices of the models screen. Plain text whatever is left out:
+ * that is common, and only the total says why. */
+function CostCell({ row, reasons }: { row: UsageCounts; reasons?: boolean }) {
+  const { lines, note } = costText(row, { reasons })
+  return (
+    <TableCell data-column="cost" className="tabular-nums">
+      {lines.map((line) => (
+        <span key={line} className="block">
+          {line}
+        </span>
+      ))}
+      {note !== null && (
+        <span className="block text-xs whitespace-normal text-muted-foreground">
+          {note}
+        </span>
+      )}
+    </TableCell>
+  )
+}
+
 /** How long a model took: the median, and the time 95% of its requests came within. */
 function LatencyCell({
   row,
@@ -174,6 +194,7 @@ function SumRow({
       <TableCell>{label}</TableCell>
       <BarCell value={row.requests} column="requests" />
       <BarCell value={row.total_tokens} column="total_tokens" />
+      <CostCell row={row} reasons={name === "total"} />
       <SuccessCell row={row} />
       {showLatency && <TableCell>—</TableCell>}
     </TableRow>
@@ -377,14 +398,21 @@ export function UsageView() {
       {summary.isError && <ErrorAlert error={summary.error} />}
       {summary.isSuccess && (
         <>
-          <p role="status" className="text-sm text-muted-foreground">
-            {shownBy?.label ?? summary.data.by}{" "}
-            <span data-testid="usage-row-count">
-              {rows.filter((row) => row.key !== null).length +
-                (summary.data.other?.folded ?? 0)}
-            </span>
-            개 · 요청순
-          </p>
+          <div className="flex flex-wrap justify-between gap-x-3 gap-y-1 text-sm text-muted-foreground">
+            <p role="status">
+              {shownBy?.label ?? summary.data.by}{" "}
+              <span data-testid="usage-row-count">
+                {formatCount(
+                  rows.filter((row) => row.key !== null).length +
+                    (summary.data.other?.folded ?? 0)
+                )}
+              </span>
+              개 · 요청순
+            </p>
+            {rows.length > 0 && (
+              <p>금액은 단가로 계산한 추정치 · 청구액과 다를 수 있음</p>
+            )}
+          </div>
           {byModel && latency.isError && (
             <ErrorAlert error={latency.error} about="응답 시간 · " />
           )}
@@ -402,6 +430,7 @@ export function UsageView() {
                     <TableHead>{shownBy?.column ?? summary.data.by}</TableHead>
                     <TableHead>요청</TableHead>
                     <TableHead>토큰</TableHead>
+                    <TableHead>금액(추정)</TableHead>
                     <TableHead>
                       성공률{" "}
                       <span className="text-xs font-normal">
@@ -457,6 +486,7 @@ export function UsageView() {
                         max={maxTokens}
                         column="total_tokens"
                       />
+                      <CostCell row={row} />
                       <SuccessCell row={row} />
                       {showLatency && (
                         <LatencyCell

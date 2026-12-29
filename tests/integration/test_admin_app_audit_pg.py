@@ -310,25 +310,27 @@ def test_the_summary_counts_outcomes_and_tokens_per_key_and_per_owner(
 
     by_kid = audit_admin.get("/api/usage/summary", params=_period(by="kid"))
     by_owner = audit_admin.get("/api/usage/summary", params=_period(by="owner"))
+    # What it cost is in test_admin_app_usage.py: here no answer says what it was made of.
+    cost = {"cost": [], "unpriced_requests": 0, "unmeasured_requests": 0}
 
     assert by_kid.json() == {
         "by": "kid",
         "rows": [
-            {"key": "k1", "requests": 3, "successes": 2, "total_tokens": 15},
-            {"key": "k2", "requests": 1, "successes": 1, "total_tokens": 0},
-            {"key": "k3", "requests": 1, "successes": 1, "total_tokens": 7},
+            {"key": "k1", "requests": 3, "successes": 2, "total_tokens": 15, **cost},
+            {"key": "k2", "requests": 1, "successes": 1, "total_tokens": 0, **cost},
+            {"key": "k3", "requests": 1, "successes": 1, "total_tokens": 7, **cost},
         ],
         "other": None,
-        "total": {"requests": 5, "successes": 4, "total_tokens": 22},
+        "total": {"requests": 5, "successes": 4, "total_tokens": 22, **cost},
     }
     assert by_owner.json() == {
         "by": "owner",
         "rows": [
-            {"key": "dan", "requests": 4, "successes": 3, "total_tokens": 15},
-            {"key": "erin", "requests": 1, "successes": 1, "total_tokens": 7},
+            {"key": "dan", "requests": 4, "successes": 3, "total_tokens": 15, **cost},
+            {"key": "erin", "requests": 1, "successes": 1, "total_tokens": 7, **cost},
         ],
         "other": None,
-        "total": {"requests": 5, "successes": 4, "total_tokens": 22},
+        "total": {"requests": 5, "successes": 4, "total_tokens": 22, **cost},
     }
     assert audit_admin.get("/api/usage/summary", params=_period(by="route")).status_code == 422
 
@@ -368,7 +370,9 @@ def test_the_summary_counts_a_claude_answers_tokens(audit_admin, lag_audit_dsn) 
     summary = audit_admin.get("/api/usage/summary", params=_period(by="kid"))
 
     assert summary.json()["rows"] == [
-        {"key": "k1", "requests": 2, "successes": 2, "total_tokens": 155}
+        # The first answer says what a price needs, and there is none; the second does not.
+        {"key": "k1", "requests": 2, "successes": 2, "total_tokens": 155,
+         "cost": [], "unpriced_requests": 1, "unmeasured_requests": 0}
     ]
 
 
@@ -1310,13 +1314,14 @@ def test_a_usage_summary_export_holds_every_group_past_the_summarys_cap(
             )
         successes = len([j for j in range(outcomes) if j % 3 == 0])
         tokens = sum(i + j for j in range(outcomes))
-        expected[kid] = [str(outcomes), str(successes), str(tokens)]
+        expected[kid] = [str(outcomes), str(successes), str(tokens), "0", "0"]
     _seed(lag_audit_dsn, rows)
 
     lines = _csv_rows(audit_admin.get(SUMMARY_EXPORT, params=_period(by="kid")))
     capped = audit_admin.get("/api/usage/summary", params=_period(by="kid")).json()["rows"]
 
-    assert lines[0] == ["key", "requests", "successes", "total_tokens"]
+    assert lines[0] == ["key", "requests", "successes", "total_tokens", "unpriced_requests",
+                        "unmeasured_requests"]
     assert len(lines) - 1 == kids > SUMMARY_MAX_ROWS == len(capped)
     assert {line[0]: line[1:] for line in lines[1:]} == expected
     # The summary's own rows are the export's first ones, in its order.
@@ -1389,12 +1394,14 @@ def test_the_exports_need_a_session_and_answer_a_csv_attachment_named_for_the_pe
     for name, response in names.items():
         assert response.headers["content-disposition"] == f'attachment; filename="{name}"'
         assert response.headers["cache-control"] == "no-store"
-    # The header is the API's own field names, in its order.
+    # The header is the API's own field names, in its order; the amounts, of which there are none
+    # here, have a column for each currency instead of `cost`.
     (event,) = client.get("/api/audit", params=period).json()["events"]
     (row,) = client.get("/api/usage/summary", params=period).json()["rows"]
     assert _csv_rows(audit)[0] == list(event)
-    assert _csv_rows(by_kid) == [list(row), ["k1", "1", "1", "3"]]
-    assert _csv_rows(by_owner) == [list(row), ["dan", "1", "1", "3"]]
+    header = [name for name in row if name != "cost"]
+    assert _csv_rows(by_kid) == [header, ["k1", "1", "1", "3", "0", "0"]]
+    assert _csv_rows(by_owner) == [header, ["dan", "1", "1", "3", "0", "0"]]
 
 
 def test_the_exports_refuse_what_the_reads_they_export_refuse_and_have_no_page(

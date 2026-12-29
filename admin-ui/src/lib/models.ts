@@ -67,6 +67,14 @@ export function pricePeriods(
   })
 }
 
+/** The price that applies on `day`, or none when none has started by then. */
+export function priceOn(
+  prices: readonly ModelPrice[],
+  day: string
+): ModelPrice | undefined {
+  return prices.findLast(({ effective_from }) => effective_from <= day)
+}
+
 // --- the form -------------------------------------------------------------------------------
 
 // Every field as it is typed. Of the price only the parts that were: `priceOf` lays them over the
@@ -125,7 +133,7 @@ function untypedPrice(
   const row = !form.correct_price
     ? undefined
     : day === undefined
-      ? prices.findLast(({ effective_from }) => effective_from <= today)
+      ? priceOn(prices, today)
       : prices.find(({ effective_from }) => effective_from === day)
   // Part by part: one that a newer version added is not this form's to send back.
   return {
@@ -133,6 +141,9 @@ function untypedPrice(
     currency: row?.currency ?? prices.at(-1)?.currency ?? DEFAULT_CURRENCY,
     input_per_1m: row?.input_per_1m ?? "",
     cached_input_per_1m: row?.cached_input_per_1m ?? "",
+    ...(row?.cache_write_per_1m && {
+      cache_write_per_1m: row.cache_write_per_1m,
+    }),
     output_per_1m: row?.output_per_1m ?? "",
   }
 }
@@ -157,7 +168,7 @@ export function withPricePart(
   const price = { ...form.price }
   delete price[part]
   const without = { ...form, price }
-  if (value === untypedPrice(without, prices, now)[part]) return without
+  if (value === (untypedPrice(without, prices, now)[part] ?? "")) return without
   return { ...form, price: { ...price, [part]: value } }
 }
 
@@ -189,9 +200,12 @@ export function definitionOf(
   // Without an amount too: left out, it would be saved as no change.
   if (
     form.correct_price ||
-    typed.some(([part, value]) => value !== untyped[part])
-  )
-    definition.price = { ...untyped, ...Object.fromEntries(typed) }
+    typed.some(([part, value]) => value !== (untyped[part] ?? ""))
+  ) {
+    const price: ModelPrice = { ...untyped, ...Object.fromEntries(typed) }
+    if (!price.cache_write_per_1m) delete price.cache_write_per_1m
+    definition.price = price
+  }
   return definition
 }
 
