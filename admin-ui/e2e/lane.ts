@@ -3,7 +3,7 @@
 // The lane is the real backend (`wmah-lag-admin` via `uv run --extra admin`) over a
 // disposable docker Redis and a disposable docker PostgreSQL holding wmah-data's own
 // V003__lag_audit_schema.sql — the same shape the backend's own tests use
-// (tests/integration/test_admin_app_audit_pg.py), with the same migration directory env. Beside
+// (tests/integration/audit_pg_harness.py), with the same migration directory env. Beside
 // it runs the real gateway on the same Redis, connected to two fake providers
 // (../e2e-shared/provider.ts): a model an operator adds is called the way a caller would (#127).
 //

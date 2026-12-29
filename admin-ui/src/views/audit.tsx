@@ -37,7 +37,7 @@ import {
   type Period,
 } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
-import { eventOutcome, isFailedProxyOutcome } from "@/lib/audit"
+import { eventOutcome, isFailedProxyOutcome, noEventsNote } from "@/lib/audit"
 import { histogramBucket } from "@/lib/charts"
 import {
   ACTIONS,
@@ -87,6 +87,7 @@ const FILTER_FIELDS: FilterField<keyof AuditFilters>[] = [
     choiceLabel: (value) => labelOf(ACTOR_KIND_LABELS, value),
   },
   { name: "actor_id", label: "행위자 ID", kind: "text" },
+  { name: "correlation_id", label: "요청 번호", kind: "text" },
 ]
 
 function rowTrigger(entryId: string): HTMLElement | null {
@@ -184,6 +185,7 @@ export function AuditView() {
   }
 
   const events = search.data?.pages.flatMap((page) => page.events) ?? []
+  const emptyNote = events.length === 0 ? noEventsNote(applied.filters) : null
   return (
     <div className="flex flex-col gap-5">
       <PageHeader title="감사">
@@ -257,6 +259,7 @@ export function AuditView() {
           <>
             <span data-testid="audit-row-count">{events.length}</span>건
             {search.hasNextPage && " · 더 있음"}
+            {emptyNote !== null && ` · ${emptyNote}`}
           </>
         )}
       </p>

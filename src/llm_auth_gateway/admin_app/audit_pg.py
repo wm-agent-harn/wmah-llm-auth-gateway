@@ -5,10 +5,11 @@ table is the only copy (wmah-data V003). Columns are the ones that migration def
 the sink promotes, and two it leaves in `raw` (RAW_EVENT_COLUMNS); empty values arrive as NULL.
 
 Every query is bounded by a period (`since` <= occurred_at < `until`), which the
-occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. The
-one exception, last_used(), names its kids instead and reads the (kid, occurred_at) index.
+occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. Two
+differ: latency() looks for a request's start from an hour before the period, and last_used()
+names its kids instead and reads the (kid, occurred_at) index.
 
-The chart reads (`timeseries`, `histogram`) put each row into a bucket aligned in the
+The trend reads (`timeseries`, `histogram`) put each row into a bucket aligned in the
 operator's time zone, and return every bucket of the period -- the empty ones as zeros, so
 an axis has no holes. The bucket starts are computed here (`bucket_starts`), from the same
 rule the SQL applies, which is also where a period too long for its bucket is refused.
@@ -35,6 +36,8 @@ from zoneinfo import ZoneInfo, available_timezones
 
 import psycopg
 from psycopg.rows import dict_row
+
+from llm_auth_gateway.openai_errors import UPSTREAM_TIMEOUT
 
 PG_CONNECT_TIMEOUT_SECONDS = 5
 # How long one statement of a read may run before PostgreSQL cancels it. The cancellation is
@@ -87,10 +90,21 @@ _EVENT_SELECT_SQL = ", ".join(
 # Of those, the ones read as jsonb: an export writes them as compact JSON text.
 JSON_EVENT_COLUMNS = frozenset({"provider_usage", "actor", "changes"})
 
-# The grouping column is chosen from this map and never from the request text.
-SUMMARY_GROUPS = {"kid": "kid", "owner": "owner"}
-# A summary row's fields, in the order its query selects them: an export's header.
-SUMMARY_COLUMNS = ("key", "requests", "successes", "total_tokens")
+# What a row is grouped by is chosen from this map and never from the request text. A request
+# whose key was refused names no model: anybody can send one, and enough made-up names would
+# push the real ones past SUMMARY_MAX_ROWS.
+SUMMARY_GROUPS = {
+    "kid": "kid",
+    "owner": "owner",
+    "team": "team",
+    "project": "project",
+    "model": "case when result is distinct from 'auth_failure' then model end",
+}
+# The `by` values the routes take: the keys above, as TimeseriesGroup below is made.
+SummaryGroup = Literal[tuple(SUMMARY_GROUPS)]
+# What a summary counts, and a row's fields in the order an export's header has them.
+SUMMARY_COUNTS = ("requests", "successes", "total_tokens")
+SUMMARY_COLUMNS = ("key", *SUMMARY_COUNTS)
 
 # The per-key usage trend: the column its series are grouped by -- chosen from this map and
 # never from the request text -- and how many leading keys get a series of their own (the
@@ -116,7 +130,7 @@ BUCKET_SQL = {
     "day": "date_trunc('day', occurred_at, %(tz)s)",
     "6h": "date_bin('6 hours', occurred_at, %(origin)s)",
 }
-# The buckets each chart read takes: the endpoints' parameter types, and the one source of
+# The buckets each trend read takes: the endpoints' parameter types, and the one source of
 # the value tuples below.
 UsageBucket = Literal["hour", "day"]
 HistogramBucket = Literal["hour", "6h", "day"]
@@ -149,6 +163,7 @@ _FILTER_COLUMNS = (
     ("team", "team"),
     ("actor->>'kind'", "actor_kind"),
     ("actor->>'id'", "actor_id"),
+    ("correlation_id", "correlation_id"),
 )
 FILTER_NAMES = tuple(name for _column, name in _FILTER_COLUMNS)
 
@@ -378,6 +393,7 @@ class AuditSearch:
     team: str | None = None
     actor_kind: str | None = None
     actor_id: str | None = None
+    correlation_id: str | None = None
     cursor: AuditCursor | None = None
 
 
@@ -468,35 +484,108 @@ class AuditReader:
             chunk = replace(chunk, cursor=next_page)
 
     async def summary(self, *, by: str, since: datetime, until: datetime) -> dict[str, Any]:
-        """The first SUMMARY_MAX_ROWS rows of summary_rows()."""
-        rows = await self.summary_rows(by=by, since=since, until=until, limit=SUMMARY_MAX_ROWS)
-        return {"by": by, "rows": rows}
+        """summary_rows() with SUMMARY_MAX_ROWS named groups, the rest of them as `other` --
+        with how many it folds -- and the `total` of all of it: the period's every outcome."""
+        groups = await self.summary_rows(by=by, since=since, until=until, limit=SUMMARY_MAX_ROWS)
+        total = {name: sum(group[name] for group in groups) for name in SUMMARY_COUNTS}
+        total["total_tokens"] = min(total["total_tokens"], TOTAL_TOKENS_MAX)
+        # Only the fold has any, and it comes last.
+        other = groups.pop() if groups and groups[-1]["folded"] else None
+        return {
+            "by": by,
+            "rows": [{name: group[name] for name in SUMMARY_COLUMNS} for group in groups],
+            "other": None if other is None else {
+                name: other[name] for name in (*SUMMARY_COUNTS, "folded")
+            },
+            "total": total,
+        }
 
     async def summary_rows(
         self, *, by: str, since: datetime, until: datetime, limit: int | None
     ) -> list[dict[str, Any]]:
-        """Proxy outcomes per key or per owner over the period: requests, successes, tokens
-        (SUMMARY_COLUMNS), most requests first, ties by key. A `limit` of None is every row --
-        PostgreSQL reads LIMIT NULL as LIMIT ALL -- which is what an export asks for."""
+        """Proxy outcomes per value of SUMMARY_GROUPS[by] over the period: requests, successes,
+        tokens (SUMMARY_COLUMNS), most requests first, ties by key. The outcomes that have no
+        value there are a group of their own, its key None, ranked apart and so never folded.
+
+        Named groups past the `limit` first ones are folded into one last row, which says how
+        many it holds (`folded`, 0 in every other row). A `limit` of None folds none -- a rank
+        compared with NULL is no fold -- which is what an export asks for."""
         column = SUMMARY_GROUPS[by]
         query = f"""
-select {column} as key,
-       count(*)::int as requests,
-       count(*) filter (where result = 'success')::int as successes,
-       {_TOTAL_TOKENS_SQL}
-         as total_tokens
-from lag_audit.usage_events
-where event_kind = 'proxy_usage' and phase = 'outcome'
-  and occurred_at >= %(since)s and occurred_at < %(until)s
-  and {column} is not null
-group by {column}
-order by requests desc, key
-limit %(limit)s
+with grouped as (
+    select {column} as key,
+           count(*) as requests,
+           count(*) filter (where result = 'success') as successes,
+           {_TOTAL_TOKENS_SQL} as total_tokens
+    from lag_audit.usage_events
+    where event_kind = 'proxy_usage' and phase = 'outcome'
+      and occurred_at >= %(since)s and occurred_at < %(until)s
+    group by {column}
+), ranked as (
+    select *, coalesce(
+        row_number() over (partition by key is null order by requests desc, key) > %(limit)s,
+        false) as past_limit
+    from grouped
+)
+select case when not past_limit then key end as key,
+       sum(requests)::bigint as requests,
+       sum(successes)::bigint as successes,
+       least(sum(total_tokens), {TOTAL_TOKENS_MAX})::bigint as total_tokens,
+       count(*) filter (where past_limit) as folded
+from ranked
+group by past_limit, 1
+order by past_limit, requests desc, key
 """
         params = {"since": since, "until": until, "limit": limit}
         async with self.read_only_connection() as connection:
             rows = await (await connection.execute(query, params)).fetchall()
         return [dict(row) for row in rows]
+
+    async def latency(self, *, since: datetime, until: datetime) -> dict[str, Any]:
+        """How long each model took over the period's requests, in milliseconds: the median and
+        the 95th percentile of the time from a request's attempt to its outcome, for the first
+        SUMMARY_MAX_ROWS models, most answers first.
+
+        Counted are the requests the provider answered below 400 and the ones it let time out.
+        A refusal is quick whatever the model, and would make it look fast. An attempt is looked
+        for from an hour before the period: far longer than any request takes. A time below
+        zero, from a clock set back in between, says nothing and is left out.
+
+        A GROUP BY brings the two events together, not a join of the table with itself: on a
+        table with no statistics yet, one just restored, PostgreSQL ran that join as a nested
+        loop, past the statement timeout for a single day."""
+        query = """
+select model,
+       count(*) as answers,
+       round(percentile_cont(0.5) within group (order by took_ms))::bigint as p50_ms,
+       round(percentile_cont(0.95) within group (order by took_ms))::bigint as p95_ms
+from (
+    select model,
+           extract(epoch from
+               max(occurred_at) filter (
+                   where phase = 'outcome' and occurred_at >= %(since)s
+                     and (provider_status_code < 400 or result = %(timeout)s))
+               - max(occurred_at) filter (where phase = 'attempt')
+           ) * 1000 as took_ms
+    from lag_audit.usage_events
+    where event_kind = 'proxy_usage' and correlation_id is not null
+      and occurred_at >= %(since)s - interval '1 hour' and occurred_at < %(until)s
+    group by correlation_id, model
+) as requests
+where took_ms >= 0
+group by model
+order by answers desc, model
+limit %(limit)s
+"""
+        params = {
+            "since": since,
+            "until": until,
+            "timeout": UPSTREAM_TIMEOUT,
+            "limit": SUMMARY_MAX_ROWS,
+        }
+        async with self.read_only_connection() as connection:
+            rows = await (await connection.execute(query, params)).fetchall()
+        return {"rows": rows}
 
     async def last_used(self, kids: Sequence[str]) -> dict[str, datetime]:
         """When each of `kids` last served a proxy call: the occurred_at of its latest proxy
@@ -619,7 +708,7 @@ cross join lateral (
     ) -> dict[str, Any]:
         """Proxy outcomes per bucket: requests, successes and tokens, counted as summary()
         counts them. With `group_by`, one series per leading key instead (fold_series);
-        like summary(), a grouped read leaves out outcomes that have no such key."""
+        unlike summary(), a grouped read leaves out outcomes that have no such key."""
         filter_where, params = _filter_sql({"kid": kid, "owner": owner})
         where = ["event_kind = 'proxy_usage'", "phase = 'outcome'", *filter_where]
         select = (

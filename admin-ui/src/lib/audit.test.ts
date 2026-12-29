@@ -1,11 +1,13 @@
 import { describe, expect, it } from "vitest"
 
+import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
 import {
   eventFields,
   eventOutcome,
   eventSummary,
   isFailedProxyOutcome,
+  noEventsNote,
 } from "@/lib/audit"
 
 function event(overrides: Partial<AuditEvent>): AuditEvent {
@@ -123,9 +125,10 @@ describe("eventFields", () => {
     expect(names).toEqual(expect.arrayContaining(["actor.kind", "actor.id"]))
   })
 
-  it("offers kid, owner, team and actor id as filters, and shows empty values as missing", () => {
+  it("offers the request number, kid, owner, team and actor id as filters, and shows empty values as missing", () => {
     const fields = eventFields(
       event({
+        correlation_id: "r-1",
         kid: "k-1",
         owner: "",
         http_status: 429,
@@ -138,6 +141,11 @@ describe("eventFields", () => {
     const byName = Object.fromEntries(
       fields.map((field) => [field.name, field])
     )
+    expect(byName.correlation_id).toEqual({
+      name: "correlation_id",
+      value: "r-1",
+      filter: "correlation_id",
+    })
     expect(byName.kid).toEqual({ name: "kid", value: "k-1", filter: "kid" })
     expect(byName.owner.value).toBeNull()
     expect(byName["actor.id"]).toEqual({
@@ -151,6 +159,28 @@ describe("eventFields", () => {
     expect(byName.changes.value).toBe('{"offered":[true,false]}')
     expect(
       fields.filter((field) => field.filter).map((field) => field.filter)
-    ).toEqual(["kid", "owner", "team", "actor_id"])
+    ).toEqual(["correlation_id", "kid", "owner", "team", "actor_id"])
+  })
+})
+
+describe("noEventsNote", () => {
+  it("says why a request number may have no events", () => {
+    expect(
+      noEventsNote({ ...EMPTY_AUDIT_FILTERS, correlation_id: "r-1" })
+    ).toBe(
+      "이 기간에 기록이 없는 요청 번호 · 방금 보낸 요청은 1분쯤 뒤에 나옴 · 오래된 요청이면 기간을 넓히세요"
+    )
+  })
+
+  it("says nothing of the number when there is none, or when another filter may have left its events out", () => {
+    expect(noEventsNote(EMPTY_AUDIT_FILTERS)).toBeNull()
+    expect(noEventsNote({ ...EMPTY_AUDIT_FILTERS, kid: "k-1" })).toBeNull()
+    expect(
+      noEventsNote({
+        ...EMPTY_AUDIT_FILTERS,
+        correlation_id: "r-1",
+        kid: "k-1",
+      })
+    ).toBeNull()
   })
 })

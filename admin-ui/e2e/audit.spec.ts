@@ -22,7 +22,13 @@ import type {
 import { ianaTimeZone } from "../src/lib/time-zone.ts"
 import { psql } from "./infra.ts"
 import { PG_APP_ROLE } from "./lane.ts"
-import { BEYOND_SPEC_PERIODS_MINUTES, modelEventSql, SEED } from "./seed.ts"
+import {
+  attemptId,
+  BEYOND_SPEC_PERIODS_MINUTES,
+  modelEventSql,
+  proxyOutcomesSql,
+  SEED,
+} from "./seed.ts"
 import {
   apiPost,
   apiSignIn,
@@ -127,9 +133,11 @@ function fileTime(iso: string): string {
   return iso.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z")
 }
 
-/** A summary row as its CSV line. */
+/** A summary row as its CSV line: a group without a name has an empty key. */
 function summaryLine(row: UsageSummary["rows"][number]): string[] {
-  return [row.key, row.requests, row.successes, row.total_tokens].map(String)
+  return [row.key ?? "", row.requests, row.successes, row.total_tokens].map(
+    String
+  )
 }
 
 /** A Date as an `<input type="datetime-local">` value, in local time — the browser and
@@ -333,6 +341,75 @@ test("the audit search filters by actor: alice's admin_ui events only", async ({
   expect(filteredParams.get("kid")).toBe(SEED.kid)
   expect(filteredParams.get("actor_kind")).toBe("admin_ui")
   expect(filteredParams.get("actor_id")).toBe("alice")
+})
+
+test("a request number finds the request's two events and no other's, by hand and from an event's detail", async ({
+  page,
+  lane,
+  traffic,
+}) => {
+  const kid = uniqueName("numbered")
+  const [wanted, other] = [uniqueName("request"), uniqueName("request")]
+  psql(
+    lane.pgContainer,
+    proxyOutcomesSql(
+      [wanted, other].map((id) => ({
+        id,
+        kid,
+        owner: "numbered-owner",
+        result: "success",
+        agoMinutes: BEYOND_SPEC_PERIODS_MINUTES,
+        tookSeconds: 2,
+      }))
+    ),
+    PG_APP_ROLE
+  )
+  const filterBy = async (label: string, value: string) => {
+    await page.getByRole("button", { name: `${label} 필터 추가` }).click()
+    await page.getByLabel(label, { exact: true }).fill(value)
+    await page.getByRole("button", { name: "적용" }).click()
+  }
+  const count = page.getByTestId("audit-row-count")
+  const results = page.getByRole("status").filter({ has: count })
+  const ids = () =>
+    page
+      .locator("tr[data-entry-id]")
+      .evaluateAll((rows) =>
+        rows.map((row) => row.getAttribute("data-entry-id"))
+      )
+
+  await signIn(page, lane, "alice", "#/audit")
+  await expect(count).toHaveText(String(ROWS_LAST_DAY))
+  // Not in the last day: the screen says what else the number may be.
+  await filterBy("요청 번호", wanted)
+  await expect(results).toHaveText(
+    "0건 · 이 기간에 기록이 없는 요청 번호 · 방금 보낸 요청은 1분쯤 뒤에 나옴 · 오래된 요청이면 기간을 넓히세요"
+  )
+  await page.getByRole("button", { name: "최근 30일" }).click()
+  await expect(results).toHaveText("2건")
+  expect(await ids()).toEqual([wanted, attemptId(wanted)])
+  await expect(page.getByTestId("histogram-total")).toHaveText("2")
+  const file = await exportCsv(page)
+  const id = file.rows[0].indexOf("stream_entry_id")
+  expect(file.rows.slice(1).map((row) => row[id])).toEqual([
+    wanted,
+    attemptId(wanted),
+  ])
+
+  // From the other request's outcome, among all four events of the key.
+  await page.getByRole("button", { name: "요청 번호 필터 제거" }).click()
+  await filterBy("키", kid)
+  await expect(results).toHaveText("4건")
+  await page.locator(`[data-row-trigger="${other}"]`).click()
+  await page
+    .getByRole("button", { name: "correlation_id 이 값으로 필터" })
+    .click()
+  await expect(results).toHaveText("2건")
+  await expect(results).toBeFocused()
+  expect(await ids()).toEqual([other, attemptId(other)])
+  const params = sentTo(traffic, AUDIT_PATH).at(-1)!
+  expect(params.get("correlation_id")).toBe(other)
+  expect(params.get("kid")).toBe(kid)
 })
 
 test("a model change, copied from the stream, is found by kind, action and actor, and says what changed", async ({
@@ -676,19 +753,24 @@ test("CSV 내보내기 downloads the usage summary on screen: every row, by the 
     ...byKid.rows.map(summaryLine),
   ])
 
-  const read = page.waitForResponse((response) => {
-    const url = new URL(response.url())
-    return (
-      url.pathname === USAGE_SUMMARY_PATH &&
-      url.searchParams.get("by") === "owner"
-    )
-  })
-  await page.getByRole("radio", { name: "소유자별" }).check()
-  const byOwner = (await (await read).json()) as UsageSummary
-  file = await exportCsv(page)
-  expect(file.name).toMatch(/^lag-usage-by-owner_/)
-  expect(file.rows.slice(1)).toEqual(byOwner.rows.map(summaryLine))
-  expect(file.rows.slice(1).map((row) => row[0])).toEqual(
-    expect.arrayContaining([SEED.owner, SEED.otherOwner])
-  )
+  // The seeded requests name a team, and no project or model.
+  for (const [choice, by, keys] of [
+    ["소유자별", "owner", [SEED.owner, SEED.otherOwner]],
+    ["팀별", "team", ["seed-team"]],
+    ["프로젝트별", "project", [""]],
+    ["모델별", "model", [""]],
+  ] as const) {
+    const read = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return (
+        url.pathname === USAGE_SUMMARY_PATH && url.searchParams.get("by") === by
+      )
+    })
+    await page.getByRole("radio", { name: choice }).check()
+    const summary = (await (await read).json()) as UsageSummary
+    file = await exportCsv(page)
+    expect(file.name).toMatch(new RegExp(`^lag-usage-by-${by}_`))
+    expect(file.rows.slice(1)).toEqual(summary.rows.map(summaryLine))
+    expect(file.rows.slice(1).map((row) => row[0])).toEqual(keys)
+  }
 })

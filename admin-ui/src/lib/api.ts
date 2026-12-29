@@ -24,6 +24,7 @@ import type {
   SummaryBy,
   UsageBucket,
   UsageKeySeries,
+  UsageLatency,
   UsageSummary,
   UsageTimeseries,
 } from "@/lib/api-types"
@@ -43,6 +44,7 @@ import {
   MODELS_RESUME_PATH,
   MODELS_STOP_PATH,
   SESSION_PATH,
+  USAGE_LATENCY_PATH,
   USAGE_SUMMARY_EXPORT_PATH,
   USAGE_SUMMARY_PATH,
   USAGE_TIMESERIES_PATH,
@@ -407,6 +409,7 @@ export type AuditFilters = {
   team: string
   actor_kind: string
   actor_id: string
+  correlation_id: string
 }
 
 export const EMPTY_AUDIT_FILTERS: AuditFilters = {
@@ -417,6 +420,7 @@ export const EMPTY_AUDIT_FILTERS: AuditFilters = {
   team: "",
   actor_kind: "",
   actor_id: "",
+  correlation_id: "",
 }
 
 function setFilters(params: URLSearchParams, filters: AuditFilters) {
@@ -467,7 +471,7 @@ export function usageSummaryExportUrl(period: Period, by: SummaryBy): string {
   return `${USAGE_SUMMARY_EXPORT_PATH}?${usageSummaryParams(period, by)}`
 }
 
-/** A chart read: the period, the bucket and the zone the buckets are aligned in. */
+/** A trend read: the period, the bucket and the zone the buckets are aligned in. */
 export function bucketParams(
   period: Period,
   bucket: UsageBucket | HistogramBucket,
@@ -661,6 +665,10 @@ export class ApiClient {
       "GET",
       `${USAGE_SUMMARY_PATH}?${usageSummaryParams(period, by)}`
     )
+  }
+
+  usageLatency(period: Period): Promise<UsageLatency> {
+    return this.send("GET", `${USAGE_LATENCY_PATH}?${periodParams(period)}`)
   }
 
   usageTimeseries(

@@ -39,6 +39,15 @@ export function eventSummary(event: AuditEvent): string {
   return detail ? `${what} · ${detail}` : what
 }
 
+/** Why a search by a request number alone found nothing; null for any other search. Another
+ * filter beside it may be what left the request's events out. */
+export function noEventsNote(filters: AuditFilters): string | null {
+  const set = Object.entries(filters).filter(([, value]) => value !== "")
+  return set.length === 1 && set[0][0] === "correlation_id"
+    ? "이 기간에 기록이 없는 요청 번호 · 방금 보낸 요청은 1분쯤 뒤에 나옴 · 오래된 요청이면 기간을 넓히세요"
+    : null
+}
+
 export type EventField = {
   // The backend's own field name; the actor's two parts as actor.kind and actor.id.
   name: string
@@ -58,7 +67,11 @@ export function eventFields(event: AuditEvent): EventField[] {
     { name: "event_kind", value: event.event_kind },
     { name: "phase", value: text(event.phase) },
     { name: "occurred_at", value: event.occurred_at },
-    { name: "correlation_id", value: text(event.correlation_id) },
+    {
+      name: "correlation_id",
+      value: text(event.correlation_id),
+      filter: "correlation_id",
+    },
     { name: "route", value: text(event.route) },
     { name: "kid", value: text(event.kid), filter: "kid" },
     { name: "owner", value: text(event.owner), filter: "owner" },

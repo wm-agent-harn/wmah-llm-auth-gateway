@@ -274,6 +274,7 @@ describe("CSV export links", () => {
       event_kind: "proxy_usage",
       owner: " 김민지 ",
       kid: " ",
+      correlation_id: " r-1 ",
     }
     const url = new URL(auditExportUrl(period, filters), base)
     const search = auditSearchParams(period, filters, {
@@ -286,18 +287,22 @@ describe("CSV export links", () => {
     expect(url.pathname).toBe(AUDIT_EXPORT_PATH)
     expect([...url.searchParams]).toEqual([...search])
     expect(url.searchParams.get("owner")).toBe("김민지")
+    expect(url.searchParams.get("correlation_id")).toBe("r-1")
     expect(url.searchParams.has("kid")).toBe(false)
   })
 
-  it("a usage export asks for the summary's period and grouping", () => {
-    const url = new URL(usageSummaryExportUrl(period, "owner"), base)
+  it.each(["kid", "owner", "team", "project", "model"] as const)(
+    "a usage export asks for the summary's period and grouping: %s",
+    (by) => {
+      const url = new URL(usageSummaryExportUrl(period, by), base)
 
-    expect(url.pathname).toBe(USAGE_SUMMARY_EXPORT_PATH)
-    expect([...url.searchParams.keys()]).toEqual(["since", "until", "by"])
-    expect(url.searchParams.get("since")).toBe(localInputToIso(period.since))
-    expect(url.searchParams.get("until")).toBe(localInputToIso(period.until))
-    expect(url.searchParams.get("by")).toBe("owner")
-  })
+      expect(url.pathname).toBe(USAGE_SUMMARY_EXPORT_PATH)
+      expect([...url.searchParams.keys()]).toEqual(["since", "until", "by"])
+      expect(url.searchParams.get("since")).toBe(localInputToIso(period.since))
+      expect(url.searchParams.get("until")).toBe(localInputToIso(period.until))
+      expect(url.searchParams.get("by")).toBe(by)
+    }
+  )
 
   it("a period with an end missing makes no link at all", () => {
     expect(() =>

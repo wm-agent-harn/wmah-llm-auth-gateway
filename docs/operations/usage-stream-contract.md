@@ -30,7 +30,7 @@
 
 | 필드 | 설명 |
 |---|---|
-| `phase` | proxy 처리 단계 (proxy 이벤트는 phase 필수 — `usage.py:74-75`) |
+| `phase` | proxy 처리 단계 (proxy 이벤트는 phase 필수 — `usage.py:74-75`). 한 요청의 `attempt`와 `outcome`은 `correlation_id`와 `model`이 같고, 관리 앱의 응답 시간은 둘의 `occurred_at` 차이다(#129) |
 | `event_type` | **legacy alias** — `phase`와 동일 값 복제 |
 
 ### optional 18 — 값이 있을 때만 존재

@@ -81,6 +81,7 @@ def _use_cookie(client, value: str) -> None:
         ("GET", "/api/audit"),
         ("GET", "/api/audit/histogram"),
         ("GET", "/api/usage/summary"),
+        ("GET", "/api/usage/latency"),
         ("GET", "/api/usage/timeseries"),
         ("GET", "/api/not-a-route"),
     ],

@@ -19,7 +19,7 @@ import { formatTimestamp } from "@/lib/format"
 import { EVENT_KIND_LABELS, labelOf } from "@/lib/labels"
 
 /** One audit event, opened from its row: every field under the backend's own name, a way
- * to search by kid, owner, team or actor id, and the event as JSON. */
+ * to search by request number, kid, owner, team or actor id, and the event as JSON. */
 export function AuditEventDrawer({
   open,
   event,

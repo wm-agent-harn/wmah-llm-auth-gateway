@@ -185,6 +185,7 @@ async def list_usage(
     owner: Annotated[str | None, Query(min_length=1)] = None,
     team: Annotated[str | None, Query(min_length=1)] = None,
     project: Annotated[str | None, Query()] = None,
+    correlation_id: Annotated[str | None, Query(min_length=1)] = None,
 ) -> dict[str, object]:
     events = await usage_store.query(
         limit=limit,
@@ -194,5 +195,6 @@ async def list_usage(
         owner=owner,
         team=team,
         project=project,
+        correlation_id=correlation_id,
     )
     return {"events": events}

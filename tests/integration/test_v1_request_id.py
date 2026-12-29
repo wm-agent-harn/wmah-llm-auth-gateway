@@ -9,9 +9,17 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from redis import Redis
 
 from llm_auth_gateway.provider import CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE
-from tests.conftest import chat_payload, gateway_headers, issue_gateway_secret, usage_events
+from llm_auth_gateway.usage import QUERY_BATCH_SIZE, UsageEvent, UsageEventPhase
+from tests.conftest import (
+    admin_headers,
+    chat_payload,
+    gateway_headers,
+    issue_gateway_secret,
+    usage_events,
+)
 
 
 PROXY_ROUTES = [
@@ -36,6 +44,32 @@ def test_a_proxied_success_carries_the_id_sent_upstream_and_filed_in_the_ledger(
     filed = [event for event in usage_events(client) if event["route"] == route]
     assert [event["event_type"] for event in filed] == ["attempt", "outcome"]
     assert {event["correlation_id"] for event in filed} == {request_id}
+
+
+def test_the_header_finds_the_request_in_admin_usage(app_client, raw_redis: Redis) -> None:
+    client, _upstream, _settings = app_client
+    headers = gateway_headers(issue_gateway_secret(client)["secret"])
+    asked, _later = (
+        client.post(CHAT_COMPLETIONS_ROUTE, headers=headers, json=chat_payload()) for _ in range(2)
+    )
+    # More events after it than one read of the stream takes.
+    other = UsageEvent(
+        correlation_id="other", route=CHAT_COMPLETIONS_ROUTE, phase=UsageEventPhase.ATTEMPT
+    )
+    pipeline = raw_redis.pipeline(transaction=False)
+    for _ in range(QUERY_BATCH_SIZE + 1):
+        pipeline.xadd(client.app.state.usage_store.stream_key, other.to_redis_fields())
+    pipeline.execute()
+    request_id = asked.headers["x-request-id"]
+
+    def found(**params: object) -> list[tuple[str, str]]:
+        response = client.get("/admin/usage", headers=admin_headers(), params=params)
+        assert response.status_code == 200, response.text
+        return [(event["phase"], event["correlation_id"]) for event in response.json()["events"]]
+
+    both = [("attempt", request_id), ("outcome", request_id)]
+    assert found(correlation_id=request_id) == found(correlation_id=request_id, limit=2) == both
+    assert found(correlation_id="no-such-request") == []
 
 
 @pytest.mark.parametrize(("route", "payload"), PROXY_ROUTES)

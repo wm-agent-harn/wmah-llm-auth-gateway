@@ -112,6 +112,11 @@ export function formatAverage(value: number): string {
   return AVERAGE_FORMAT.format(value)
 }
 
+/** Milliseconds as seconds, e.g. "2.9초", "65초". */
+export function formatSeconds(ms: number): string {
+  return `${formatAverage(ms / MS_PER_SECOND)}초`
+}
+
 /** A large number in as few digits as it can be told by: 2,950,000 is "295만". */
 export function formatShort(value: number): string {
   return SHORT_FORMAT.format(value)

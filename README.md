@@ -150,6 +150,8 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 - **`KIND`를 빠뜨리면 동작하는 것처럼 보입니다.** OpenAI 호환 서비스로 보고 부르는데, Claude API에도 시험용 호환 경로가 있어
   답이 오기 때문입니다. 그 답에는 대화를 이어 갈 추론이 없고, `reasoning_effort`와 캐시도 듣지 않습니다. 모델을 더한 뒤 그
   모델로 `POST /v1/responses`를 불러 `400 responses_unsupported`가 오면 맞게 연결된 것입니다.
+- **key**: workspace 하나에 묶인 API key를 씁니다. 조직 범위의 key는 요청마다 workspace를 헤더로 적어야 하는데 게이트웨이는 그
+  헤더를 보내지 않으므로, 모든 요청이 Provider의 400이 됩니다.
 - **시간**: `LAG_UPSTREAM_TIMEOUT_SECONDS`를 600초보다 조금 짧게 잡습니다. 30초면 추론이 긴 답이 `504`로 끊깁니다. 요청에 최대
   출력이 없을 때의 상한인 21,333 토큰을 다 쓰는 데 600초쯤 걸리고(초당 약 35 토큰으로 본 값), OpenAI SDK도 기본으로 600초를
   기다립니다. 게이트웨이가 더 오래 기다리면 호출자가 먼저 포기하고 같은 요청을 다시 보냅니다. 게이트웨이 앞의 프록시는
@@ -178,7 +180,7 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 | `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. 선택 body `{"ttl_days": N}`으로 새 key의 기간을 정하며, 생략하면 기존 key의 기간을 물려받습니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
-| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project` exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
+| `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project`, `correlation_id`([요청 번호](#x-request-id와-재시도)) exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
 | `GET`·`POST /admin/models`, `POST /admin/models/edit`·`/stop`·`/resume`, `GET /admin/models/export`, `POST /admin/models/import` | admin bearer | 호출자에게 제공할 모델의 목록, 추가, 수정, 중지, 다시 제공, 내보내기, 가져오기입니다. [모델 관리](#모델-관리) 참조 |
 | `POST /v1/chat/completions` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 chat completions 프록시입니다. 요청은 body의 `model`에 적힌 모델의 Provider 한 곳으로만 가고, 제공하지 않는 모델이면 어디에도 보내지 않고 `404 model_not_found`로 답합니다. OpenAI 호환 Provider에는 body를 그대로 보냅니다. 바꾸는 것은 `model`(그 Provider가 아는 이름으로)과, 대화에 Claude의 답이 있을 때 거기 붙은 게이트웨이의 `reasoning_details` 항목을 빼는 것뿐입니다. Claude 모델이면 요청과 답을 Claude API의 형식과 서로 바꿉니다([Claude 모델을 부를 때](#claude-모델을-부를-때)). Provider의 상태 코드와 body, 그리고 `retry-after`·`retry-after-ms` 헤더만 전달합니다. body의 문자열 값과 JSON 객체의 필드 이름에 게이트웨이 자신의 비밀값(연결된 모든 Provider의 key, admin token, pepper, `lag_sk_`·`lag_cs_`·`lag_tp_` 모양의 값)이 들어 있으면 그 부분만 `[REDACTED]`로 가리고, 나머지는 바꾸지 않습니다. 단, Provider의 401·402·403은 게이트웨이의 자격 증명, 결제, 접근이 거부된 것이므로 전달하지 않고 `502 upstream_auth_error`로 답합니다. |
 | `POST /v1/responses` | `Authorization: Bearer <gateway-issued-secret>` | OpenAI 호환 비스트리밍 Responses API 프록시입니다. chat completions와 동일한 인증/감사/오류 계약을 따르며, usage 이벤트는 `action=responses`로 기록됩니다. Claude 모델은 이 경로로 부를 수 없습니다(`400 responses_unsupported`). |
@@ -342,10 +344,21 @@ Provider가 직접 낸 오류(너무 긴 입력의 400, 한도 초과 429 등)�
 ### `x-request-id`와 재시도
 
 - **`x-request-id`**: 모든 `/v1/*` 응답(성공·오류·404·failover 503)에 붙습니다. 오류 body의 `correlation_id`,
-  게이트웨이가 Provider에 보낸 `X-Request-ID`, `/admin/usage` usage 이벤트의 `correlation_id`와 같은
-  값이므로 문의할 때 이 값 하나면 운영자가 그 요청을 찾습니다. OpenAI Python SDK에서는 결과의
+  게이트웨이가 Provider에 보낸 `X-Request-ID`, 그 요청이 남긴 usage 이벤트의 `correlation_id`와 같은
+  값이므로 문의할 때는 이 값 하나를 알려 주세요. OpenAI Python SDK에서는 결과의
   `_request_id`, 예외의 `request_id`입니다. 클라이언트가 보낸 `X-Request-ID`는 쓰지 않고, Provider가 붙인
   자기 request id도 전달하지 않습니다.
+- **운영자가 이 값으로 요청 찾기**: [관리 앱](#관리-앱)의 감사 화면에서 「요청 번호」로 거릅니다. 기간은 여기서도
+  필수이고, 방금 보낸 요청은 1분쯤 뒤에 나옵니다. stream에 남은 최근 7일은 `/admin/usage`로 바로 찾습니다.
+  한 요청의 이벤트는 `attempt`와 `outcome` 둘이라, `limit=2`면 둘을 찾은 자리에서 읽기를 멈춥니다.
+  `LAG_URL`과 `LAG_ADMIN_TOKEN`은 [`curl`로 관리하기](#curl로-관리하기)와 같습니다.
+
+  ```bash
+  curl -sS "$LAG_URL/admin/usage?correlation_id=<x-request-id>&limit=2" -H "Authorization: Bearer $LAG_ADMIN_TOKEN"
+  ```
+
+  번호가 맞아도 이벤트가 없는 응답이 있습니다: `invalid_request_body`, 404 `not_found`, `method_not_allowed`, 성공한
+  `GET /v1/models`. `internal_error`와 Redis 전환 중의 `redis_unavailable`은 이벤트가 일부만 남거나 없습니다.
 - **재시도**: 게이트웨이는 재시도하지 않습니다(자동 retry는 범위 밖). Provider 응답 헤더 중 `retry-after`와
   `retry-after-ms` **두 개만**, 값이 0 이상 정수(초·밀리초)이거나 `retry-after`가 IMF-fixdate 형식
   HTTP-date일 때 그대로 전달하고, 그 밖의 값과 다른 헤더는 버립니다. `x-ratelimit-*`도 전달하지 않습니다
@@ -470,8 +483,9 @@ Claude가 들어주지 못하는 필드나 값은 보내지 않고 `400 unsuppor
 | 메시지의 `content` | 글만. 이미지, 음성, 파일은 받지 않습니다 |
 | 그 밖의 모든 필드(`seed`, `top_logprobs`, `functions`, user와 system 메시지의 `name` 등) | 없음 |
 
-**`json_schema`의 schema**는 고치지 않고 그대로 보냅니다. 아래에 어긋나면 어느 Claude 모델이든 Provider의 400입니다.
-`strict: true`인 도구의 `parameters`도 같습니다.
+**`json_schema`의 schema**에서 게이트웨이가 바꾸는 것은 하나입니다: `json_schema`에 `description`이 있으면 그 글을 schema의
+`description`으로, 이미 있으면 그 앞에 붙여 보냅니다. 나머지는 그대로 가므로, 아래에 어긋나면 어느 Claude 모델이든 Provider의
+400입니다. `strict: true`인 도구의 `parameters`도 같습니다.
 
 - 모든 객체에 `"additionalProperties": false`가 있어야 합니다.
 - OpenAI의 strict에서는 되지만 여기서는 안 됩니다: 숫자의 범위(`minimum`, `maximum`, `multipleOf`), 배열의
@@ -791,7 +805,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 | 항목 | 내용 |
 |---|---|
 | 진입점 | `wmah-lag-admin`(extra `admin`: `uv run --extra admin wmah-lag-admin`). `admin-ui/` 빌드를 `LAG_ADMIN_UI_DIST`에서 읽어 같은 origin의 `/`로 서빙하고, API는 `/auth/*`·`/api/*`입니다 |
-| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 추가·수정·중지·다시 제공·내보내기·가져오기([모델 관리](#모델-관리)) |
+| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 그 추이, 모델별 응답 시간, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 추가·수정·중지·다시 제공·내보내기·가져오기([모델 관리](#모델-관리)) |
 | 위치 | `127.0.0.1`에만 바인드하며 설정으로 바꿀 수 없습니다(`admin_app/settings.py` `BIND_HOST`). 같은 호스트의 nginx가 유일한 입구이고, `Host`가 `127.0.0.1:<LAG_ADMIN_PORT>`나 `localhost:<LAG_ADMIN_PORT>`가 아닌 요청은 `400 host_not_allowed`로 거부합니다. 공개 포트·TLS는 `wmah-infra` 배포 런북 소관입니다 |
 | 인증 | 운영자 목록 `LAG_ADMIN_OPERATORS`(scrypt) · Redis 서버측 세션(`{prefix}:admin:session:*`, 기본 1시간, 쿠키 `__Host-lag_admin_session`) · 상태 변경 요청은 세션의 CSRF 토큰을 `x-csrf-token` 헤더로 보내야 합니다 · 로그인 실패는 **운영자별로만** 셉니다 |
 | 프록시 헤더 | `X-Forwarded-For`를 보지 않습니다. 진입점이 `proxy_headers=False`를 코드로 고정합니다(`admin_app/main.py`). 실제 클라이언트 주소가 이 호스트에 오지 않기 때문입니다 — [per-IP 락아웃 미성립](#개발자-콘솔의-의도적-트레이드오프) 참조 |
@@ -803,23 +817,26 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 
 | 경로 | 추가 파라미터 | 응답 |
 |---|---|---|
-| `/api/audit` | `event_kind`·`action`·`kid`·`owner`·`team`·`actor_kind`·`actor_id`(정확히 일치), `limit`(1~200), `cursor` | `{"events": [...], "next_cursor"}` 최신순 |
+| `/api/audit` | `event_kind`·`action`·`kid`·`owner`·`team`·`actor_kind`·`actor_id`·`correlation_id`(정확히 일치), `limit`(1~200), `cursor` | `{"events": [...], "next_cursor"}` 최신순 |
 | `/api/audit/histogram` | `bucket=hour\|6h\|day`, `tz=<IANA>`, `/api/audit`와 같은 필터 | `{"bucket", "tz", "points": [{"start", "count"}]}` |
-| `/api/usage/summary` | `by=kid\|owner` | `{"by", "rows": [{"key", "requests", "successes", "total_tokens"}]}` |
+| `/api/usage/summary` | `by=kid\|owner\|team\|project\|model`(기본 `kid`) | `{"by", "rows": [{"key", "requests", "successes", "total_tokens"}], "other": {"requests", "successes", "total_tokens", "folded"} 또는 null, "total": {"requests", "successes", "total_tokens"}}` |
+| `/api/usage/latency` | 없음 | `{"rows": [{"model", "answers", "p50_ms", "p95_ms"}]}` |
 | `/api/usage/timeseries` | `bucket=hour\|day`, `tz=<IANA>`, 선택 `kid`·`owner` | `{"bucket", "tz", "points": [{"start", "requests", "successes", "total_tokens"}]}` |
 | `/api/usage/timeseries?group_by=kid` | 위와 같고 `top`(1~10, 기본 3) | `{"bucket", "tz", "group_by", "top", "series": [{"key", "other": false, "points"}, …, {"key": null, "other": true, "folded", "points"}]}` |
 | `/api/audit/export` | `/api/audit`와 같은 필터(`limit`·`cursor`는 없음) | CSV 파일: 그 기간과 필터의 **모든 행**, `/api/audit`의 모든 열과 순서 |
-| `/api/usage/summary/export` | `by=kid\|owner` | CSV 파일: `/api/usage/summary`의 **모든 행**(200행 제한 없음) |
+| `/api/usage/summary/export` | `/api/usage/summary`와 같은 `by` | CSV 파일: `/api/usage/summary`의 **모든 행**(200행 제한 없음) |
 
-- 두 차트 조회(`histogram`, `timeseries`)는 구간을 **운영자의 시간대**(`tz`)에 맞춥니다 — `hour`·`day`는 그 시간대의 정시·자정(`date_trunc(…, tz)`), `6h`는 `since`가 속한 날의 현지 자정부터 6시간씩(`date_bin`)입니다. `start`는 그 시간대의 오프셋을 단 ISO 시각입니다.
-- 두 차트 조회는 합쳐서 동시에 8개(`CHART_READS_MAX`)까지 PostgreSQL 에 보냅니다. 관리 UI 한 화면은 한 번에 많아야 2개(사용량 화면의 추이와 key별 추이)를 보내므로 네 화면 몫입니다. 넘는 조회는 자리가 날 때까지 1초(`CHART_READ_WAIT_SECONDS`) 기다리고, 그래도 없으면 연결을 열지 않고 `503 audit_reads_busy`입니다 — UI 는 잠시 후 다시 조회하라고 안내합니다. 표 조회(`/api/audit`·`/api/usage/summary`)는 이 상한을 받지 않습니다.
+- **합계가 전체와 맞습니다.** `summary`의 `rows`는 요청이 많은 순(같으면 이름순) 이름 200개까지이고, 나머지는 `other` 하나로 합쳐 몇 개인지(`folded`) 적습니다. 묶는 값이 빈 요청은 순위와 상관없이 언제나 `key: null`인 제 줄을 갖습니다. 모델별에서는 key가 거절된 요청도 이 줄에 듭니다. key 없이 아무 모델 이름이나 적어 보내 실제 모델을 200위 밖으로 밀어낼 수 없게 하려는 것입니다. `total`은 `rows`와 `other`를 더한 값이며, 그 기간의 `outcome`을 묶지 않고 센 것과 같습니다. 요청 수에는 key가 거절된 요청(`auth_failure`)도 듭니다. 프로젝트별은 이름만 보므로, 팀이 달라도 프로젝트 이름이 같으면 한 줄입니다.
+- **응답 시간**(`latency`)은 한 요청의 `attempt`와 `outcome` 사이의 시간이고, 모델마다 중앙값과 95퍼센타일을 밀리초로 줍니다. Provider가 400 미만으로 답했거나 시간 초과인 요청만 셉니다. 401 같은 거절은 빨라서, 넣으면 모델이 빨라 보입니다. 많이 답한 순으로 모델 200개까지입니다. `summary`와 따로 읽으므로 이 조회가 실패해도 표는 나옵니다.
+- 두 추이 차트(`histogram`, `timeseries`)는 구간을 **운영자의 시간대**(`tz`)에 맞춥니다 — `hour`·`day`는 그 시간대의 정시·자정(`date_trunc(…, tz)`), `6h`는 `since`가 속한 날의 현지 자정부터 6시간씩(`date_bin`)입니다. `start`는 그 시간대의 오프셋을 단 ISO 시각입니다.
+- 차트 조회 셋(`histogram`, `timeseries`, `latency`)은 합쳐서 동시에 8개(`CHART_READS_MAX`)까지 PostgreSQL 에 보냅니다. 관리 UI 한 화면은 한 번에 많아야 3개(사용량 화면의 추이, key별 추이, 모델별일 때의 응답 시간)를 보내므로 두 화면이 함께 보내도 자리가 남습니다. 다만 기간을 바꿔도 앞의 조회는 취소하지 않으므로, 끝날 때까지 자리를 차지합니다. 넘는 조회는 자리가 날 때까지 1초(`CHART_READ_WAIT_SECONDS`) 기다리고, 그래도 없으면 연결을 열지 않고 `503 audit_reads_busy`입니다 — UI 는 잠시 후 다시 조회하라고 안내합니다. 표 조회(`/api/audit`·`/api/usage/summary`)는 이 상한을 받지 않습니다.
 - 빈 구간도 0으로 돌려주므로 축이 끊기지 않습니다. 사용량은 `summary`와 같이 `proxy_usage`의 `outcome`만 세고, 토큰은 `provider_usage.total_tokens`가 0 이상 9223372036854775807(bigint 최댓값, `TOTAL_TOKENS_MAX`) 이하의 숫자일 때만 더합니다 — 숫자가 아니거나 음수이거나 bigint 를 넘는 값은 0으로 치고, 기간 합이 bigint 를 넘으면 그 최댓값에서 멈춥니다. provider 의 비정상 값 하나가 그 기간의 사용량 조회를 모두 500 으로 만들지 않게 하는 규칙이며 `summary`·`timeseries`가 같은 식을 씁니다.
-- `group_by=kid`는 기간 전체의 요청 수가 많은 kid `top`개를 그 순서대로(같으면 kid 의 DB collation 순 — 순위를 `summary`와 같은 규칙으로 SQL 이 매기므로, 상위 N 과 그 순서는 같은 기간의 `summary` 순서와 같습니다) 한 계열씩 주고, 나머지 kid는 모두 합친 계열 하나(`other: true`, 합친 kid 수 `folded`)로 줍니다. 나머지가 없으면 그 계열은 없습니다. `summary`처럼 kid가 없는 결과는 세지 않습니다 — 그래서 계열의 합은 묶지 않은 응답보다 작을 수 있습니다. 묶을 열은 코드의 고정 목록에서만 고릅니다.
+- `group_by=kid`는 기간 전체의 요청 수가 많은 kid `top`개를 그 순서대로(같으면 kid 의 DB collation 순 — 순위를 `summary`와 같은 규칙으로 SQL 이 매기므로, 상위 N 과 그 순서는 같은 기간의 `summary` 순서와 같습니다) 한 계열씩 주고, 나머지 kid는 모두 합친 계열 하나(`other: true`, 합친 kid 수 `folded`)로 줍니다. 그 계열의 `key: null`은 `summary`에서와 달리 나머지라는 뜻입니다. 나머지가 없으면 그 계열은 없습니다. `summary`와 달리 kid가 없는 결과는 세지 않습니다 — 그래서 계열의 합은 묶지 않은 응답보다 작을 수 있습니다. 묶을 열은 코드의 고정 목록에서만 고릅니다.
 - `tz`는 이 호스트의 tz 데이터베이스(없으면 `admin` extra 의 `tzdata`)에 있는 IANA 이름을 정확히 씁니다. Area/Location 이 없는 맨 이름도 받지만(`EST5EDT`·`PST8PDT`·`CST6CDT` 등. postgres:17 이미지의 tz 데이터베이스에는 이런 옛 이름이 하나도 없어서, PostgreSQL 은 `EST5EDT` 류를 POSIX 시간대 표기로 읽고 지금의 미국 DST 규칙을 씁니다 — 2007년 이후로는 IANA zone 과 같고 원장에는 그 전 행이 없습니다. `Japan` 처럼 어느 쪽으로도 읽지 못하는 이름은 아래 거부 규칙을 따릅니다), PostgreSQL 이 tz 데이터베이스보다 먼저 **시간대 약어**로 읽는 맨 이름은 받지 않습니다: `CET`·`EET`·`EST`·`GMT`·`HST`·`MET`·`MST`·`UCT`·`WET`·`Zulu`(`PG_ABBREVIATION_ZONES`, 이 호스트의 맨 이름 ∩ 기본 `timezone_abbreviations`의 `pg_timezone_abbrevs` — PG 통합 시험이 고정). 약어는 한 해 내내 오프셋 하나라, 예컨대 `CET`는 여름 하루의 시작이 이쪽 축과 한 시간 어긋납니다. `UTC`는 어느 쪽으로 읽어도 같아 받습니다.
 - 거부: 이 호스트의 tz 데이터베이스에 없는 이름과 위의 약어 맨 이름은 `400 invalid_timezone`입니다. 이 호스트에는 있지만 PostgreSQL 이 tz 데이터베이스로도 POSIX 표기로도 읽지 못하는 이름(예: postgres:17 의 `Japan`)도 `400 invalid_timezone`이지만, PostgreSQL 이 그 zone 을 읽을 때만 드러납니다 — zone 이 SQL 에 들어가는 `hour`·`day` 조회가 기간에 행을 하나라도 만날 때입니다. `6h`의 SQL 에는 zone 이 들어가지 않으므로(`date_bin`의 기준 시각을 이 호스트가 계산) `6h` 히스토그램은 이 호스트의 tz 데이터베이스만으로 답합니다. 그 밖에 구간이 744개(한 달치 시간)를 넘으면 `400 period_too_long_for_bucket`, 그 zone 에서 구간이 1년 이전이나 9999년 이후로 넘어가면(예: `since` 0001-01-01Z 를 America/New_York 로) `400 period_out_of_range`, 오프셋 없는 기간은 `400 period_needs_utc_offset`, 끝이 시작보다 앞서거나 같으면 `400 period_empty`, 없는 `bucket`은 `422`입니다.
-- **CSV 내보내기**(#95). 응답은 `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="lag-audit_<since>_<until>.csv"`(사용량은 `lag-usage-by-kid_…`·`lag-usage-by-owner_…`, 양 끝은 UTC 초 단위 `20261213T000000Z` — ASCII 만이라 RFC 6266 의 따옴표 이름 그대로)입니다. 파일은 UTF-8 BOM 으로 시작합니다 — 그래야 Excel 이 소유자·라벨의 한글을 UTF-8 로 읽습니다. 첫 줄은 API 의 필드 이름 그대로인 머리글(감사는 `audit_pg.EVENT_COLUMNS` 순서, 사용량은 `key,requests,successes,total_tokens`)이고, 행은 `csv` 모듈의 최소 따옴표(RFC 4180, CRLF)라 쉼표·따옴표·줄바꿈이 든 값도 그대로 돌아옵니다. 빈 값은 빈 칸, jsonb 열(`provider_usage`·`actor`·`changes`)은 압축 JSON 글, 숫자는 숫자입니다.
+- **CSV 내보내기**(#95). 응답은 `text/csv; charset=utf-8`, `Content-Disposition: attachment; filename="lag-audit_<since>_<until>.csv"`(사용량은 `lag-usage-by-<by>_…`, 양 끝은 UTC 초 단위 `20261213T000000Z` — ASCII 만이라 RFC 6266 의 따옴표 이름 그대로)입니다. 파일은 UTF-8 BOM 으로 시작합니다 — 그래야 Excel 이 소유자·라벨의 한글을 UTF-8 로 읽습니다. 첫 줄은 API 의 필드 이름 그대로인 머리글(감사는 `audit_pg.EVENT_COLUMNS` 순서, 사용량은 `key,requests,successes,total_tokens`)이고, 행은 `csv` 모듈의 최소 따옴표(RFC 4180, CRLF)라 쉼표·따옴표·줄바꿈이 든 값도 그대로 돌아옵니다. 빈 값은 빈 칸, jsonb 열(`provider_usage`·`actor`·`changes`)은 압축 JSON 글, 숫자는 숫자입니다.
 - **수식 무력화**: 글 칸(JSON 으로 바꾼 뒤 포함)이 `=`·`+`·`-`·`@`·탭·CR 로 시작하면 앞에 `'`를 붙입니다(`csv_export.neutralize_formula`). label·project·owner 는 사람이 입력한 값이라, 스프레드시트가 그 칸을 수식으로 실행하지 않고 글로 보이게 하려는 것입니다. 숫자 칸과 빈 칸은 건드리지 않습니다.
-- **조각 읽기**: 감사 내보내기는 `/api/audit`와 같은 SQL·필터·순서(`occurred_at desc, stream_entry_id desc`)와 같은 keyset 으로 1000행(`EXPORT_CHUNK_ROWS`)씩 읽고, 조각마다 새 읽기 전용 연결 하나에 문장 하나라 각 문장은 위 `statement_timeout` 안에 있고 느린 클라이언트가 받는 동안 열린 트랜잭션은 없습니다. 그래서 한 시점의 스냅샷은 아닙니다 — 페이지를 넘겨 받을 때처럼, 내보내는 동안 sink 가 이미 지나온 자리에 넣은 행은 빠집니다. 사용량 내보내기는 `summary`와 같은 집계를 행 제한 없이 한 문장으로 읽습니다(행이 키·소유자마다 하나라 작습니다).
+- **조각 읽기**: 감사 내보내기는 `/api/audit`와 같은 SQL·필터·순서(`occurred_at desc, stream_entry_id desc`)와 같은 keyset 으로 1000행(`EXPORT_CHUNK_ROWS`)씩 읽고, 조각마다 새 읽기 전용 연결 하나에 문장 하나라 각 문장은 위 `statement_timeout` 안에 있고 느린 클라이언트가 받는 동안 열린 트랜잭션은 없습니다. 그래서 한 시점의 스냅샷은 아닙니다 — 페이지를 넘겨 받을 때처럼, 내보내는 동안 sink 가 이미 지나온 자리에 넣은 행은 빠집니다. 사용량 내보내기는 `summary`와 같은 집계를 행 제한 없이 한 문장으로 읽습니다(행이 묶음마다 하나라 작습니다). 묶는 값이 빈 요청의 줄은 `key`가 빈 칸이고, 합계 줄은 없습니다.
 - **실패의 모습**: 첫 조각은 응답을 시작하기 전에 읽으므로, DB 에 닿지 못하거나 쓸 수 없으면 `503 audit_database_unavailable`, 시간 초과면 `504 audit_query_timeout`, 잘못된 파라미터면 `/api/audit`와 같은 `400`·`422` — 모두 JSON 입니다. 응답이 시작된 뒤(200 이 이미 나간 뒤) 다음 조각에서 DB 가 실패하면 서버는 `lag_admin_export_ended_early`를 남기고 연결을 끊습니다. 파일이 온전한 듯 깔끔하게 끝내지 않으므로, **내려받기가 실패하거나 끝나지 않은 것이 그 실패의 신호**입니다. 기간의 한쪽 끝이 UTC 로 1년 이전·9999년 이후가 되면(파일 이름을 지을 수 없음) `400 period_out_of_range`입니다.
 - **내보내기 상한**: 두 내보내기는 합쳐서 동시에 2개(`CSV_EXPORTS_MAX`)이고, 한 내보내기는 파일을 다 보낼 때까지 자리 하나를 잡습니다. 넘는 요청은 1초(`CSV_EXPORT_WAIT_SECONDS`) 기다린 뒤 `503 audit_reads_busy`입니다. 차트 조회의 자리와는 따로라 서로 막지 않습니다. UI 의 「CSV 내보내기」는 화면에 적용된 기간·필터·집계 기준(편집 중인 입력이 아님)으로 만든 일반 링크라 큰 파일도 브라우저가 디스크로 바로 받습니다 — 그래서 위 오류도 화면의 안내가 아니라 브라우저의 내려받기 실패로 보입니다.
 - **키 마지막 사용**(`GET /api/keys`): 키마다 `last_used_at`(ISO 시각 또는 `null`)과 응답 전체의 `last_used_available`(참/거짓)을 줍니다. 값은 그 kid 의 `proxy_usage` **outcome** 중 가장 최근 `occurred_at`이며, `result = 'auth_failure'`는 세지 않습니다 — 거부된 요청의 kid 는 요청이 **주장한** 것이라(`routers/openai.py`), 세면 kid 를 아는 누구나 키를 쓴 것처럼 보이게 할 수 있습니다. lifecycle 이벤트도 사용이 아닙니다. 목록(필터 적용 후)에 있는 kid 만 한 문장으로 묻습니다(kid 마다 `(kid, occurred_at)` 색인을 최신부터 읽다 첫 일치에서 멈추는 LATERAL). 키 목록은 감사 DB 를 최대 2초(`LAST_USED_WAIT_SECONDS`) 기다립니다. 넘기면 조회를 취소하고(psycopg 가 서버에도 문장 취소를 보냄), 넘기거나 DB 에 닿지 못하거나 쓸 수 없으면 `200`에 `last_used_available: false`, 모든 `last_used_at: null`로 답하며 `lag_admin_last_used_unavailable`를 남깁니다 — 화면은 이때 「기록 없음」이 아니라 「읽지 못함」으로 보입니다. Redis 오류는 지금처럼 `503 redis_unavailable`입니다. 한계 둘: 감사 DB 적재 주기(분 단위)만큼 늦을 수 있고, 감사 DB 가 생기기 전에만 쓴 키는 「기록 없음」으로 보입니다.
