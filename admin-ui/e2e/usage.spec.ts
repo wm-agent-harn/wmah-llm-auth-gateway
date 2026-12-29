@@ -468,6 +468,7 @@ test("a price typed on the models screen makes amounts of past use; what has non
         id: `${run}-1`,
         model: priced,
         tokens: 1_050_000,
+        tookSeconds: 65,
         usage: {
           prompt_tokens: 1_000_000,
           completion_tokens: 50_000,
@@ -571,6 +572,12 @@ test("a price typed on the models screen makes amounts of past use; what has non
   const cacheWrite = edit.getByLabel("캐시 쓰기 (선택)")
   await expect(cacheWrite).toHaveValue("")
   await expect(cacheWrite).toHaveAccessibleDescription(/그날 단가 1\.25/)
+  const correct = edit.getByRole("checkbox", {
+    name: "이미 적용된 가격 바로잡기",
+  })
+  await correct.check()
+  await expect(cacheWrite).toHaveValue("1.25")
+  await correct.uncheck()
   await cacheWrite.fill("1.50")
   await expect(cacheWrite).not.toHaveAccessibleDescription(/그날 단가/)
   await edit.getByRole("button", { name: "취소" }).click()
@@ -600,6 +607,10 @@ test("a price typed on the models screen makes amounts of past use; what has non
   expect(lines).toContain(`${priced},2,1,1050000,0,1,,0.98`)
   expect(lines).toContain(`${euro},1,1,2500000,0,0,4,`)
 
+  // With the widest cell of every column.
+  await expect(
+    table(page).locator(`tr[data-usage-key="${priced}"]`)
+  ).toContainText("95%는 65초 이내")
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 900 })
     expect(

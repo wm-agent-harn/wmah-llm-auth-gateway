@@ -149,7 +149,7 @@ export function ModelDialog({
   const known = prices.some(({ effective_from }) => effective_from === starts)
   // The one amount that may be left out: a new price, which starts out blank, would lose it
   // unnoticed.
-  const cacheWriteThen = price.cache_write_per_1m
+  const cacheWriteThen = price.cache_write_per_1m?.trim()
     ? undefined
     : priceOn(prices, starts)?.cache_write_per_1m
   let priceTitle = "새 가격 (선택)"
