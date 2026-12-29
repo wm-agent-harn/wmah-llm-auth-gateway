@@ -172,10 +172,10 @@ def test_a_kept_key_works_for_24_hours_and_then_stops_by_itself(api, stored) -> 
 
 def test_a_kept_key_that_expires_sooner_than_that_keeps_its_own_expiry(api, stored) -> None:
     old = api.issue()
-    own_expiry = _in(timedelta(seconds=1.5))
+    own_expiry = _in(timedelta(seconds=3))
     stored(old, expires_at=own_expiry)
 
-    # A lifetime of its own: the new key would carry the old one's second and a half over.
+    # A lifetime of its own: the new key would carry the old one's three seconds over.
     new = api.reissue(old, ttl_days=1, **KEEP)
 
     assert stored(old)["expires_at"] == own_expiry

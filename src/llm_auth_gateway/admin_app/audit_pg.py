@@ -2,7 +2,7 @@
 
 The Redis stream keeps seven days; wmah-data's sink copies it here, and after the trim this
 table is the only copy (wmah-data V003). Columns are the ones that migration defines and
-the sink promotes, and two it leaves in `raw` (RAW_EVENT_COLUMNS); empty values arrive as NULL.
+the sink promotes, and those it leaves in `raw` (RAW_EVENT_COLUMNS); empty values arrive as NULL.
 
 Every query is bounded by a period (`since` <= occurred_at < `until`), which the
 occurred_at indexes serve. A search by actor, owner or kind alone would scan the table. Two
