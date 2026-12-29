@@ -189,6 +189,27 @@ def test_an_outcome_names_the_provider_it_was_sent_to_and_reads_back() -> None:
     assert _normalize_event("1757289600000-1", fields)["provider"] is None
 
 
+@pytest.mark.parametrize(
+    ("kind", "action"),
+    [
+        (UsageEventKind.ADMIN_LIFECYCLE, "issue"),
+        (UsageEventKind.ADMIN_LIFECYCLE, "revoke"),
+        (UsageEventKind.CONSOLE_LIFECYCLE, "supersede"),
+    ],
+)
+def test_only_a_supersede_can_say_until_when_a_key_works(kind: UsageEventKind, action: str) -> None:
+    with pytest.raises(ValueError, match="only a supersede says until when a key works"):
+        UsageEvent(
+            event_kind=kind,
+            correlation_id="corr-admin-125",
+            route="/api/keys",
+            actor=ACTOR,
+            action=action,
+            status_after="active",
+            grace_until="2026-06-18T12:35:00+00:00",
+        )
+
+
 def test_only_an_outcome_can_name_a_provider() -> None:
     with pytest.raises(ValueError, match="only a proxy outcome names a provider"):
         _proxy_event(UsageEventPhase.ATTEMPT, "azure")

@@ -373,7 +373,7 @@ def _reissue_keeping(client: TestClient, secret: str) -> str:
         headers=admin_headers(),
         json={"keep_old_key": True},
     )
-    assert response.status_code == 200, response.text
+    assert response.status_code == 200, response.json().keys()
     return response.json()["secret"]
 
 

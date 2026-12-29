@@ -158,6 +158,12 @@ class UsageEvent:
         ):
             raise ValueError("only a proxy outcome names a provider")
 
+        if self.grace_until is not None and (
+            self.event_kind != UsageEventKind.ADMIN_LIFECYCLE
+            or self.action != AdminLifecycleAction.SUPERSEDE
+        ):
+            raise ValueError("only a supersede says until when a key works")
+
         object.__setattr__(self, "owner", owner)
         object.__setattr__(self, "team", team)
         object.__setattr__(self, "project", project_or_none(self.project))

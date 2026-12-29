@@ -200,7 +200,7 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 - **key 기간(`ttl_days`)**: 정수 일수 1~365, 생략하면 30일입니다. 범위를 벗어나면 `422`이고 key는 만들어지지 않습니다. 환경변수로 들고 다니는 서비스 key처럼 30일마다 교체하기 어려운 경우를 위한 것이며, 정해진 기간은 응답과 `GET /admin/secrets`의 `expires_at`으로 확인합니다(교체 유예 중인 key의 `expires_at`은 앞당겨진 시각입니다). 재발급은 `ttl_days`를 주지 않으면 **기존 key의 기간(`expires_at − created_at`)을 그대로** 씁니다 — 90일 key를 재발급했는데 30일로 줄어드는 일이 없도록 하기 위함입니다. **개발자 콘솔(`POST /console/keys`)에서 직접 발급하는 key는 30일 고정**이며, 콘솔 요청에 `ttl_days`를 넣으면 `422`입니다. 기간은 관리자가 정합니다.
 - 기본 no-overlap 범위는 `(owner, team, project)`입니다. 동일 scope의 활성 key가 이미 있으면 revoke, expiry, explicit reissue 전까지 중복 발급하지 않습니다. 교체 유예를 고른 재발급만 예외이며, 한 scope에서 동작하는 key는 최대 둘입니다.
 - **교체 유예(`keep_old_key`)**: 재발급은 옛 key를 바로 막습니다. `{"keep_old_key": true}`를 보내면 옛 key가 24시간 더 동작하고 그 뒤 저절로 막히므로(`401`), 그동안 서비스에 새 key를 넣습니다. 옛 key의 원래 만료가 24시간보다 먼저면 그때 막힙니다. **key가 유출됐다면 쓰지 마세요.** 유예 중에도 두 key를 따로 폐기할 수 있고, 새 key를 폐기해도 옛 key는 정해진 시각까지 동작합니다. 오프보딩은 둘 다 폐기합니다.
-- 교체 유예 중에는 그 scope의 어느 key도 재발급할 수 없습니다. `409 previous_key_still_valid`와 함께 아직 동작하는 옛 key의 `kid`와 막히는 시각 `grace_until`을 돌려줍니다. 새 key가 유출됐거나 raw secret을 잃었다면 길은 둘입니다.
+- 교체 유예 중에는 그 scope에서 동작하는 어느 key도 재발급할 수 없습니다. `409 previous_key_still_valid`와 함께 아직 동작하는 옛 key의 `kid`와 막히는 시각 `grace_until`을 돌려줍니다. 새 key가 유출됐거나 raw secret을 잃었다면 길은 둘입니다.
   - 서비스가 아직 옛 key를 쓰면: 새 key를 폐기하고 같은 scope로 새로 발급합니다. 서비스는 끊기지 않습니다. 재발급이 아니라 발급이므로 `ttl_days`와 `label`을 다시 적어야 합니다(`ttl_days`를 생략하면 30일).
   - 서비스가 이미 새 key를 쓰면: 옛 key를 폐기하고 새 key를 재발급합니다. 기간과 `label`은 이어지지만, 옛 key를 쓰는 곳이 남아 있으면 그곳은 바로 끊깁니다.
 - Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`, `grace_until`이 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다. `grace_until`은 교체 유예 중인 key에만 있고 그 key가 막히는 시각입니다. 그동안 `status`는 `active`이며, 지나면 `expired`가 되고 `grace_until`은 `null`입니다. `superseded_by_kid`가 있어도 유예 중이면 아직 동작합니다.
@@ -879,7 +879,7 @@ curl -sS "$LAG_URL/admin/models/import" -H "Authorization: Bearer $LAG_ADMIN_TOK
 | 항목 | 내용 |
 |---|---|
 | 진입점 | `wmah-lag-admin`(extra `admin`: `uv run --extra admin wmah-lag-admin`). `admin-ui/` 빌드를 `LAG_ADMIN_UI_DIST`에서 읽어 같은 origin의 `/`로 서빙하고, API는 `/auth/*`·`/api/*`입니다 |
-| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 [금액](#금액), 그 추이, 모델별 응답 시간, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 추가·수정·중지·다시 제공·내보내기·가져오기([모델 관리](#모델-관리)) |
+| 할 수 있는 일 | 키 발급(`ttl_days` 1~365)·재발급(기존 키를 최대 24시간 유지하는 선택지)·폐기·목록(키마다 마지막 사용 시각), 콘솔 계정 생성·리셋·삭제·오프보딩, 감사 검색(PG `lag_audit.usage_events`, 기간 필수)과 구간별 건수, 기간별 사용량과 [금액](#금액), 그 추이, 모델별 응답 시간, 감사와 사용량의 CSV 내보내기(아래 「관리 앱 조회 API」), 모델 추가·수정·중지·다시 제공·내보내기·가져오기([모델 관리](#모델-관리)) |
 | 위치 | `127.0.0.1`에만 바인드하며 설정으로 바꿀 수 없습니다(`admin_app/settings.py` `BIND_HOST`). 같은 호스트의 nginx가 유일한 입구이고, `Host`가 `127.0.0.1:<LAG_ADMIN_PORT>`나 `localhost:<LAG_ADMIN_PORT>`가 아닌 요청은 `400 host_not_allowed`로 거부합니다. 공개 포트·TLS는 `wmah-infra` 배포 런북 소관입니다 |
 | 인증 | 운영자 목록 `LAG_ADMIN_OPERATORS`(scrypt) · Redis 서버측 세션(`{prefix}:admin:session:*`, 기본 1시간, 쿠키 `__Host-lag_admin_session`) · 상태 변경 요청은 세션의 CSRF 토큰을 `x-csrf-token` 헤더로 보내야 합니다 · 로그인 실패는 **운영자별로만** 셉니다 |
 | 프록시 헤더 | `X-Forwarded-For`를 보지 않습니다. 진입점이 `proxy_headers=False`를 코드로 고정합니다(`admin_app/main.py`). 실제 클라이언트 주소가 이 호스트에 오지 않기 때문입니다 — [per-IP 락아웃 미성립](#개발자-콘솔의-의도적-트레이드오프) 참조 |

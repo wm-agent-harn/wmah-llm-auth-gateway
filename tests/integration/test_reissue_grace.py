@@ -58,7 +58,7 @@ class KeyApi:
 
     def reissue(self, key: dict[str, Any], **body: Any) -> dict[str, Any]:
         response = self._post(f"/{key['kid']}/reissue", json=body)
-        assert response.status_code == 200, response.text
+        assert response.status_code == 200, response.json().keys()
         return response.json()
 
     def refused(self, path: str, status: int = 409, **kwargs: Any) -> dict[str, Any]:
@@ -72,12 +72,12 @@ class KeyApi:
 
     def revoke(self, key: dict[str, Any]) -> dict[str, Any]:
         response = self._post(f"/{key['kid']}/revoke")
-        assert response.status_code == 200, response.text
+        assert response.status_code == 200, response.json().keys()
         return response.json()
 
     def listed(self) -> dict[str, dict[str, Any]]:
         response = self.client.get(self.path, headers=self.headers)
-        assert response.status_code == 200, response.text
+        assert response.status_code == 200, response.json().keys()
         return {key["kid"]: key for key in response.json()[self.listing]}
 
     def answers(self, *keys: dict[str, Any]) -> list[int]:
@@ -128,7 +128,7 @@ def test_a_reissue_that_does_not_ask_blocks_the_old_key_at_once(api, stored, bod
 
     response = api._post(f"/{old['kid']}/reissue", **body)
 
-    assert response.status_code == 200, response.text
+    assert response.status_code == 200, response.json().keys()
     new = response.json()
     assert api.answers(old, new) == [401, 200]
     listed = api.listed()

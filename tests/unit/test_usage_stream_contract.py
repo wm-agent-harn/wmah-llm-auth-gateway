@@ -30,6 +30,7 @@ def _written_fields() -> set[str]:
     gap marker's, each with all it may carry."""
     common = {"correlation_id": "c", "route": "r", "action": "a", "actor": {"kind": "k"}}
     lifecycle = {
+        "action": "supersede",
         "status_after": "active",
         "label": "l",
         "revoked_at": "t",
@@ -50,7 +51,7 @@ def _written_fields() -> set[str]:
             provider_status_code=200,
             provider_usage={"total_tokens": 1},
         ),
-        UsageEvent(**common, **lifecycle, event_kind=UsageEventKind.ADMIN_LIFECYCLE),
+        UsageEvent(**(common | lifecycle), event_kind=UsageEventKind.ADMIN_LIFECYCLE),
         UsageEvent(
             **common,
             event_kind=UsageEventKind.MODEL_LIFECYCLE,
@@ -93,7 +94,8 @@ def _values_named_for(field: str) -> set[str]:
 def test_the_contract_says_that_a_replaced_key_may_still_work() -> None:
     (status_row,) = re.findall(r"^\| `status_after` \| lifecycle \| .*$", CONTRACT, re.MULTILINE)
 
-    assert {"supersede", "superseded", "grace_until"} <= set(re.findall(r"[a-z_]+", status_row))
+    assert "`supersede`는 언제나 `superseded`이고, " in status_row
+    assert "`grace_until`이 있으면 그 키는 그 시각까지 인증된다" in status_row
     assert "superseded_at" in _values_named_for("grace_until")
 
 
