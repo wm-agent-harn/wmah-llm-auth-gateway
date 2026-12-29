@@ -172,6 +172,8 @@ _OUTPUT_SQL = "coalesce(provider_usage->'completion_tokens', provider_usage->'ou
 _DETAILS_SQL = (
     "coalesce(provider_usage->'prompt_tokens_details', provider_usage->'input_tokens_details')"
 )
+# The provider answered, or ran out of time: a request that took the provider's work.
+_ANSWERED_SQL = "(provider_status_code < 400 or result = %(timeout)s)"
 
 
 def _token_count_sql(value: str) -> str:
@@ -606,9 +608,7 @@ with read as materialized (
            count(*) filter (where result = 'success') as successes,
            {_sum_tokens_sql('total')} as total_tokens,
            count(*) filter (where measured) as measured_requests,
-           count(*) filter (
-               where not measured and (provider_status_code < 400 or result = %(timeout)s)
-           ) as unmeasured_requests,
+           count(*) filter (where not measured and {_ANSWERED_SQL}) as unmeasured_requests,
            coalesce(sum(input) filter (where measured), 0) as input,
            coalesce(sum(cached_input) filter (where measured), 0) as cached_input,
            coalesce(sum(cache_write) filter (where measured), 0) as cache_write,
@@ -674,7 +674,7 @@ order by past_limit, max(key_requests) desc, key
         A GROUP BY brings the two events together, not a join of the table with itself: on a
         table with no statistics yet, one just restored, PostgreSQL ran that join as a nested
         loop, past the statement timeout for a single day."""
-        query = """
+        query = f"""
 select model,
        count(*) as answers,
        round(percentile_cont(0.5) within group (order by took_ms))::bigint as p50_ms,
@@ -683,8 +683,7 @@ from (
     select model,
            extract(epoch from
                max(occurred_at) filter (
-                   where phase = 'outcome' and occurred_at >= %(since)s
-                     and (provider_status_code < 400 or result = %(timeout)s))
+                   where phase = 'outcome' and occurred_at >= %(since)s and {_ANSWERED_SQL})
                - max(occurred_at) filter (where phase = 'attempt')
            ) * 1000 as took_ms
     from lag_audit.usage_events
