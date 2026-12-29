@@ -1,10 +1,13 @@
-import { KEYS_PATH } from "../src/lib/constants.ts"
-import type { IssuedKey } from "../src/lib/api-types.ts"
+import type { Page } from "@playwright/test"
+
+import { KEYS_PATH, REISSUE_GRACE_HOURS } from "../src/lib/constants.ts"
+import type { IssuedKey, Key, ReissuedKey } from "../src/lib/api-types.ts"
 import {
   apiPost,
   apiSignIn,
   expect,
   expectAdminEvent,
+  hold,
   settle,
   signIn,
   test,
@@ -12,7 +15,7 @@ import {
   uniqueName,
 } from "./fixtures.ts"
 import { psql } from "./infra.ts"
-import { PG_APP_ROLE } from "./lane.ts"
+import { PG_APP_ROLE, type LaneState } from "./lane.ts"
 import { proxyOutcomesSql } from "./seed.ts"
 
 test.use({ permissions: ["clipboard-read", "clipboard-write"] })
@@ -225,6 +228,292 @@ test("issue → reissue → revoke: each raw key shown once, each event admin_ui
   const left = await traces(page)
   expect(left).not.toContain(issued.secret)
   expect(left).not.toContain(reissued.secret)
+})
+
+// --- a reissue that keeps the old key for a while (#130) ---
+
+/** What the lane's gateway answers a caller holding this key. */
+async function callWith(lane: LaneState, key: IssuedKey): Promise<number> {
+  const response = await fetch(`${lane.gatewayUrl}/v1/models`, {
+    headers: { authorization: `Bearer ${key.secret}` },
+  })
+  return response.status
+}
+
+/** The key's drawer, opened from its row; one that is open is closed first. */
+async function openDrawer(page: Page, kid: string) {
+  const drawer = page.getByTestId("key-drawer")
+  if (await drawer.isVisible()) {
+    await drawer.getByRole("button", { name: "닫기", exact: true }).click()
+    await expect(drawer).toBeHidden()
+  }
+  await page.getByRole("button", { name: `${kid} 상세` }).click()
+  await expect(
+    drawer.getByRole("heading", { name: kid, exact: true })
+  ).toBeVisible()
+  return drawer
+}
+
+/** The reissue dialog of this key, and its choice to keep the old one. */
+async function openReissue(page: Page, kid: string) {
+  const drawer = await openDrawer(page, kid)
+  await drawer.getByRole("button", { name: `${kid} 재발급` }).click()
+  const dialog = page.getByRole("dialog", { name: "키 재발급" })
+  const keep = dialog.getByRole("checkbox", {
+    name: `기존 키를 ${REISSUE_GRACE_HOURS}시간 더 유지`,
+  })
+  await expect(dialog).toBeVisible()
+  return { dialog, keep }
+}
+
+/** What the revoke dialog of this key says; the key is kept. */
+async function revokeWarning(page: Page, kid: string): Promise<string> {
+  const drawer = await openDrawer(page, kid)
+  await drawer.getByRole("button", { name: `${kid} 폐기` }).click()
+  const confirm = page.getByRole("alertdialog", { name: "키 폐기" })
+  await expect(confirm).toContainText(kid)
+  const said = (await confirm.textContent()) ?? ""
+  await confirm.getByRole("button", { name: "유지", exact: true }).click()
+  await expect(confirm).toBeHidden()
+  return said
+}
+
+for (const kept of [false, true]) {
+  test(`a reissue, the old key ${kept ? "kept: both keys work until its time comes" : "not kept: only the new key works"}`, async ({
+    page,
+    lane,
+    ledger,
+  }) => {
+    const api = await apiSignIn(lane, "bob")
+    const old = await apiPost<IssuedKey>(api, KEYS_PATH, {
+      owner: uniqueName("grace"),
+      team: "e2e-team",
+    })
+    expect(await callWith(lane, old)).toBe(200)
+    await signIn(page, lane, "alice", "#/keys")
+
+    // Off to begin with, and off again once a dialog it was set in is closed.
+    const { dialog, keep } = await openReissue(page, old.kid)
+    await expect(keep).not.toBeChecked()
+    await expect(dialog).toContainText("기존 키는 즉시 차단됩니다.")
+    await expect(dialog).toContainText("키가 유출됐다면 고르지 마세요.")
+    await keep.check()
+    await expect(dialog).toContainText(
+      `기존 키는 ${REISSUE_GRACE_HOURS}시간 뒤에 차단됩니다. 만료가 먼저면 그때 차단됩니다.`
+    )
+    await dialog.getByRole("button", { name: "취소" }).click()
+    await expect(dialog).toBeHidden()
+    // From the same drawer: closing that as well would take the choice with it.
+    await page
+      .getByTestId("key-drawer")
+      .getByRole("button", { name: `${old.kid} 재발급` })
+      .click()
+    await expect(dialog).toBeVisible()
+    await expect(keep).not.toBeChecked()
+
+    if (kept) await keep.check()
+    const answer = page.waitForResponse((response) =>
+      response.url().endsWith(`/${old.kid}/reissue`)
+    )
+    await dialog.getByRole("button", { name: "재발급", exact: true }).click()
+    const fresh = (await (await answer).json()) as ReissuedKey
+    await expect(dialog.getByTestId("one-time-value")).toHaveText(fresh.secret)
+    const blocked = dialog.getByText("그 전에 새 키로 바꾸세요.")
+    await expect(blocked).toHaveCount(kept ? 1 : 0)
+    expect(await callWith(lane, old)).toBe(kept ? 200 : 401)
+    expect(await callWith(lane, fresh)).toBe(200)
+    await dialog.getByRole("button", { name: "닫기", exact: true }).click()
+    await expect(dialog).toBeHidden()
+
+    const row = page.locator(`tr[data-kid="${old.kid}"]`)
+    const badge = row.locator("[data-status-badge]")
+    const note = row.getByTestId("key-end-note")
+    if (kept) {
+      await expect(badge).toHaveText("교체 유예")
+      await expect(note).toHaveText(/^\d{2}:\d{2}에 막힘$/)
+      await expect(row).not.toHaveAttribute("data-expiring", /.*/)
+
+      await ledger.expireKey(old.kid)
+      expect(await callWith(lane, old)).toBe(401)
+      expect(await callWith(lane, fresh)).toBe(200)
+      await page.reload()
+      await expect(badge).toHaveText("만료됨")
+      await expect(note).toHaveText("교체 유예 끝남")
+    } else {
+      await expect(badge).toHaveText("교체됨")
+    }
+  })
+}
+
+test("while a replaced key still works: a reissue is refused with both ways on, and each key's revoke dialog names the other", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const scope = { owner: uniqueName("grace"), team: "e2e-team" }
+  const old = await apiPost<IssuedKey>(api, KEYS_PATH, scope)
+  await signIn(page, lane, "alice", "#/keys")
+  const { dialog, keep } = await openReissue(page, old.kid)
+  await keep.check()
+  const answer = page.waitForResponse((response) =>
+    response.url().endsWith(`/${old.kid}/reissue`)
+  )
+  await dialog.getByRole("button", { name: "재발급", exact: true }).click()
+  const fresh = (await (await answer).json()) as ReissuedKey
+  await dialog.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(dialog).toBeHidden()
+
+  // Closed after a success, with the choice made: the next key's dialog does not have it. The
+  // lineage leads there in the same drawer: closing that would take the choice with it.
+  const drawer = page.getByTestId("key-drawer")
+  await drawer.getByRole("button", { name: `${fresh.kid} 상세` }).click()
+  await drawer.getByRole("button", { name: `${fresh.kid} 재발급` }).click()
+  await expect(dialog).toBeVisible()
+  await expect(keep).not.toBeChecked()
+  await dialog.getByRole("button", { name: "재발급", exact: true }).click()
+  const refusal = dialog.locator(
+    '[role="alert"][data-error-code="previous_key_still_valid"]'
+  )
+  await expect(refusal).toContainText("교체 유예 중에는 재발급할 수 없습니다")
+  await expect(refusal).toContainText(
+    new RegExp(
+      `기존 키 ${old.kid}가 \\d{4}\\. \\d{2}\\. \\d{2}\\. \\d{2}:\\d{2}:\\d{2}까지 동작합니다\\.`
+    )
+  )
+  await expect(refusal).toContainText(
+    "서비스가 아직 기존 키를 쓰면 새 키를 폐기하고 새로 발급하세요(기간과 라벨은 다시 입력)."
+  )
+  await expect(refusal).toContainText(
+    "기존 키를 폐기하면 재발급할 수 있지만, 그 키를 쓰는 서비스는 바로 끊깁니다."
+  )
+  await dialog.getByRole("button", { name: "취소" }).click()
+  await expect(dialog).toBeHidden()
+
+  // The new key revoked and a third one issued: the old key's lineage still names the revoked
+  // one, and it is the third that works beside it.
+  await apiPost<Key>(api, `${KEYS_PATH}/${fresh.kid}/revoke`)
+  await page.reload()
+  const row = page.locator(`tr[data-kid="${old.kid}"]`)
+  await expect(row).toHaveAttribute("data-expiring", "true")
+  expect(await revokeWarning(page, old.kid)).toContain(
+    "같은 범위에 동작하는 다른 키가 없습니다."
+  )
+  const third = await apiPost<IssuedKey>(api, KEYS_PATH, scope)
+  await page.reload()
+  await expect(row.locator("[data-status-badge]")).toHaveText("교체 유예")
+  expect(await revokeWarning(page, old.kid)).toContain(
+    `같은 범위의 키 ${third.kid}는`
+  )
+  expect(await revokeWarning(page, third.kid)).toContain(
+    `같은 범위의 키 ${old.kid}는`
+  )
+})
+
+test("the new key revoked and the list not read again: the old key's revoke dialog does not say the new one works", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const old = await apiPost<IssuedKey>(api, KEYS_PATH, {
+    owner: uniqueName("grace"),
+    team: "e2e-team",
+  })
+  const fresh = await apiPost<ReissuedKey>(
+    api,
+    `${KEYS_PATH}/${old.kid}/reissue`,
+    { keep_old_key: true }
+  )
+  await signIn(page, lane, "alice", "#/keys")
+  const drawer = await openDrawer(page, fresh.kid)
+  await page.route(
+    (url) => url.pathname === KEYS_PATH,
+    (route) =>
+      route.fulfill({ status: 503, json: { error: "redis_unavailable" } })
+  )
+  await drawer.getByRole("button", { name: `${fresh.kid} 폐기` }).click()
+  const confirm = page.getByRole("alertdialog", { name: "키 폐기" })
+  await confirm.getByRole("button", { name: "키 폐기", exact: true }).click()
+  await expect(confirm).toBeHidden()
+  await expect(
+    page.locator('[role="alert"][data-error-code="redis_unavailable"]')
+  ).not.toHaveCount(0)
+  const badge = drawer.locator("[data-status-badge]")
+  await expect(badge).toHaveText("폐기됨")
+
+  // By the lineage: the table is not shown while its list cannot be read.
+  await drawer.getByRole("button", { name: `${old.kid} 상세` }).click()
+  await expect(badge).toHaveText("만료 임박")
+  await drawer.getByRole("button", { name: `${old.kid} 폐기` }).click()
+  await expect(confirm).toContainText(
+    "같은 범위에 동작하는 다른 키가 없습니다."
+  )
+  await expect(confirm).not.toContainText("계속 동작합니다")
+})
+
+test("a reissue refused because another operator was first: the list is read again and holds the new key", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const old = await apiPost<IssuedKey>(api, KEYS_PATH, {
+    owner: uniqueName("grace"),
+    team: "e2e-team",
+  })
+  await signIn(page, lane, "alice", "#/keys")
+  const { dialog } = await openReissue(page, old.kid)
+  const fresh = await apiPost<ReissuedKey>(
+    api,
+    `${KEYS_PATH}/${old.kid}/reissue`,
+    { keep_old_key: true }
+  )
+  await dialog.getByRole("button", { name: "재발급", exact: true }).click()
+  await expect(
+    dialog.locator('[data-error-code="previous_key_still_valid"]')
+  ).toBeVisible()
+  await expect(page.locator(`tr[data-kid="${fresh.kid}"]`)).toHaveCount(1)
+  await expect(
+    page.locator(`tr[data-kid="${old.kid}"] [data-status-badge]`)
+  ).toHaveText("교체 유예")
+})
+
+test("a key issued in the new one's place and the list not read again: the old key's revoke dialog names it", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const scope = { owner: uniqueName("grace"), team: "e2e-team" }
+  const old = await apiPost<IssuedKey>(api, KEYS_PATH, scope)
+  const fresh = await apiPost<ReissuedKey>(
+    api,
+    `${KEYS_PATH}/${old.kid}/reissue`,
+    { keep_old_key: true }
+  )
+  await apiPost<Key>(api, `${KEYS_PATH}/${fresh.kid}/revoke`)
+  await signIn(page, lane, "alice", "#/keys")
+  const badge = page.locator(`tr[data-kid="${old.kid}"] [data-status-badge]`)
+  await expect(badge).toHaveText("만료 임박")
+
+  await page.getByRole("button", { name: "키 발급" }).click()
+  const dialog = page.getByRole("dialog", { name: "키 발급" })
+  await dialog.getByLabel("owner").fill(scope.owner)
+  await dialog.getByLabel("team").fill(scope.team)
+  const reread = await hold(page, "GET", KEYS_PATH)
+  const answer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === KEYS_PATH &&
+      response.request().method() === "POST"
+  )
+  await dialog.getByRole("button", { name: "발급", exact: true }).click()
+  const third = (await (await answer).json()) as IssuedKey
+  await dialog.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(reread.count).toBeGreaterThan(0)
+
+  await expect(badge).toHaveText("교체 유예")
+  expect(await revokeWarning(page, old.kid)).toContain(
+    `같은 범위의 키 ${third.kid}는`
+  )
+  reread.release()
 })
 
 test("a raw key on screen is gone after a reload, and the backend cannot show it again", async ({

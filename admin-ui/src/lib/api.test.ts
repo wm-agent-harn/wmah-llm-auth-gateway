@@ -13,6 +13,7 @@ import {
   NETWORK_ERROR_CODE,
   parseTtlDays,
   periodParams,
+  reissueKeyBody,
   validationDetail,
   usageSummaryExportUrl,
   type ErrorKind,
@@ -23,6 +24,7 @@ import {
   JSON_MEDIA_TYPE,
   USAGE_SUMMARY_EXPORT_PATH,
 } from "@/lib/constants"
+import { formatTimestamp } from "@/lib/format"
 
 describe("describeApiError", () => {
   // Every {status, error} pair the backend emits (src/llm_auth_gateway/admin_app/app.py).
@@ -41,6 +43,7 @@ describe("describeApiError", () => {
     [409, "revoked_key", "conflict"],
     [409, "expired_key", "conflict"],
     [409, "superseded_key", "conflict"],
+    [409, "previous_key_still_valid", "conflict"],
     [409, "account_exists", "conflict"],
     [404, "model_not_found", "not_found"],
     [409, "model_exists", "conflict"],
@@ -89,6 +92,30 @@ describe("describeApiError", () => {
       })
     )
     expect(description.detail).toContain("다시 시도")
+  })
+
+  it("a scope that has a working key: reissue or revoke that one, and not while a replaced key is kept", () => {
+    expect(
+      describeApiError(new ApiError(409, "active_secret_exists")).detail
+    ).toBe(
+      "그 키를 재발급하거나 폐기하세요. 교체 유예 중이면 재발급할 수 없습니다."
+    )
+  })
+
+  it("a reissue refused while the replaced key still works names that key, its time and both ways on", () => {
+    const until = "2026-12-04T09:05:00+00:00"
+    const description = describeApiError(
+      new ApiError(409, "previous_key_still_valid", {
+        kid: "k-old",
+        grace_until: until,
+      })
+    )
+    expect(description.title).toBe("교체 유예 중에는 재발급할 수 없습니다")
+    expect(description.detail).toBe(
+      `기존 키 k-old가 ${formatTimestamp(until)}까지 동작합니다. ` +
+        "서비스가 아직 기존 키를 쓰면 새 키를 폐기하고 새로 발급하세요(기간과 라벨은 다시 입력). " +
+        "기존 키를 폐기하면 재발급할 수 있지만, 그 키를 쓰는 서비스는 바로 끊깁니다."
+    )
   })
 
   it("an unusable audit database is not described as unreachable alone", () => {
@@ -212,6 +239,21 @@ describe("issueKeyBody", () => {
         ttlDays: "90",
       })
     ).toEqual({ owner: "a", team: "t", project: "p", label: "l", ttl_days: 90 })
+  })
+})
+
+describe("reissueKeyBody", () => {
+  it("nothing chosen sends no body, so the old key is blocked at once", () => {
+    expect(reissueKeyBody(null, false)).toBeUndefined()
+  })
+
+  it("sends only what was chosen", () => {
+    expect(reissueKeyBody(90, false)).toEqual({ ttl_days: 90 })
+    expect(reissueKeyBody(null, true)).toEqual({ keep_old_key: true })
+    expect(reissueKeyBody(90, true)).toEqual({
+      ttl_days: 90,
+      keep_old_key: true,
+    })
   })
 })
 

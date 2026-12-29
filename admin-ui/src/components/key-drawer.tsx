@@ -24,8 +24,16 @@ import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
 import type { Key, KeyList } from "@/lib/api-types"
 import { eventSummary } from "@/lib/audit"
 import { KEY_HISTORY_DAYS, KEY_HISTORY_LIMIT } from "@/lib/constants"
-import { formatRemaining, formatTimestamp, lastHours } from "@/lib/format"
-import { keyLineage, supersededBy, type LineageLink } from "@/lib/keys"
+import { formatTimestamp, lastHours } from "@/lib/format"
+import {
+  isGraceOver,
+  keyDisplayStatus,
+  keyEnd,
+  keyLineage,
+  revokeNote,
+  withKey,
+  type LineageLink,
+} from "@/lib/keys"
 import { queryKeys } from "@/lib/query"
 import { cn } from "@/lib/utils"
 import { useApi } from "@/session"
@@ -49,7 +57,8 @@ export function KeyDrawer({
 }: {
   open: boolean
   item: Key | null
-  // The loaded list: a lineage neighbour it holds can be opened from here.
+  // The loaded list: a lineage neighbour it holds can be opened from here, and it says which
+  // other key of the same scope works.
   keys: readonly Key[]
   finalFocus: FinalFocus
   onSelect: (kid: string) => void
@@ -115,28 +124,17 @@ function KeyDetails({
     return button?.isConnected ? button : titleRef.current
   }
 
-  function reissued(successorKid: string) {
-    const replaced = supersededBy(item, successorKid)
-    onChanged(replaced)
-    // The dialog does not wait for the list to be read again (#114), and the list's copy of
-    // this key wins over the one above: until then it would still read as active here.
-    queryClient.setQueriesData<KeyList>(
-      { queryKey: queryKeys.keys },
-      (list) =>
-        list && {
-          ...list,
-          keys: list.keys.map((key) =>
-            key.kid === replaced.kid ? { ...key, ...replaced } : key
-          ),
-        }
-    )
-  }
-
   async function revoke() {
     const result = await api.revokeKey(item.kid)
     // The revoke's answer is the key as it now is — shown even when the list, filtered
     // by status, no longer holds it.
     onChanged(result)
+    // In the lists as well, which may fail to be read again: the revoke dialog of the other key
+    // of this scope would go on saying that this one works.
+    queryClient.setQueriesData<KeyList>(
+      { queryKey: queryKeys.keys },
+      (list) => list && withKey(list, result)
+    )
     toast.add({ title: `${result.kid} 폐기됨`, type: "success" })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.keys }),
@@ -144,8 +142,10 @@ function KeyDetails({
     ])
   }
 
-  const canReissue = item.status === "active"
+  // A replaced key that still works was reissued already.
+  const canReissue = item.status === "active" && item.grace_until == null
   const canRevoke = item.status === "active" || item.status === "expired"
+  const stillWorks = revokeNote(item, keys)
   return (
     <>
       <SheetHeader>
@@ -159,7 +159,7 @@ function KeyDetails({
             {item.kid}
           </SheetTitle>
           <div className="flex flex-wrap items-center gap-2">
-            <StatusBadge item={item} />
+            <StatusBadge status={keyDisplayStatus(item, keys)} />
             <CopyButton value={item.kid} label="kid 복사" />
           </div>
         </div>
@@ -180,7 +180,11 @@ function KeyDetails({
           <dt className="text-muted-foreground">만료</dt>
           <dd className="tabular-nums">
             {formatTimestamp(item.expires_at)}
-            {item.status === "active" && <>, {formatRemaining(item)}</>}
+            {item.grace_until != null
+              ? "에 막힘"
+              : (item.status === "active" || isGraceOver(item)) && (
+                  <>, {keyEnd(item).note}</>
+                )}
           </dd>
           {item.superseded_at !== null && (
             <>
@@ -251,7 +255,7 @@ function KeyDetails({
       <ReissueKeyDialog
         target={reissuing ? item : null}
         finalFocus={focusAfterReissue}
-        onReissued={reissued}
+        onReissued={onChanged}
         onClose={() => setReissuing(false)}
       />
       <ConfirmDialog
@@ -262,6 +266,11 @@ function KeyDetails({
             <span className="font-mono wrap-anywhere">{item.kid}</span> (
             {item.owner} · {item.team}) 키를 폐기합니다. 즉시 차단되며 되돌릴 수
             없습니다.
+            {stillWorks !== null && (
+              <p className="mt-2 font-medium wrap-anywhere text-foreground">
+                {stillWorks}
+              </p>
+            )}
           </>
         }
         confirmLabel="키 폐기"

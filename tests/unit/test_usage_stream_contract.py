@@ -30,12 +30,14 @@ def _written_fields() -> set[str]:
     gap marker's, each with all it may carry."""
     common = {"correlation_id": "c", "route": "r", "action": "a", "actor": {"kind": "k"}}
     lifecycle = {
+        "action": "supersede",
         "status_after": "active",
         "label": "l",
         "revoked_at": "t",
         "superseded_at": "t",
         "superseded_by_kid": "k",
         "replaces_kid": "k",
+        "grace_until": "t",
     }
     events = [
         UsageEvent(
@@ -49,7 +51,7 @@ def _written_fields() -> set[str]:
             provider_status_code=200,
             provider_usage={"total_tokens": 1},
         ),
-        UsageEvent(**common, **lifecycle, event_kind=UsageEventKind.ADMIN_LIFECYCLE),
+        UsageEvent(**(common | lifecycle), event_kind=UsageEventKind.ADMIN_LIFECYCLE),
         UsageEvent(
             **common,
             event_kind=UsageEventKind.MODEL_LIFECYCLE,
@@ -87,6 +89,14 @@ def test_the_contract_names_every_event_kind_and_actor_kind() -> None:
 def _values_named_for(field: str) -> set[str]:
     (row,) = re.findall(rf"^\| `{field}` \| .*$", CONTRACT, re.MULTILINE)
     return set(re.findall(r"[a-z_]+", row))
+
+
+def test_the_contract_says_that_a_replaced_key_may_still_work() -> None:
+    (status_row,) = re.findall(r"^\| `status_after` \| lifecycle \| .*$", CONTRACT, re.MULTILINE)
+
+    assert "`supersede`는 언제나 `superseded`이고, " in status_row
+    assert "`grace_until`이 있으면 그 키는 그 시각까지 인증된다" in status_row
+    assert "superseded_at" in _values_named_for("grace_until")
 
 
 def test_the_contract_names_what_a_claude_model_records() -> None:

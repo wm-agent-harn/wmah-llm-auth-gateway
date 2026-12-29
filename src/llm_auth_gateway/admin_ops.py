@@ -139,11 +139,13 @@ async def reissue_secret(
     route: str,
     kid: str,
     ttl_seconds: int | None,
+    keep_old_key: bool = False,
 ) -> tuple[ReissueSecretResult, str]:
     """Replace a key and record both halves under one correlation id.
 
-    `ttl_seconds=None` carries the replaced key's lifetime over. Raises
-    `SecretNotFoundError`, `SecretLifecycleConflictError` or `DuplicateActiveSecretError`.
+    `ttl_seconds=None` carries the replaced key's lifetime over. `keep_old_key` leaves the
+    replaced key working for `REISSUE_GRACE` at most. Raises `SecretNotFoundError`,
+    `SecretLifecycleConflictError`, `PreviousKeyStillValidError` or `DuplicateActiveSecretError`.
     """
     parts = generate_gateway_secret()
     result = await vault.reissue_secret_record(
@@ -151,6 +153,7 @@ async def reissue_secret(
         parts=parts,
         pepper=pepper,
         ttl_seconds=ttl_seconds,
+        keep_old_key=keep_old_key,
     )
     correlation_id = new_correlation_id()
     await append_lifecycle_event(
@@ -160,6 +163,7 @@ async def reissue_secret(
         route=route,
         correlation_id=correlation_id,
         record=result.old_record,
+        grace_until=result.grace_until,
     )
     await append_lifecycle_event(
         usage_store,

@@ -4,13 +4,20 @@
 import type { AuditFilters } from "@/lib/api"
 import type { AuditEvent } from "@/lib/api-types"
 import { PROXY_SUCCESS_RESULT, PROXY_USAGE_KIND } from "@/lib/constants"
-import { formatActor } from "@/lib/format"
+import { formatActor, formatTimestamp } from "@/lib/format"
 import { ACTION_LABELS, EVENT_KIND_LABELS, labelOf } from "@/lib/labels"
+
+/** Until when a replaced key goes on working, on the event of a reissue that kept it. */
+function graceNote(event: AuditEvent): string | null {
+  return event.grace_until == null
+    ? null
+    : `유예 ${formatTimestamp(event.grace_until)}까지`
+}
 
 /** The result column: the outcome fields that are set, joined. */
 export function eventOutcome(event: AuditEvent): string {
   return (
-    [event.result, event.http_status, event.status_after]
+    [event.result, event.http_status, event.status_after, graceNote(event)]
       .filter((part) => part !== null && part !== "")
       .join(" · ") || "—"
   )
@@ -33,7 +40,11 @@ export function eventSummary(event: AuditEvent): string {
   const what = event.action
     ? labelOf(ACTION_LABELS, event.action)
     : (event.route ?? labelOf(EVENT_KIND_LABELS, event.event_kind))
-  const detail = [event.result, event.actor ? formatActor(event.actor) : null]
+  const detail = [
+    event.result,
+    event.actor ? formatActor(event.actor) : null,
+    graceNote(event),
+  ]
     .filter((part): part is string => part !== null && part !== "")
     .join(", ")
   return detail ? `${what} · ${detail}` : what
@@ -94,5 +105,6 @@ export function eventFields(event: AuditEvent): EventField[] {
     { name: "label", value: text(event.label) },
     { name: "provider", value: text(event.provider) },
     { name: "changes", value: json(event.changes) },
+    { name: "grace_until", value: text(event.grace_until ?? null) },
   ]
 }

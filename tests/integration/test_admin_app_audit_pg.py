@@ -1242,10 +1242,11 @@ def test_an_audit_export_holds_every_row_the_search_pages_through_in_its_order(
     assert lines[1:] == [[_as_cell(event[name]) for name in columns] for event in events]
 
 
-def test_the_search_and_the_export_end_with_the_provider_and_the_changes_of_an_event(
+def test_the_search_and_the_export_end_with_what_the_sink_has_no_column_for(
     audit_admin, lag_audit_dsn
 ) -> None:
     changes = {"prices": [[{"input_per_1m": "1.00"}], [{"input_per_1m": "2.00"}]]}
+    kept_until = (_at(4) + timedelta(hours=24)).isoformat()
     call = {"route": "/v1/responses", "phase": UsageEventPhase.OUTCOME, "model": "demo-small"}
     seed_events(
         lag_audit_dsn,
@@ -1271,6 +1272,21 @@ def test_the_search_and_the_export_end_with_the_provider_and_the_changes_of_an_e
                     changes=changes,
                 ),
             ),
+            as_the_sink_copies(
+                "0-1",
+                UsageEvent(
+                    event_kind=UsageEventKind.ADMIN_LIFECYCLE,
+                    correlation_id="c0",
+                    occurred_at=_at(4).isoformat(),
+                    route="/api/keys/k1/reissue",
+                    kid="k1",
+                    actor=ALICE,
+                    action="supersede",
+                    status_after="superseded",
+                    superseded_by_kid="k2",
+                    grace_until=kept_until,
+                ),
+            ),
         ],
     )
 
@@ -1278,13 +1294,16 @@ def test_the_search_and_the_export_end_with_the_provider_and_the_changes_of_an_e
     header, *lines = _csv_rows(audit_admin.get(AUDIT_EXPORT, params=_period()))
 
     assert [(event["provider"], event["changes"]) for event in events] == [
-        ("azure", None), (None, None), (None, changes)
+        ("azure", None), (None, None), (None, changes), (None, None)
     ]
-    model_event = events[-1]
+    assert [event["grace_until"] for event in events] == [None, None, None, kept_until]
+    model_event = events[2]
     assert (model_event["actor"], model_event["action"]) == (ALICE, "update")
     assert (model_event["route"], model_event["model"]) == ("/api/models/edit", "demo-small")
-    assert header[-2:] == ["provider", "changes"]
-    assert [line[-2:] for line in lines] == [["azure", ""], ["", ""], ["", _as_cell(changes)]]
+    assert header[-3:] == ["provider", "changes", "grace_until"]
+    assert [line[-3:] for line in lines] == [
+        ["azure", "", ""], ["", "", ""], ["", _as_cell(changes), ""], ["", "", kept_until]
+    ]
 
 
 def test_a_usage_summary_export_holds_every_group_past_the_summarys_cap(

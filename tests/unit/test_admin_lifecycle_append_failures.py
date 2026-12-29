@@ -107,8 +107,9 @@ class InMemoryVault:
         parts,
         pepper: str,
         ttl_seconds: int | None = None,
+        keep_old_key: bool = False,
     ) -> ReissueSecretResult:
-        del pepper
+        del pepper, keep_old_key
         record = self.records.get(kid)
         if record is None:
             raise SecretNotFoundError(kid)

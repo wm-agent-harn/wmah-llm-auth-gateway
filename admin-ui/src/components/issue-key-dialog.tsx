@@ -23,8 +23,9 @@ import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import type { IssueKeyInput } from "@/lib/api"
-import type { IssuedKey } from "@/lib/api-types"
+import type { IssuedKey, KeyList } from "@/lib/api-types"
 import { DEFAULT_TTL_DAYS, MAX_TTL_DAYS, MIN_TTL_DAYS } from "@/lib/constants"
+import { withIssued } from "@/lib/keys"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
 
@@ -78,6 +79,10 @@ export function IssueKeyDialog({
       const result = await api.issueKey(input)
       setIssued(result)
       setInput(EMPTY_INPUT)
+      queryClient.setQueriesData<KeyList>(
+        { queryKey: queryKeys.keys },
+        (list) => list && withIssued(list, result)
+      )
       // Announced by kid only; the raw key is on screen, never in the announcement.
       toast.add({ title: `${result.kid} 발급됨`, type: "success" })
       // Not awaited: the value is on screen, and 닫기 must not wait for the list (#114).
@@ -101,7 +106,7 @@ export function IssueKeyDialog({
                 · {issued.team} · 남은 {issued.remaining_days}일
               </>
             ) : (
-              "owner·team·project 조합당 활성 키 1개"
+              "owner·team·project 조합당 활성 키 1개 (교체 유예 중인 키는 별도)"
             )}
           </DialogDescription>
         </DialogHeader>

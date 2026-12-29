@@ -9,6 +9,7 @@ import {
   formatRemaining,
   formatSeconds,
   formatShort,
+  formatTime,
   formatTimeAgo,
   isExpiringSoon,
   lastHours,
@@ -32,6 +33,13 @@ describe("isExpiringSoon", () => {
       expect(isExpiringSoon({ status, remaining_days: 1 })).toBe(false)
     }
   )
+})
+
+describe("formatTime", () => {
+  it("hours and minutes on a 24-hour clock, in local time", () => {
+    expect(formatTime(new Date(2026, 11, 4, 18, 5).toISOString())).toBe("18:05")
+    expect(formatTime(new Date(2026, 11, 4, 0, 5).toISOString())).toBe("00:05")
+  })
 })
 
 describe("formatRemaining", () => {

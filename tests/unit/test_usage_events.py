@@ -92,6 +92,30 @@ def test_admin_lifecycle_event_serializes_actor_and_reissue_metadata() -> None:
     }
 
 
+@pytest.mark.parametrize("grace_until", ["2026-06-18T12:35:00+00:00", None])
+def test_a_supersede_event_says_until_when_the_old_key_works_only_if_it_does(
+    grace_until: str | None,
+) -> None:
+    event = UsageEvent(
+        event_kind=UsageEventKind.ADMIN_LIFECYCLE,
+        correlation_id="corr-admin-124",
+        route="/admin/secrets/lag_kid_old/reissue",
+        kid="lag_kid_old",
+        action="supersede",
+        actor={"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"},
+        status_after="superseded",
+        superseded_by_kid="lag_kid_new",
+        grace_until=grace_until,
+    )
+
+    fields = event.to_redis_fields()
+
+    assert fields.get("grace_until") == grace_until
+    assert ("grace_until" in fields) is (grace_until is not None)
+    (read,) = UsageListResponse(events=[_normalize_event("1-0", fields)]).events
+    assert (read.grace_until, read.status_after) == (grace_until, "superseded")
+
+
 ACTOR = {"kind": "admin_ui", "id": "alice"}
 CHANGES = {"max_output_tokens": [None, 8000], "provider": ["azure", "my_vllm"]}
 
@@ -163,6 +187,27 @@ def test_an_outcome_names_the_provider_it_was_sent_to_and_reads_back() -> None:
     fields = _proxy_event(UsageEventPhase.OUTCOME, None).to_redis_fields()
     assert "provider" not in fields
     assert _normalize_event("1757289600000-1", fields)["provider"] is None
+
+
+@pytest.mark.parametrize(
+    ("kind", "action"),
+    [
+        (UsageEventKind.ADMIN_LIFECYCLE, "issue"),
+        (UsageEventKind.ADMIN_LIFECYCLE, "revoke"),
+        (UsageEventKind.CONSOLE_LIFECYCLE, "supersede"),
+    ],
+)
+def test_only_a_supersede_can_say_until_when_a_key_works(kind: UsageEventKind, action: str) -> None:
+    with pytest.raises(ValueError, match="only a supersede says until when a key works"):
+        UsageEvent(
+            event_kind=kind,
+            correlation_id="corr-admin-125",
+            route="/api/keys",
+            actor=ACTOR,
+            action=action,
+            status_after="active",
+            grace_until="2026-06-18T12:35:00+00:00",
+        )
 
 
 def test_only_an_outcome_can_name_a_provider() -> None:

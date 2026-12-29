@@ -17,6 +17,7 @@ import {
   MODELS_KEY,
   PROVIDERS_KEY,
   SCOPE_ACTIVE_KEY_PATTERN,
+  SECRET_KEY_PREFIX,
   SESSION_COOKIE_NAME,
   SESSION_KEY_PATTERN,
   SETTLE_MS,
@@ -90,6 +91,17 @@ export class Ledger {
       }
     }
     throw new Error(`no scope holds ${kid} as its active key`)
+  }
+
+  /** As if this key's time had come: its record ends a second ago. */
+  async expireKey(kid: string): Promise<void> {
+    const changed = await this.client.hSet(
+      `${SECRET_KEY_PREFIX}${kid}`,
+      "expires_at",
+      new Date(Date.now() - 1000).toISOString()
+    )
+    // The field was there, so nothing is added: a wrong key would be made here instead.
+    expect(changed, `${kid} has a record`).toBe(0)
   }
 
   /** As after Redis was lost: no model is left, readable or not. */
@@ -268,6 +280,25 @@ export async function traces(page: Page): Promise<string> {
     history: history.state,
   }))
   return [await page.content(), page.url(), JSON.stringify(stores)].join("\n")
+}
+
+/** Holds every request of this method and path from now on, until it is released. */
+export async function hold(page: Page, method: string, path: string) {
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let held = 0
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      if (route.request().method() !== method) return route.fallback()
+      held += 1
+      await released
+      await route.continue()
+    }
+  )
+  return { count: () => held, release }
 }
 
 /** Lets a request that should NOT have happened have the time to happen. */

@@ -17,6 +17,12 @@ const DATE_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
   day: "2-digit",
 })
 
+const TIME_FORMAT = new Intl.DateTimeFormat(UI_LOCALE, {
+  hour: "2-digit",
+  minute: "2-digit",
+  hour12: false,
+})
+
 const NUMBER_FORMAT = new Intl.NumberFormat(UI_LOCALE)
 
 // "3분 전", "2일 전": always a number, never "어제" or "지난주", which name a calendar day or week
@@ -88,6 +94,11 @@ export function formatTimestamp(iso: string | null): string {
 /** The day alone, for columns where the time of day is noise. */
 export function formatDate(iso: string | null): string {
   return formatWith(DATE_FORMAT, iso)
+}
+
+/** The time of day alone, beside its date: "18:05". */
+export function formatTime(iso: string | null): string {
+  return formatWith(TIME_FORMAT, iso)
 }
 
 function formatWith(format: Intl.DateTimeFormat, iso: string | null): string {
