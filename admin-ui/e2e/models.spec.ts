@@ -447,7 +447,10 @@ test("the edit form shows every price with its period; one that applied changes 
     name,
     provider: "alpha",
     provider_model: name,
-    price: price(LONG_AGO, ["1.00", "0.10", "4.00"]),
+    price: {
+      ...price(LONG_AGO, ["1.00", "0.10", "4.00"]),
+      cache_write_per_1m: "1.25",
+    },
   })
   await signIn(page, lane, "alice", "#/models")
   const edit = page.getByRole("dialog", { name: "모델 수정" })
@@ -477,14 +480,28 @@ test("the edit form shows every price with its period; one that applied changes 
     model: name,
   })
   await expect(row(page, name)).toContainText(
-    "입력 1.00 · 캐시 0.10 · 출력 4.00 EUR"
+    "입력 1.00 · 캐시 0.10 · 캐시 쓰기 1.25 · 출력 4.00 EUR"
   )
   await expect(row(page, name)).toContainText(`다음 가격 ${FAR_AHEAD}`)
 
   // --- the one that applies ---
   await modelAction(page, name, "수정")
-  await expect(priceRow(LONG_AGO)).toContainText(`${LONG_AGO} ~ 2098-12-31`)
-  await expect(priceRow(FAR_AHEAD)).toContainText("예정")
+  await expect(priceRow(LONG_AGO).getByRole("cell")).toHaveText([
+    `${LONG_AGO} ~ 2098-12-31`,
+    ...["현재", "1.00", "0.10", "1.25", "4.00", "EUR"],
+  ])
+  // The one amount a price may go without.
+  await expect(priceRow(FAR_AHEAD).getByRole("cell")).toHaveText([
+    new RegExp(`^${FAR_AHEAD} ~`),
+    ...["예정", "0.80", "0.08", "—", "3.20", "EUR"],
+  ])
+  // What a new price would go without is what the day chosen for it has, not the last price.
+  const cacheWrite = edit.getByLabel("캐시 쓰기 (선택)")
+  await expect(cacheWrite).toHaveAccessibleDescription(/그날 단가 1\.25/)
+  await from.fill(FAR_AHEAD)
+  await expect(cacheWrite).not.toHaveAccessibleDescription(/그날 단가/)
+  await from.fill("2098-12-31")
+  await expect(cacheWrite).toHaveAccessibleDescription(/그날 단가 1\.25/)
   await fillPrice(LONG_AGO, ["1.00", "0.25", "4.00"])
   mark = await ledger.mark()
   await save.click()
