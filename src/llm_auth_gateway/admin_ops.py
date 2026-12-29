@@ -139,7 +139,7 @@ async def reissue_secret(
     route: str,
     kid: str,
     ttl_seconds: int | None,
-    keep_old_key: bool,
+    keep_old_key: bool = False,
 ) -> tuple[ReissueSecretResult, str]:
     """Replace a key and record both halves under one correlation id.
 

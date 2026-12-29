@@ -33,6 +33,7 @@ from tests.integration.admin_app_harness import csrf, sign_in
 
 OWNER = {"owner": "svc-agent", "team": "wm-team"}
 KEEP = {"keep_old_key": True}
+BOOTSTRAP = {"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"}
 
 
 @dataclass(frozen=True)
@@ -387,6 +388,27 @@ def test_a_reissue_that_another_overtook_after_it_had_looked_is_refused(
     _with_vault(redis_url, redis_key_prefix, body)
 
 
+def test_code_that_does_not_name_the_choice_blocks_the_old_key(redis_url, redis_key_prefix) -> None:
+    async def body(vault: RedisVault, redis: AsyncRedis) -> None:
+        old = await _create(vault)
+        second = await vault.reissue_secret_record(
+            kid=old.kid, parts=generate_gateway_secret(), pepper=SENTINEL_PEPPER
+        )
+        third, _secret = await admin_ops.reissue_secret(
+            vault=vault,
+            usage_store=RedisUsageStore(redis, redis_key_prefix),
+            pepper=SENTINEL_PEPPER,
+            actor=BOOTSTRAP,
+            route="/admin/secrets/reissue",
+            kid=second.new_record.kid,
+            ttl_seconds=None,
+        )
+
+        assert await _working(vault) == [third.new_record.kid]
+
+    _with_vault(redis_url, redis_key_prefix, body)
+
+
 def test_of_eight_reissues_at_once_one_succeeds(redis_url, redis_key_prefix) -> None:
     async def body(vault: RedisVault, _redis: AsyncRedis) -> None:
         old = await _create(vault)
@@ -423,7 +445,7 @@ def test_the_ledger_keeps_the_time_of_a_kept_key_that_was_revoked_at_once(
             vault=RevokedAtOnce(redis, redis_key_prefix),
             usage_store=usage_store,
             pepper=SENTINEL_PEPPER,
-            actor={"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"},
+            actor=BOOTSTRAP,
             route="/admin/secrets/reissue",
             kid=old.kid,
             ttl_seconds=None,

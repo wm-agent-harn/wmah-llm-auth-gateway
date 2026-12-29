@@ -12,6 +12,8 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+from llm_auth_gateway.dependencies import get_vault
+from llm_auth_gateway.secrets import generate_gateway_secret, parse_gateway_secret
 from tests.conftest import admin_headers
 
 
@@ -363,6 +365,79 @@ def test_a_key_issued_during_the_sweep_does_not_survive_the_offboarding(app_clie
         assert racing.issued_kid in detail["remaining_kids"], (
             "the call failed but did not name the key it left live"
         )
+
+
+def _reissue_keeping(client: TestClient, secret: str) -> str:
+    response = client.post(
+        f"/admin/secrets/{parse_gateway_secret(secret).kid}/reissue",
+        headers=admin_headers(),
+        json={"keep_old_key": True},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["secret"]
+
+
+def _status_at_the_proxy(client: TestClient, secret: str) -> int:
+    return client.get("/v1/models", headers={"Authorization": f"Bearer {secret}"}).status_code
+
+
+def test_a_replaced_key_still_working_goes_with_its_replacement(app_client) -> None:
+    client, _upstream, _settings = app_client
+    create_account(client)
+    old = issue_key(client, "alice", "wm-team", "p1")
+    new = _reissue_keeping(client, old)
+    assert [_status_at_the_proxy(client, secret) for secret in (old, new)] == [200, 200]
+
+    response = client.post("/admin/console/users/alice/offboard", headers=admin_headers())
+
+    assert response.status_code == 200, response.text
+    assert response.json()["revoked_kids"] == [parse_gateway_secret(s).kid for s in (old, new)]
+    assert [_status_at_the_proxy(client, secret) for secret in (old, new)] == [401, 401]
+
+
+class ReissuesTheOtherKeyMidSweep:
+    """A vault through which an admin reissues a key, keeping it, right after the sweep's first
+    revoke -- the first moment the scope lets them, its replaced key being gone."""
+
+    def __init__(self, inner, *, client: TestClient, secret: str) -> None:
+        self._inner = inner
+        self._kid = parse_gateway_secret(secret).kid
+        self._pepper = client.app.state.settings.secret_pepper
+        self.issued_secret: str | None = None
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def revoke_secret(self, kid: str):
+        result = await self._inner.revoke_secret(kid)
+        if self.issued_secret is None:
+            parts = generate_gateway_secret()
+            await self._inner.reissue_secret_record(
+                kid=self._kid, parts=parts, pepper=self._pepper, keep_old_key=True
+            )
+            self.issued_secret = parts.raw_secret
+        return result
+
+
+def test_a_reissue_during_the_sweep_leaves_no_key_working(app_client) -> None:
+    client, _upstream, _settings = app_client
+    app = client.app
+    create_account(client)
+    old = issue_key(client, "alice", "wm-team", "p1")
+    new = _reissue_keeping(client, old)
+
+    racing = ReissuesTheOtherKeyMidSweep(app.state.vault, client=client, secret=new)
+    app.dependency_overrides[get_vault] = lambda: racing
+    try:
+        response = client.post("/admin/console/users/alice/offboard", headers=admin_headers())
+    finally:
+        app.dependency_overrides.pop(get_vault)
+
+    assert racing.issued_secret is not None, "nothing was reissued inside the sweep"
+    assert response.status_code == 200, response.text
+    keys = (old, new, racing.issued_secret)
+    assert [_status_at_the_proxy(client, secret) for secret in keys] == [401, 401, 401]
+    assert set(response.json()["revoked_kids"]) == {parse_gateway_secret(s).kid for s in keys}
 
 
 class AccountVanishesBeforeDelete:

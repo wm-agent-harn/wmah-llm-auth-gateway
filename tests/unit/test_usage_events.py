@@ -92,6 +92,30 @@ def test_admin_lifecycle_event_serializes_actor_and_reissue_metadata() -> None:
     }
 
 
+@pytest.mark.parametrize("grace_until", ["2026-06-18T12:35:00+00:00", None])
+def test_a_supersede_event_says_until_when_the_old_key_works_only_if_it_does(
+    grace_until: str | None,
+) -> None:
+    event = UsageEvent(
+        event_kind=UsageEventKind.ADMIN_LIFECYCLE,
+        correlation_id="corr-admin-124",
+        route="/admin/secrets/lag_kid_old/reissue",
+        kid="lag_kid_old",
+        action="supersede",
+        actor={"kind": "bootstrap_admin_bearer", "id": "bootstrap_admin"},
+        status_after="superseded",
+        superseded_by_kid="lag_kid_new",
+        grace_until=grace_until,
+    )
+
+    fields = event.to_redis_fields()
+
+    assert fields.get("grace_until") == grace_until
+    assert ("grace_until" in fields) is (grace_until is not None)
+    (read,) = UsageListResponse(events=[_normalize_event("1-0", fields)]).events
+    assert (read.grace_until, read.status_after) == (grace_until, "superseded")
+
+
 ACTOR = {"kind": "admin_ui", "id": "alice"}
 CHANGES = {"max_output_tokens": [None, 8000], "provider": ["azure", "my_vllm"]}
 

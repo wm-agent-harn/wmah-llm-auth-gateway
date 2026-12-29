@@ -36,6 +36,7 @@ def _written_fields() -> set[str]:
         "superseded_at": "t",
         "superseded_by_kid": "k",
         "replaces_kid": "k",
+        "grace_until": "t",
     }
     events = [
         UsageEvent(
@@ -87,6 +88,13 @@ def test_the_contract_names_every_event_kind_and_actor_kind() -> None:
 def _values_named_for(field: str) -> set[str]:
     (row,) = re.findall(rf"^\| `{field}` \| .*$", CONTRACT, re.MULTILINE)
     return set(re.findall(r"[a-z_]+", row))
+
+
+def test_the_contract_says_that_a_replaced_key_may_still_work() -> None:
+    (status_row,) = re.findall(r"^\| `status_after` \| lifecycle \| .*$", CONTRACT, re.MULTILINE)
+
+    assert {"supersede", "superseded", "grace_until"} <= set(re.findall(r"[a-z_]+", status_row))
+    assert "superseded_at" in _values_named_for("grace_until")
 
 
 def test_the_contract_names_what_a_claude_model_records() -> None:

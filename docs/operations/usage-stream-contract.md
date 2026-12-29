@@ -8,7 +8,7 @@
 - `redis_key_prefix`는 env `LAG_REDIS_KEY_PREFIX` (`config.py:21`, 기본값 `lag`) → 실키 **`lag:usage:stream`**
 - **prefix 구분 주의**: systemd 유닛(`wmah-lag.service`)의 `wmah-secret-run … --redis-key-prefix wmah`는 **vault 부트스트랩**(runtime_vault) 네임스페이스 인자로 이 prefix와 무관하다. `LAG_REDIS_KEY_PREFIX`는 현재 어떤 배포 표면에도 바인딩되어 있지 않아(manifest는 비밀 4종만 바인딩, 유닛 `Environment=`에도 없음) 기본값 `lag`가 적용 중이다.
 
-## 필드 전수 (29종)
+## 필드 전수 (30종)
 
 값은 전부 **문자열**로 XADD된다. dict 값(`provider_usage`, `actor`, `changes`)은 `json.dumps(value, sort_keys=True, separators=(",", ":"))`로 직렬화된다(`usage.py:135-136`) — 소비자는 JSON 파싱으로 복원한다.
 
@@ -33,7 +33,7 @@
 | `phase` | proxy 처리 단계 (proxy 이벤트는 phase 필수 — `usage.py:74-75`). 한 요청의 `attempt`와 `outcome`은 `correlation_id`와 `model`이 같고, 관리 앱의 응답 시간은 둘의 `occurred_at` 차이다(#129) |
 | `event_type` | **legacy alias** — `phase`와 동일 값 복제 |
 
-### optional 18 — 값이 있을 때만 존재
+### optional 19 — 값이 있을 때만 존재
 
 | 필드 | 주 사용 kind | 설명 |
 |---|---|---|
@@ -45,16 +45,17 @@
 | `provider_usage` | proxy(성공) | provider 토큰 사용량 dict의 JSON 문자열. Claude 모델이면 provider의 원본이 아니라 호출자가 받은 OpenAI 모양이다(#128): `prompt_tokens`(캐시에서 읽고 쓴 것 포함), `completion_tokens`, `total_tokens`, `prompt_tokens_details`의 `cached_tokens`·`cache_write_tokens`, `completion_tokens_details`의 `reasoning_tokens`. 거절된 답에도 있으나, 과금되었다는 뜻은 아니다. 관리 앱과 콘솔의 금액(#129)은 이 가운데 `total_tokens`와 `reasoning_tokens`를 뺀 이름과, `/v1/responses`의 `input_tokens`·`output_tokens`·`input_tokens_details`를 읽는다 |
 | `actor` | lifecycle | 수행 주체 dict `{kind, id}`의 JSON 문자열 (lifecycle 필수 — `usage.py:76-89`). `kind`: `bootstrap_admin_bearer`(`/admin/*` bearer, id 고정 `bootstrap_admin`) \| `console_user`(개발자 콘솔, id=username) \| `admin_ui`(관리 앱 운영자, id=운영자명 — #62) \| `gateway_start`(게이트웨이 시작 때 빈 모델 표를 채움, id 고정 `LAG_MODELS` — #127). 값 추가 근거는 아래 「actor.kind 값 추가」 |
 | `action` | lifecycle·proxy | 행위 (`issue`/`revoke`/`supersede`/`responses`/`models` 등; lifecycle 필수) |
-| `status_after` | lifecycle | 행위 이후 키 상태 (lifecycle 필수) |
+| `status_after` | lifecycle | 행위 이후 키 상태 (lifecycle 필수). **예외: `supersede`는 언제나 `superseded`이고, `grace_until`이 있으면 그 키는 그 시각까지 인증된다**(#130, 아래 「`grace_until` 추가와 `status_after`의 예외」) |
 | `label` | lifecycle | 키 라벨 |
 | `revoked_at` | lifecycle | 폐기 시각 |
-| `superseded_at` | lifecycle | supersede 시각 |
+| `superseded_at` | lifecycle | 재발급이 옛 키를 바로 막은 시각. `grace_until`이 있는 이벤트에는 없다 |
 | `superseded_by_kid` | lifecycle | 대체한 새 키 kid |
 | `replaces_kid` | lifecycle | 대체된 옛 키 kid |
 | `lost_event_count` | ledger_gap | 그 창에서 유실된 **lifecycle** 이벤트 수 (숫자의 str). proxy usage 는 포함하지 않는다 — 아래 표 참조. **승격 컬럼이 아니다**, 소비자는 `raw->>'lost_event_count'`로 읽는다 |
 | `lost_window_start` | ledger_gap | 그 결손이 시작된 시각 ISO-8601. 역시 `raw` 전용 |
 | `provider` | proxy(outcome) | 요청을 받은 provider의 이름. provider에 넘긴 요청의 outcome에만 있으므로, **있으면 「그 provider로 보냈다」는 뜻이다**(`usage.py`가 다른 이벤트에 실리는 것을 거부한다). 승격 컬럼이 아니다: `raw->>'provider'` |
 | `changes` | model_lifecycle | 바뀐 필드 전부를 담은 `{필드: [이전, 이후]}` dict의 JSON 문자열. 가격은 `prices` 목록 전체가 이전·이후로 들어간다. 승격 컬럼이 아니다: `raw`에는 문자열로 있으므로 `(raw->>'changes')::jsonb` |
+| `grace_until` | lifecycle(supersede) | 옛 키가 막히는 시각 ISO-8601. **있으면 옛 키를 바로 막지 않고 유지하기로 고른 재발급이다**(#130). 재발급할 때 정한 시각이고, 그 전에 옛 키를 폐기하면 그 키의 `revoke` 이벤트가 따로 온다. 이 이벤트에는 `superseded_at`이 없다. 승격 컬럼이 아니다: `raw->>'grace_until'` |
 
 ### `console_lifecycle` — 콘솔 **계정** 사건 (필드 추가 0)
 
@@ -194,6 +195,23 @@ Claude 모델이 들어오면서 필드는 그대로(29종)이고 값의 뜻이 
 | ops-console read-model | 집계 불변, 이름은 원문 | `error_category`를 읽는 질의는 **마지막 성공 뒤의** outcome만 센다(`server/overview.ts:51-57`). 그래서 까닭이 실린 성공은 들어가지 않는다. 새 `result`는 한국어 이름이 없어 값 그대로 나온다(`:82`) |
 | Grafana / sql_exporter | 무영향 | `wmah-infra/observability`에 `lag_audit`·`usage_events`·`error_category` 참조 0건 |
 | **이 레포** | 무영향 | `schemas.py`의 `result`·`error_category`는 열린 문자열이다. 관리 화면은 `result`만 보고 실패를 표시하고(`admin-ui/src/lib/audit.ts` `isFailedProxyOutcome`), 토큰 합계는 `provider_usage`의 `total_tokens`를 더하므로(`admin_app/audit_pg.py`) Claude의 답도 든다 |
+
+### `grace_until` 추가와 `status_after`의 예외 (2026-12-29 재측정, #130)
+
+재발급할 때 옛 키를 최대 24시간 유지할 수 있게 되면서 필드가 하나 늘고(30종), `status_after`가 실제와 다를 수 있는 경우가 하나 생긴다. 읽는 쪽을 origin/dev(wmah-data `5c39593` · wmah-ops-console `af79bfb` · wmah-infra `441ee17`)에서 다시 쟀다. **`wmah-data`에 먼저 들어가야 할 변경은 없다.**
+
+- 유예 중인 옛 키는 인증되지만 그 `supersede` 이벤트의 `status_after`는 `superseded`다. 유예가 끝날 때는 이벤트가 오지 않으므로, `active`로 적으면 키마다 마지막 이벤트를 보는 소비자가 그 키를 영영 활성으로 센다.
+- **대가**: 유예 동안 원장은 살아 있는 키를 `superseded`라고 말한다. 키가 지금 인증되는지 알려면 `grace_until`을 함께 읽는다. `grace_until`을 모르는 소비자에게는 그 키가 이미 막힌 것으로 보인다.
+- `superseded_at`에 미래의 시각을 싣지 않는다. 그 필드의 뜻이 바뀌기 때문이다. 지금까지의 이벤트는 모두 새 정의에 맞는다.
+- 유예가 끝난 뒤의 401은 `error_category`가 `superseded_secret`이 아니라 `expired_secret`이다. 교체된 키인지는 같은 `kid`의 `supersede` 이벤트로 안다.
+
+| 축 | 결과 | 근거 |
+|---|---|---|
+| wmah-data sink | 무영향 | `status_after`는 화이트리스트 없는 승격 텍스트(`src/lag_usage_sink.py:91`), 새 필드는 `raw`에만 남는다(`:284`) |
+| PG `lag_audit.usage_events` | 무영향 | `status_after text`(`migration/V003__lag_audit_schema.sql:36`), 값 CHECK 없음. `raw`는 jsonb(`:38`) |
+| ops-console read-model | 유예 동안 활성 키를 그만큼 적게 센다 | 키마다 마지막 `admin_lifecycle` 이벤트의 `status_after`가 `active`인 것을 센다(`server/overview.ts:44-48`). `grace_until`은 읽지 않는다 |
+| Grafana / sql_exporter | 무영향 | `wmah-infra/observability`에 `lag_audit`·`usage_events`·`status_after` 참조 0건 |
+| **이 레포** | **같이 넓혔다** | `usage.py`(`_normalize_event`), `schemas.py`(`AdminLifecycleEvent`), 관리 앱의 감사 조회와 CSV(`admin_app/audit_pg.py` `RAW_EVENT_COLUMNS`, CSV의 마지막 열) |
 
 ### actor.kind 값 추가 (`admin_ui`, 2026-10-10 실측, #63)
 

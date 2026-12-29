@@ -179,7 +179,7 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 | API | 인증 | 설명 |
 |---|---|---|
 | `POST /admin/secrets` | `Authorization: Bearer <admin-token>` | `owner`, `team` 필수와 `project`, `label`, `ttl_days` 선택 필드로 gateway secret을 발급합니다. raw secret은 이 응답에서 한 번만 반환됩니다. |
-| `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. 선택 body `{"ttl_days": N}`으로 새 key의 기간을 정하며, 생략하면 기존 key의 기간을 물려받습니다. |
+| `POST /admin/secrets/{kid}/reissue` | admin bearer | 명시적 재발급입니다. 기존 key를 atomically **supersede** 하고 새 raw secret을 한 번만 반환합니다. 선택 body `{"ttl_days": N}`으로 새 key의 기간을 정하며, 생략하면 기존 key의 기간을 물려받습니다. `{"keep_old_key": true}`이면 기존 key를 바로 막지 않고 최대 24시간 더 유지합니다(아래 「교체 유예」). 응답의 `replaced_key`는 기존 key의 metadata입니다. |
 | `GET /admin/secrets` | admin bearer | secret metadata 조회. raw secret/verifier hash는 반환하지 않고 lifecycle metadata를 유지합니다. |
 | `POST /admin/secrets/{kid}/revoke` | admin bearer | 해당 `kid`만 폐기합니다. |
 | `GET /admin/usage` | admin bearer | proxy usage, admin lifecycle audit, 콘솔 계정 수명주기(`console_lifecycle`) audit, 모델 표의 변경(`model_lifecycle`), 그리고 원장 자신의 결손 신고(`ledger_gap`)를 함께 읽는 운영 조회면입니다. 각 row는 `event_kind` discriminator를 가지며 `limit`, `event_kind`, `action`, `kid`, `owner`, `team`, `project`, `correlation_id`([요청 번호](#x-request-id와-재시도)) exact-match AND filter를 지원합니다. 조건에 맞는 이벤트 가운데 **가장 최근 `limit`개**(기본 100, 최대 1000)를 **오래된 순**으로 돌려줍니다. usage stream이 7일 마진으로 트림되므로 **최근 retention 창(기본 7일) 실시간 조회면**이며, 전체 이력은 PG `lag_audit`([관리 앱](#관리-앱)의 감사 검색, Grafana)가 담당합니다([stream 계약](docs/operations/usage-stream-contract.md)). |
@@ -197,11 +197,15 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
 | `GET /healthz` | 없음 | `{"status": "ok"}`를 반환합니다. Redis와 Provider 상태는 확인하지 않습니다. |
 
 - `POST /admin/secrets` payload는 `owner`, `team` 필수와 `project`, `label`, `ttl_days` 선택 필드만 사용합니다.
-- **key 기간(`ttl_days`)**: 정수 일수 1~365, 생략하면 30일입니다. 범위를 벗어나면 `422`이고 key는 만들어지지 않습니다. 환경변수로 들고 다니는 서비스 key처럼 30일마다 교체하기 어려운 경우를 위한 것이며, 정해진 기간은 응답과 `GET /admin/secrets`의 `expires_at`으로 확인합니다. 재발급은 `ttl_days`를 주지 않으면 **기존 key의 기간(`expires_at − created_at`)을 그대로** 씁니다 — 90일 key를 재발급했는데 30일로 줄어드는 일이 없도록 하기 위함입니다. **개발자 콘솔(`POST /console/keys`)에서 직접 발급하는 key는 30일 고정**이며, 콘솔 요청에 `ttl_days`를 넣으면 `422`입니다. 기간은 관리자가 정합니다.
-- 기본 no-overlap 범위는 `(owner, team, project)`입니다. 동일 scope의 활성 key가 이미 있으면 revoke, expiry, explicit reissue 전까지 중복 발급하지 않습니다.
-- Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`가 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다.
+- **key 기간(`ttl_days`)**: 정수 일수 1~365, 생략하면 30일입니다. 범위를 벗어나면 `422`이고 key는 만들어지지 않습니다. 환경변수로 들고 다니는 서비스 key처럼 30일마다 교체하기 어려운 경우를 위한 것이며, 정해진 기간은 응답과 `GET /admin/secrets`의 `expires_at`으로 확인합니다(교체 유예 중인 key의 `expires_at`은 앞당겨진 시각입니다). 재발급은 `ttl_days`를 주지 않으면 **기존 key의 기간(`expires_at − created_at`)을 그대로** 씁니다 — 90일 key를 재발급했는데 30일로 줄어드는 일이 없도록 하기 위함입니다. **개발자 콘솔(`POST /console/keys`)에서 직접 발급하는 key는 30일 고정**이며, 콘솔 요청에 `ttl_days`를 넣으면 `422`입니다. 기간은 관리자가 정합니다.
+- 기본 no-overlap 범위는 `(owner, team, project)`입니다. 동일 scope의 활성 key가 이미 있으면 revoke, expiry, explicit reissue 전까지 중복 발급하지 않습니다. 교체 유예를 고른 재발급만 예외이며, 한 scope에서 동작하는 key는 최대 둘입니다.
+- **교체 유예(`keep_old_key`)**: 재발급은 옛 key를 바로 막습니다. `{"keep_old_key": true}`를 보내면 옛 key가 24시간 더 동작하고 그 뒤 저절로 막히므로(`401`), 그동안 서비스에 새 key를 넣습니다. 옛 key의 원래 만료가 24시간보다 먼저면 그때 막힙니다. **key가 유출됐다면 쓰지 마세요.** 유예 중에도 두 key를 따로 폐기할 수 있고, 새 key를 폐기해도 옛 key는 정해진 시각까지 동작합니다. 오프보딩은 둘 다 폐기합니다.
+- 교체 유예 중에는 그 scope의 어느 key도 재발급할 수 없습니다. `409 previous_key_still_valid`와 함께 아직 동작하는 옛 key의 `kid`와 막히는 시각 `grace_until`을 돌려줍니다. 새 key가 유출됐거나 raw secret을 잃었다면 길은 둘입니다.
+  - 서비스가 아직 옛 key를 쓰면: 새 key를 폐기하고 같은 scope로 새로 발급합니다. 서비스는 끊기지 않습니다. 재발급이 아니라 발급이므로 `ttl_days`와 `label`을 다시 적어야 합니다(`ttl_days`를 생략하면 30일).
+  - 서비스가 이미 새 key를 쓰면: 옛 key를 폐기하고 새 key를 재발급합니다. 기간과 `label`은 이어지지만, 옛 key를 쓰는 곳이 남아 있으면 그곳은 바로 끊깁니다.
+- Secret metadata에는 `status`, `created_at`, `expires_at`, `revoked_at`, `superseded_at`, `supersedes_kid`, `superseded_by_kid`, `grace_until`이 포함되어 lifecycle 상태가 durable admin 기록으로 남습니다. `grace_until`은 교체 유예 중인 key에만 있고 그 key가 막히는 시각입니다. 그동안 `status`는 `active`이며, 지나면 `expired`가 되고 `grace_until`은 `null`입니다. `superseded_by_kid`가 있어도 유예 중이면 아직 동작합니다.
 - 위 `/admin/*`(bearer) 경로의 admin lifecycle audit `actor`는 공유 bootstrap admin principal(`bootstrap_admin_bearer` / `bootstrap_admin`)만 기록합니다. 사람 단위 관리자 식별은 [관리 앱](#관리-앱)을 거친 조작에서 성립합니다 — 그 경로는 `admin_ui` + 운영자 이름을 기록합니다.
-- `/admin/usage` admin lifecycle event는 issue / revoke / supersede 행위를 같은 피드에서 노출하고, reissue는 old key의 supersede event와 new key의 issue event를 한 correlation으로 남깁니다.
+- `/admin/usage` admin lifecycle event는 issue / revoke / supersede 행위를 같은 피드에서 노출하고, reissue는 old key의 supersede event와 new key의 issue event를 한 correlation으로 남깁니다. 교체 유예를 고른 재발급이면 supersede event에 옛 key가 막히는 시각 `grace_until`이 있습니다. 이때도 `status_after`는 `superseded`입니다([stream 계약](docs/operations/usage-stream-contract.md)).
 - `console_lifecycle` event는 콘솔 **계정**의 create / reset / delete / offboard를 남깁니다. 계정에는 키가 없으므로 `kid`가 비고 `status_after`가 발행되지 않습니다 — 키 이벤트와 형태가 다른 것이 의도이며 근거는 [stream 계약](docs/operations/usage-stream-contract.md)에 있습니다. 오프보딩은 계정 event 1건과 폐기된 키마다의 revoke event를 한 correlation으로 남기므로, **키를 0개 들고 있던 계정의 오프보딩도 원장에 남습니다**.
 
 ## 클라이언트 빠른 시작
@@ -1201,6 +1205,6 @@ WCAG 2.2 §5.3은 적합성 선언이 담아야 할 항목을 규정합니다. �
 | 문서 | 설명 |
 |---|---|
 | [`docs/operations/secret-boundary-and-e2e.md`](docs/operations/secret-boundary-and-e2e.md) | Provider secret, gateway-issued secret, Redis registry, external runtime-vault bootstrap 경계 |
-| [`docs/operations/usage-stream-contract.md`](docs/operations/usage-stream-contract.md) | usage 이벤트 Redis Stream 포맷 계약 — 필드 29종 전수, alias·직렬화 규칙, 호환성 등급, retention/trim 소유권(wmah-data sink) |
+| [`docs/operations/usage-stream-contract.md`](docs/operations/usage-stream-contract.md) | usage 이벤트 Redis Stream 포맷 계약 — 필드 30종 전수, alias·직렬화 규칙, 호환성 등급, retention/trim 소유권(wmah-data sink) |
 | [`wmah-key-vault`](https://github.com/wm-agent-harn/wmah-key-vault) | shared runtime-vault owner와 `wmah-secret` / `wmah-secret-run` bootstrap 경계 |
 | [`CONTRIBUTING.md`](CONTRIBUTING.md) | 이 저장소의 공통 이슈/브랜치/PR 규칙 |
