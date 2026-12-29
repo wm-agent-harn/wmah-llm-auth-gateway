@@ -150,6 +150,30 @@ def test_counted_by_many_at_once_each_event_counts_once(
     assert set(most.values()) == {1}
 
 
+def test_what_another_process_counted_in_between_is_not_counted_again(
+    run, used, add, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add(outcome(noon(2)), outcome(noon(2)))
+    read_sums, others = Pipeline.hmget, []
+
+    async def after_the_other(self: Pipeline, *args: Any) -> Any:
+        # The entries are read by now, and nothing of them is stored.
+        if others:
+            await others.pop().count_new()
+        return await read_sums(self, *args)
+
+    monkeypatch.setattr(Pipeline, "hmget", after_the_other)
+
+    async def one_overtakes(counter: RedisDailyUsage, other: RedisDailyUsage) -> None:
+        others.append(other)
+        await counter.count_new()
+
+    run(one_overtakes, counters=2)
+
+    assert others == []
+    assert used() == (None, {(2, "kid-1"): 2})
+
+
 def test_what_does_not_count_holds_up_nothing_behind_it(
     count, used, add, raw_redis: Redis, stream: str, redis_key_prefix: str
 ) -> None:
