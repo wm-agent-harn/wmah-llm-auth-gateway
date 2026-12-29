@@ -33,6 +33,7 @@ import {
   CONSOLE_OUTPUT_DIR_ENV,
   CONSOLE_PROVIDER,
   CONSOLE_STREAM_KEY,
+  MS_PER_DAY,
   SECRET_PREFIXES,
   SECRET_VALUE_CHARS,
   type ConsoleLaneState,
@@ -44,7 +45,7 @@ async function beginUsageStream(redisUrl: string): Promise<void> {
   const client = createClient({ url: redisUrl })
   await client.connect()
   try {
-    const at = Date.now() - 40 * 86_400_000
+    const at = Date.now() - 40 * MS_PER_DAY
     await client.xAdd(CONSOLE_STREAM_KEY, `${at}-0`, { event_kind: "e2e" })
   } finally {
     await client.close()

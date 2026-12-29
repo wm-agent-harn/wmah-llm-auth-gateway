@@ -83,7 +83,7 @@ class RedisDailyUsage:
                     # Another process counted these first, or the connection went away without
                     # saying whether they were stored. The state says which.
                     before, reached = reached, await self._redis.hget(self.state_key, "last")
-                    failed = failed + 1 if reached == before else 0
+                    failed = failed + 1 if reached == before else 1
                     if failed == TRIES:
                         raise RedisConnectionError("lost in every transaction") from exc
 

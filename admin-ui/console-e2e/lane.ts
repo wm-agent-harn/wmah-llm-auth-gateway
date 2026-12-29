@@ -44,6 +44,7 @@ export const CONSOLE_OUTPUT_DIR_PREFIX = "lag-console-e2e-results-"
 export const CONSOLE_KEY_PREFIX = "lagconsolee2e"
 // usage.py usage_stream_key: where the gateway records every call, and reads usage from.
 export const CONSOLE_STREAM_KEY = `${CONSOLE_KEY_PREFIX}:usage:stream`
+export const MS_PER_DAY = 86_400_000
 // The one provider the lane's gateway is connected to. It is never called.
 export const CONSOLE_PROVIDER = "e2e"
 // The gateway's expiring-soon threshold (page.py), read from the package the lane runs rather

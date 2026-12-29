@@ -35,11 +35,11 @@ import {
   CONSOLE_USAGE_PATH,
   JSON_MEDIA_TYPE,
   LOGOUT_FAILED,
+  MS_PER_DAY,
   type ConsoleLaneState,
 } from "./lane.ts"
 import type { Locator, Page } from "@playwright/test"
 
-const MS_PER_DAY = 86_400_000
 const KEY_TTL_DAYS = 30
 const SERVICE_UNAVAILABLE = 503
 

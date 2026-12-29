@@ -350,10 +350,14 @@ def test_a_connection_lost_with_the_answer_counts_nothing_twice(
     assert used() == (day(5), {(5, "kid-1"): 1})
 
 
+@pytest.mark.parametrize("counted", [False, True], ids=["the first count", "a later count"])
 def test_a_connection_that_is_lost_every_time_ends_the_count(
-    count, used, add, monkeypatch: pytest.MonkeyPatch
+    counted: bool, count, used, add, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     add(outcome(noon(5)))
+    if counted:
+        count()
+        add(outcome(noon(4)))
     tries: list[None] = []
 
     async def never(self: Pipeline, *_args: Any, **_options: Any) -> None:
@@ -367,7 +371,7 @@ def test_a_connection_that_is_lost_every_time_ends_the_count(
 
     assert len(tries) == daily_usage.TRIES
     count()
-    assert used() == (day(5), {(5, "kid-1"): 1})
+    assert used() == (day(5), {(5, "kid-1"): 1} | ({(4, "kid-1"): 1} if counted else {}))
 
 
 # --- what left the stream ---------------------------------------------------------------------
