@@ -121,6 +121,16 @@ export function keyLastUsed(
   return { at: key.last_used_at, text: formatTimeAgo(key.last_used_at, now) }
 }
 
+/** A loaded list with this key as an action's answer gives it, before the list is read again. */
+export function withKey(list: KeyList, changed: Key): KeyList {
+  return {
+    ...list,
+    keys: list.keys.map((key) =>
+      key.kid === changed.kid ? { ...key, ...changed } : key
+    ),
+  }
+}
+
 /** A loaded list as a reissue leaves it, before it is read again: the old key as the answer
  * gives it, and the new key without its raw value, which the lists never hold. A list that does
  * not hold the old key is left as it is. */
@@ -130,12 +140,7 @@ export function withReissued(list: KeyList, reissued: ReissuedKey): KeyList {
   if (!list.keys.some((key) => key.kid === replaced.kid)) return list
   return {
     ...list,
-    keys: [
-      ...list.keys.map((key) =>
-        key.kid === replaced.kid ? { ...key, ...replaced } : key
-      ),
-      { ...issued, last_used_at: null },
-    ],
+    keys: [...withKey(list, replaced).keys, { ...issued, last_used_at: null }],
   }
 }
 

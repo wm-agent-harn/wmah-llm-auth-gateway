@@ -10,6 +10,7 @@ import {
   keyLastUsed,
   keyLineage,
   revokeNote,
+  withKey,
   withReissued,
 } from "@/lib/keys"
 
@@ -283,6 +284,45 @@ describe("while a replaced key goes on working", () => {
 
   it("the 만료 column gives the time the old key is blocked", () => {
     expect(keyEnd(old).at).toBe(BLOCKED_AT)
+  })
+})
+
+describe("withKey", () => {
+  const old = key({
+    kid: "old",
+    grace_until: daysAgo(-1),
+    expires_at: daysAgo(-1),
+    remaining_days: 1,
+    superseded_by_kid: "new",
+  })
+  const fresh = key({ kid: "new", supersedes_kid: "old" })
+  const revoked = key({
+    ...fresh,
+    status: "revoked",
+    revoked_at: daysAgo(0),
+    remaining_days: null,
+  })
+  const loaded: KeyList = {
+    keys: [old, fresh].map((item) => ({ ...item, last_used_at: daysAgo(1) })),
+    last_used_available: true,
+  }
+
+  it("the list holds the key as the answer gives it, and when it was last used", () => {
+    expect(withKey(loaded, revoked)).toEqual({
+      keys: [
+        { ...old, last_used_at: daysAgo(1) },
+        { ...revoked, last_used_at: daysAgo(1) },
+      ],
+      last_used_available: true,
+    })
+  })
+
+  it("the new key just revoked is not said to go on working", () => {
+    const { keys } = withKey(loaded, revoked)
+    expect(revokeNote(keys[0], keys)).toBe(
+      "같은 범위에 동작하는 다른 키가 없습니다."
+    )
+    expect(keyDisplayStatus(keys[0], keys)).toBe("expiring")
   })
 })
 

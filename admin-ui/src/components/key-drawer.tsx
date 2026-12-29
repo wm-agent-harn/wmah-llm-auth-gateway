@@ -21,7 +21,7 @@ import {
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
 import { EMPTY_AUDIT_FILTERS } from "@/lib/api"
-import type { Key } from "@/lib/api-types"
+import type { Key, KeyList } from "@/lib/api-types"
 import { eventSummary } from "@/lib/audit"
 import { KEY_HISTORY_DAYS, KEY_HISTORY_LIMIT } from "@/lib/constants"
 import { formatTimestamp, lastHours } from "@/lib/format"
@@ -31,6 +31,7 @@ import {
   keyEnd,
   keyLineage,
   revokeNote,
+  withKey,
   type LineageLink,
 } from "@/lib/keys"
 import { queryKeys } from "@/lib/query"
@@ -128,6 +129,12 @@ function KeyDetails({
     // The revoke's answer is the key as it now is — shown even when the list, filtered
     // by status, no longer holds it.
     onChanged(result)
+    // In the lists as well, which may fail to be read again: the revoke dialog of the other key
+    // of this scope would go on saying that this one works.
+    queryClient.setQueriesData<KeyList>(
+      { queryKey: queryKeys.keys },
+      (list) => list && withKey(list, result)
+    )
     toast.add({ title: `${result.kid} 폐기됨`, type: "success" })
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: queryKeys.keys }),

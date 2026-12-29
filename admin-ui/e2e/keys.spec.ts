@@ -403,6 +403,47 @@ test("while a replaced key still works: a reissue is refused with both ways on, 
   )
 })
 
+test("the new key revoked and the list not read again: the old key's revoke dialog does not say the new one works", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const old = await apiPost<IssuedKey>(api, KEYS_PATH, {
+    owner: uniqueName("grace"),
+    team: "e2e-team",
+  })
+  const fresh = await apiPost<ReissuedKey>(
+    api,
+    `${KEYS_PATH}/${old.kid}/reissue`,
+    { keep_old_key: true }
+  )
+  await signIn(page, lane, "alice", "#/keys")
+  const drawer = await openDrawer(page, fresh.kid)
+  await page.route(
+    (url) => url.pathname === KEYS_PATH,
+    (route) =>
+      route.fulfill({ status: 503, json: { error: "redis_unavailable" } })
+  )
+  await drawer.getByRole("button", { name: `${fresh.kid} 폐기` }).click()
+  const confirm = page.getByRole("alertdialog", { name: "키 폐기" })
+  await confirm.getByRole("button", { name: "키 폐기", exact: true }).click()
+  await expect(confirm).toBeHidden()
+  await expect(
+    page.locator('[role="alert"][data-error-code="redis_unavailable"]')
+  ).not.toHaveCount(0)
+  const badge = drawer.locator("[data-status-badge]")
+  await expect(badge).toHaveText("폐기됨")
+
+  // By the lineage: the table is not shown while its list cannot be read.
+  await drawer.getByRole("button", { name: `${old.kid} 상세` }).click()
+  await expect(badge).toHaveText("만료 임박")
+  await drawer.getByRole("button", { name: `${old.kid} 폐기` }).click()
+  await expect(confirm).toContainText(
+    "같은 범위에 동작하는 다른 키가 없습니다."
+  )
+  await expect(confirm).not.toContainText("계속 동작합니다")
+})
+
 test("a raw key on screen is gone after a reload, and the backend cannot show it again", async ({
   page,
   lane,
