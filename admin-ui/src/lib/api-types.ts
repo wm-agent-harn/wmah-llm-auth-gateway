@@ -25,14 +25,15 @@ export type Key = {
   superseded_by_kid: string | null
   supersedes_kid: string | null
   // When a replaced key that a reissue kept working is blocked (#130); null for every other key.
-  grace_until: string | null
+  // A backend rolled back under an open screen leaves this out, and the two fields below as well.
+  grace_until?: string | null
 }
 
 // The one response that carries a raw key: an issue or a reissue. Shown once.
 export type IssuedKey = Key & { secret: string }
 
 // A reissue's answer: the new key, and the key it replaced as it now is.
-export type ReissuedKey = IssuedKey & { replaced_key: Key }
+export type ReissuedKey = IssuedKey & { replaced_key?: Key }
 
 // A key as the list gives it (#95): with when it last served a proxy call, from the audit
 // database (audit_pg.py last_used) — null when it has no such record, or when the times could
@@ -141,7 +142,7 @@ export type AuditEvent = {
   // On a change to a model: {field: [before, after]}.
   changes: Record<string, unknown> | null
   // On the supersede of a key that was kept working: when it is blocked.
-  grace_until: string | null
+  grace_until?: string | null
 }
 
 export type AuditPage = {

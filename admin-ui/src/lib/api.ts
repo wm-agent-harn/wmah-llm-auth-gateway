@@ -209,7 +209,7 @@ export function describeApiError(error: ApiError): ErrorDescription {
       return make(
         "conflict",
         "같은 범위에 활성 키가 이미 있습니다",
-        "기존 키를 재발급하거나 폐기하세요."
+        "그 키를 재발급하거나 폐기하세요. 교체 유예 중이면 재발급할 수 없습니다."
       )
     case "revoked_key":
     case "expired_key":

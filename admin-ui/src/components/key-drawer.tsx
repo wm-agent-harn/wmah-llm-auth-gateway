@@ -143,7 +143,7 @@ function KeyDetails({
   }
 
   // A replaced key that still works was reissued already.
-  const canReissue = item.status === "active" && item.grace_until === null
+  const canReissue = item.status === "active" && item.grace_until == null
   const canRevoke = item.status === "active" || item.status === "expired"
   const stillWorks = revokeNote(item, keys)
   return (
@@ -180,7 +180,7 @@ function KeyDetails({
           <dt className="text-muted-foreground">만료</dt>
           <dd className="tabular-nums">
             {formatTimestamp(item.expires_at)}
-            {item.grace_until !== null
+            {item.grace_until != null
               ? "에 막힘"
               : (item.status === "active" || isGraceOver(item)) && (
                   <>, {keyEnd(item).note}</>

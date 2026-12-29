@@ -17,7 +17,7 @@ import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Spinner } from "@/components/ui/spinner"
 import { toast } from "@/components/ui/toast"
-import { parseTtlDays } from "@/lib/api"
+import { ApiError, parseTtlDays } from "@/lib/api"
 import type { Key, KeyList, ReissuedKey } from "@/lib/api-types"
 import {
   MAX_TTL_DAYS,
@@ -28,6 +28,9 @@ import { formatTimestamp } from "@/lib/format"
 import { withReissued } from "@/lib/keys"
 import { queryKeys } from "@/lib/query"
 import { useApi } from "@/session"
+
+// Refusals for the sake of another key of the scope.
+const SCOPE_REFUSALS = ["previous_key_still_valid", "active_secret_exists"]
 
 /** Replace an active key with a new one in the same scope. The old key stops working at once,
  * or goes on for a while when that is chosen (#130); the new raw value is shown here once. */
@@ -51,7 +54,7 @@ export function ReissueKeyDialog({
   const [pending, setPending] = React.useState(false)
   const [error, setError] = React.useState<unknown>(null)
   const [issued, setIssued] = React.useState<ReissuedKey | null>(null)
-  const blockedAt = issued?.replaced_key.grace_until ?? null
+  const blockedAt = issued?.replaced_key?.grace_until ?? null
 
   function handleOpenChange(next: boolean) {
     if (next || pending) return
@@ -75,7 +78,7 @@ export function ReissueKeyDialog({
         keepOldKey
       )
       setIssued(result)
-      onReissued?.(result.replaced_key)
+      if (result.replaced_key !== undefined) onReissued?.(result.replaced_key)
       // The list is not waited for (#114), and its copy of a key is the one shown: until it is
       // read again, it would hold the old key as it was and not the new one.
       queryClient.setQueriesData<KeyList>(
@@ -92,6 +95,9 @@ export function ReissueKeyDialog({
       void queryClient.invalidateQueries({ queryKey: queryKeys.keyHistories })
     } catch (caught) {
       setError(caught)
+      // Someone else was first: the key this refusal is about may not be in the list yet.
+      if (caught instanceof ApiError && SCOPE_REFUSALS.includes(caught.code))
+        void queryClient.invalidateQueries({ queryKey: queryKeys.keys })
     } finally {
       setPending(false)
     }

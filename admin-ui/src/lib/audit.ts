@@ -9,7 +9,7 @@ import { ACTION_LABELS, EVENT_KIND_LABELS, labelOf } from "@/lib/labels"
 
 /** Until when a replaced key goes on working, on the event of a reissue that kept it. */
 function graceNote(event: AuditEvent): string | null {
-  return event.grace_until === null
+  return event.grace_until == null
     ? null
     : `유예 ${formatTimestamp(event.grace_until)}까지`
 }
@@ -105,6 +105,6 @@ export function eventFields(event: AuditEvent): EventField[] {
     { name: "label", value: text(event.label) },
     { name: "provider", value: text(event.provider) },
     { name: "changes", value: json(event.changes) },
-    { name: "grace_until", value: text(event.grace_until) },
+    { name: "grace_until", value: text(event.grace_until ?? null) },
   ]
 }

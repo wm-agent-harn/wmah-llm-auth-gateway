@@ -342,10 +342,6 @@ for (const kept of [false, true]) {
     } else {
       await expect(badge).toHaveText("교체됨")
     }
-
-    // The choice made for one key is not made for the next.
-    const next = await openReissue(page, fresh.kid)
-    await expect(next.keep).not.toBeChecked()
   })
 }
 
@@ -357,7 +353,7 @@ test("while a replaced key still works: a reissue is refused with both ways on, 
   const scope = { owner: uniqueName("grace"), team: "e2e-team" }
   const old = await apiPost<IssuedKey>(api, KEYS_PATH, scope)
   await signIn(page, lane, "alice", "#/keys")
-  let { dialog, keep } = await openReissue(page, old.kid)
+  const { dialog, keep } = await openReissue(page, old.kid)
   await keep.check()
   const answer = page.waitForResponse((response) =>
     response.url().endsWith(`/${old.kid}/reissue`)
@@ -367,8 +363,12 @@ test("while a replaced key still works: a reissue is refused with both ways on, 
   await dialog.getByRole("button", { name: "닫기", exact: true }).click()
   await expect(dialog).toBeHidden()
 
-  // Closed after a success, with the choice made: the next key's dialog does not have it.
-  ;({ dialog, keep } = await openReissue(page, fresh.kid))
+  // Closed after a success, with the choice made: the next key's dialog does not have it. The
+  // lineage leads there in the same drawer: closing that would take the choice with it.
+  const drawer = page.getByTestId("key-drawer")
+  await drawer.getByRole("button", { name: `${fresh.kid} 상세` }).click()
+  await drawer.getByRole("button", { name: `${fresh.kid} 재발급` }).click()
+  await expect(dialog).toBeVisible()
   await expect(keep).not.toBeChecked()
   await dialog.getByRole("button", { name: "재발급", exact: true }).click()
   const refusal = dialog.locator(
@@ -448,6 +448,32 @@ test("the new key revoked and the list not read again: the old key's revoke dial
     "같은 범위에 동작하는 다른 키가 없습니다."
   )
   await expect(confirm).not.toContainText("계속 동작합니다")
+})
+
+test("a reissue refused because another operator was first: the list is read again and holds the new key", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const old = await apiPost<IssuedKey>(api, KEYS_PATH, {
+    owner: uniqueName("grace"),
+    team: "e2e-team",
+  })
+  await signIn(page, lane, "alice", "#/keys")
+  const { dialog } = await openReissue(page, old.kid)
+  const fresh = await apiPost<ReissuedKey>(
+    api,
+    `${KEYS_PATH}/${old.kid}/reissue`,
+    { keep_old_key: true }
+  )
+  await dialog.getByRole("button", { name: "재발급", exact: true }).click()
+  await expect(
+    dialog.locator('[data-error-code="previous_key_still_valid"]')
+  ).toBeVisible()
+  await expect(page.locator(`tr[data-kid="${fresh.kid}"]`)).toHaveCount(1)
+  await expect(
+    page.locator(`tr[data-kid="${old.kid}"] [data-status-badge]`)
+  ).toHaveText("교체 유예")
 })
 
 test("a key issued in the new one's place and the list not read again: the old key's revoke dialog names it", async ({

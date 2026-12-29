@@ -41,7 +41,7 @@ export function keyDisplayStatus(
   key: Key,
   keys: readonly Key[]
 ): KeyDisplayStatus {
-  if (key.grace_until !== null && otherWorkingKey(key, keys)) return "grace"
+  if (key.grace_until != null && otherWorkingKey(key, keys)) return "grace"
   return isExpiringSoon(key) ? "expiring" : key.status
 }
 
@@ -52,7 +52,7 @@ export function revokeNote(key: Key, keys: readonly Key[]): string | null {
   const other = otherWorkingKey(key, keys)
   if (other !== undefined)
     return `같은 범위의 키 ${other.kid}는 ${formatTimestamp(other.expires_at)}까지 계속 동작합니다.`
-  return key.grace_until === null
+  return key.grace_until == null
     ? null
     : "같은 범위에 동작하는 다른 키가 없습니다."
 }
@@ -96,7 +96,7 @@ export function keyEnd(key: Key): KeyEnd {
       return {
         at: key.expires_at,
         note:
-          key.grace_until === null
+          key.grace_until == null
             ? formatRemaining(key)
             : `${formatTime(key.grace_until)}에 막힘`,
       }
@@ -137,23 +137,25 @@ export function withKey(list: KeyList, changed: Key): KeyList {
   }
 }
 
-/** A key just issued as the lists hold it: not used yet, and never with its raw value. */
-function newlyListed(issued: IssuedKey): ListedKey {
+/** The list with a key just issued first, where the backend puts it: not used yet, and never
+ * with its raw value. A list that was read since holds the key already. */
+function withNewKey(list: KeyList, issued: IssuedKey): KeyList {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- taken out of what is kept
-  const { secret, ...key } = issued
-  return { ...key, last_used_at: null }
+  const { secret, ...added } = issued
+  if (list.keys.some((key) => key.kid === added.kid)) return list
+  return { ...list, keys: [{ ...added, last_used_at: null }, ...list.keys] }
 }
 
 /** A loaded list as a reissue leaves it, before it is read again: the old key as the answer
- * gives it, and the new key first, where the backend puts it. A list that does not hold the old
- * key is left as it is. */
+ * gives it, and the new key. A list that does not hold the old key is left as it is. */
 export function withReissued(list: KeyList, reissued: ReissuedKey): KeyList {
   const { replaced_key: replaced, ...issued } = reissued
-  if (!list.keys.some((key) => key.kid === replaced.kid)) return list
-  return {
-    ...list,
-    keys: [newlyListed(issued), ...withKey(list, replaced).keys],
-  }
+  if (
+    replaced === undefined ||
+    !list.keys.some((key) => key.kid === replaced.kid)
+  )
+    return list
+  return withNewKey(withKey(list, replaced), issued)
 }
 
 /** A loaded list as an issue leaves it, before it is read again: a replaced key that still works
@@ -161,7 +163,7 @@ export function withReissued(list: KeyList, reissued: ReissuedKey): KeyList {
  * backend to say, by that list's filters. */
 export function withIssued(list: KeyList, issued: IssuedKey): KeyList {
   if (otherWorkingKey(issued, list.keys) === undefined) return list
-  return { ...list, keys: [newlyListed(issued), ...list.keys] }
+  return withNewKey(list, issued)
 }
 
 /** A neighbour in a key's lineage, and whether the loaded list holds it (so the drawer can

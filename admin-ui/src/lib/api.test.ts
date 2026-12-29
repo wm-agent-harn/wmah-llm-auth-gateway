@@ -94,6 +94,14 @@ describe("describeApiError", () => {
     expect(description.detail).toContain("다시 시도")
   })
 
+  it("a scope that has a working key: reissue or revoke that one, and not while a replaced key is kept", () => {
+    expect(
+      describeApiError(new ApiError(409, "active_secret_exists")).detail
+    ).toBe(
+      "그 키를 재발급하거나 폐기하세요. 교체 유예 중이면 재발급할 수 없습니다."
+    )
+  })
+
   it("a reissue refused while the replaced key still works names that key, its time and both ways on", () => {
     const until = "2026-12-04T09:05:00+00:00"
     const description = describeApiError(

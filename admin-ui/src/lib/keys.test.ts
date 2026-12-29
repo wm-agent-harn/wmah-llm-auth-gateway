@@ -279,6 +279,15 @@ describe("while a replaced key goes on working", () => {
     expect(revokeNote(other.key, list)).toBe(other.note)
   })
 
+  it("a backend older than this screen names no grace: the key is a plain active one", () => {
+    const older = key({ remaining_days: 20 })
+    delete older.grace_until
+    const list = [older, fresh]
+    expect(keyDisplayStatus(older, list)).toBe("active")
+    expect(keyEnd(older).note).toBe("20일 남음")
+    expect(revokeNote(older, [older])).toBeNull()
+  })
+
   it("both keys count as active", () => {
     expect(keyFigures([old, fresh], NOW).active).toBe(2)
   })
@@ -401,6 +410,21 @@ describe("withReissued", () => {
     const other = list(key({ kid: "other", status: "expired" }))
     expect(withReissued(other, kept)).toBe(other)
   })
+
+  it("an answer without the old key, from an older backend, leaves the list as it is", () => {
+    const before = list(old)
+    const older = { ...kept }
+    delete older.replaced_key
+    expect(withReissued(before, older)).toBe(before)
+  })
+
+  it("a list that holds the new key already does not hold it twice", () => {
+    const before = list(key({ kid: "new" }), old)
+    expect(withReissued(before, kept).keys.map((item) => item.kid)).toEqual([
+      "new",
+      "old",
+    ])
+  })
 })
 
 describe("withIssued", () => {
@@ -442,6 +466,11 @@ describe("withIssued", () => {
       "같은 범위의 키 third는"
     )
     expect(revokeNote(third, result.keys)).toContain("같은 범위의 키 old는")
+  })
+
+  it("a list that holds the new key already does not hold it twice", () => {
+    const before = list(key({ kid: "third" }), revoked, old)
+    expect(withIssued(before, issued)).toBe(before)
   })
 
   it("a list where no key of its owner, team and project works is left as it is", () => {

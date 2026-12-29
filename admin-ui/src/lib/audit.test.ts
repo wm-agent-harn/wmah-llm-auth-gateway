@@ -64,6 +64,18 @@ describe("eventOutcome", () => {
   })
 })
 
+describe("an event from a backend older than this screen", () => {
+  it("says nothing of a grace it does not name", () => {
+    const older = event({ ...KEPT })
+    delete older.grace_until
+    expect(eventOutcome(older)).toBe("superseded")
+    expect(eventSummary(older)).toBe("교체")
+    expect(
+      eventFields(older).find((field) => field.name === "grace_until")?.value
+    ).toBeNull()
+  })
+})
+
 describe("isFailedProxyOutcome", () => {
   const outcome = (result: string | null) =>
     event({ event_kind: "proxy_usage", phase: "outcome", result })
