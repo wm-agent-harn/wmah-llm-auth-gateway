@@ -70,8 +70,8 @@ from tests.conftest import (
 from tests.integration.admin_app_harness import ALICE_PASSWORD, admin_settings, csrf, sign_in
 from tests.integration.audit_pg_harness import (
     APP_PASSWORD,
-    EVENT_INSERT_COLUMNS,
     SUPERUSER_PASSWORD,
+    as_the_sink_copies,
     seed_events,
 )
 
@@ -1242,18 +1242,6 @@ def test_an_audit_export_holds_every_row_the_search_pages_through_in_its_order(
     assert lines[1:] == [[_as_cell(event[name]) for name in columns] for event in events]
 
 
-def _as_the_sink_copies(entry_id: str, event: UsageEvent) -> dict[str, Any]:
-    """The row wmah-data's sink makes of a stream entry: its columns where it has them, and in
-    `raw` every field as the text the stream holds."""
-    fields = event.to_redis_fields()
-    row: dict[str, Any] = {
-        name: value for name, value in fields.items() if name in EVENT_INSERT_COLUMNS and value
-    }
-    if "actor" in row:
-        row["actor"] = json.loads(row["actor"])
-    return {**row, "stream_entry_id": entry_id, "raw": fields}
-
-
 def test_the_search_and_the_export_end_with_the_provider_and_the_changes_of_an_event(
     audit_admin, lag_audit_dsn
 ) -> None:
@@ -1262,15 +1250,15 @@ def test_the_search_and_the_export_end_with_the_provider_and_the_changes_of_an_e
     seed_events(
         lag_audit_dsn,
         [
-            _as_the_sink_copies(
+            as_the_sink_copies(
                 "3-0",
                 UsageEvent(**call, correlation_id="c3", occurred_at=_at(1).isoformat(),
                            provider="azure"),
             ),
-            _as_the_sink_copies(
+            as_the_sink_copies(
                 "2-0", UsageEvent(**call, correlation_id="c2", occurred_at=_at(2).isoformat())
             ),
-            _as_the_sink_copies(
+            as_the_sink_copies(
                 "1-0",
                 UsageEvent(
                     event_kind=UsageEventKind.MODEL_LIFECYCLE,

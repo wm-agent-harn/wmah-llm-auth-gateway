@@ -13,9 +13,16 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 from redis import Redis
+from redis.exceptions import ReadOnlyError
 
+from llm_auth_gateway.cost import TOTAL_TOKENS_MAX
+from llm_auth_gateway.failover import FAILOVER_ERROR_CODE
+from llm_auth_gateway.wire_json import read_json
+from tests import usage_tokens
 from tests.conftest import chat_payload, gateway_headers, issue_gateway_secret
+from tests.integration.audit_pg_harness import as_the_sink_copies, seed_events
 from tests.integration.test_console_keys import issue, sign_in
+from tests.integration.test_redis_failover_error_contract import RaisingStore
 from tests.integration.usage_stream_harness import READ, WROTE, add_events, day, noon, outcome
 
 USD = {
@@ -219,3 +226,50 @@ def test_the_console_prices_each_use_as_of_its_utc_day(
         "after": cost(USD="0.002"),  # 1000 * 2.00
     }
     assert money(body["total"]) == cost(USD="0.003") | {"unpriced_requests": 1}
+
+
+def test_the_admin_app_says_the_same_of_the_same_events(
+    client: TestClient, audit_admin: TestClient, lag_audit_dsn: str, add, store_prices
+) -> None:
+    store_prices(
+        demo_small=[usage_tokens.PRICE, USD | {"effective_from": str(day(3))}],
+        demo_no_write=[NO_WRITE_PRICE],
+    )
+    events = [
+        *(outcome(noon(9), read_json(raw), model=model)
+          for raw, _amount in usage_tokens.USAGES.values()
+          for model in ("demo-small", "demo-no-write", "demo-unknown")),
+        *(outcome(noon(8), read_json(f'{{"total_tokens": {raw}}}'))
+          for raw, count in usage_tokens.TOTALS.items() if count < TOTAL_TOKENS_MAX),
+        *(outcome(datetime.combine(day(3), time(0), UTC) + offset, WROTE, kid="kid-2")
+          for offset in (timedelta(seconds=-1), timedelta(0))),
+        outcome(noon(2), None, provider_status_code=None, result="upstream_timeout"),
+        outcome(noon(1), None, provider_status_code=None, provider=None, result="auth_failure"),
+    ]
+    add(*events)
+    seed_events(
+        lag_audit_dsn, [as_the_sink_copies(f"{n}-0", event) for n, event in enumerate(events)]
+    )
+    sign_in(client)
+
+    own = usage(client)["total"]
+    period = {"since": f"{day(29)}T00:00:00Z", "until": f"{day(-1)}T00:00:00Z", "by": "owner"}
+    (row,) = audit_admin.get("/api/usage/summary", params=period).json()["rows"]
+
+    assert row["key"] == "alice"
+    assert money(own) == money(row)
+    assert own["cost"] and own["unpriced_requests"] and own["unmeasured_requests"]
+    assert own["total_tokens"] == row["total_tokens"] > 0
+    # The admin app also counts the request whose key was refused.
+    assert own["requests"] == row["requests"] - 1 == len(events) - 1
+
+
+def test_a_usage_read_that_meets_a_failover_is_a_503(client: TestClient) -> None:
+    sign_in(client)
+    client.app.state.daily_usage = RaisingStore(ReadOnlyError)
+
+    response = client.get("/console/usage")
+
+    assert response.status_code == 503, response.text
+    assert response.json()["detail"]["error"] == FAILOVER_ERROR_CODE
+    assert response.headers["cache-control"] == "no-store"
