@@ -39,6 +39,8 @@ from llm_auth_gateway.vault import RedisVault
 _AUDIT_LOGGER = logging.getLogger("llm_auth_gateway.audit")
 # The audit sink can be set to keep a day of the stream at the least.
 COUNT_USAGE_EVERY_SECONDS = 3600
+# A count that is called off still waits for Redis to answer, which one that hangs never does.
+END_COUNT_WITHIN_SECONDS = 5
 
 
 async def _reselect_redis_master(app: FastAPI, reason: str) -> None:
@@ -198,7 +200,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         finally:
             if counting is not None:
                 counting.cancel()
-                await asyncio.wait([counting])
+                await asyncio.wait([counting], timeout=END_COUNT_WITHIN_SECONDS)
             for provider in providers.values():
                 await provider.aclose()
             if redis_client is not None:

@@ -24,6 +24,7 @@ from redis.asyncio.client import Pipeline
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ReadOnlyError, WatchError
 
+import llm_auth_gateway.app as app_module
 from llm_auth_gateway import daily_usage
 from llm_auth_gateway.app import create_app
 from llm_auth_gateway.cost import TOTAL_TOKENS_MAX
@@ -492,3 +493,31 @@ def test_counting_ends_before_redis_is_closed(start, monkeypatch: pytest.MonkeyP
         assert client.get("/healthz").status_code == 200
 
     assert ended == ["count", "redis"]
+
+
+def test_a_count_that_does_not_end_keeps_the_gateway_from_nothing(
+    start, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ended: list[str] = []
+    close = MasterAwareRedis.aclose
+
+    async def waiting_for_redis(_self: RedisDailyUsage) -> None:
+        try:
+            await asyncio.Event().wait()
+        finally:
+            # A Redis that hangs answers no UNWATCH either.
+            await asyncio.sleep(2)
+            ended.append("count")
+
+    async def closing(self: MasterAwareRedis) -> None:
+        ended.append("redis")
+        await close(self)
+
+    monkeypatch.setattr(app_module, "END_COUNT_WITHIN_SECONDS", 0.05)
+    monkeypatch.setattr(RedisDailyUsage, "count_new", waiting_for_redis)
+    monkeypatch.setattr(MasterAwareRedis, "aclose", closing)
+
+    with start() as client:
+        assert client.get("/healthz").status_code == 200
+
+    assert ended[0] == "redis"
