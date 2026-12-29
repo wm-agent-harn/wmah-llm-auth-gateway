@@ -307,7 +307,7 @@ class ConsoleUsageResponse(BaseModel):
     # UTC days, both included.
     first_day: date
     last_day: date
-    # The day the sums begin on, when that is after first_day. They begin during it.
+    # The day the sums begin on, unless that is before first_day. They begin during it.
     counted_from: date | None
     rows: list[ConsoleUsageRow]
     total: ConsoleUsageCounts

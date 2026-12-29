@@ -9,19 +9,20 @@ from redis import Redis
 
 from llm_auth_gateway.usage import UsageEvent, UsageEventPhase
 
-TODAY = datetime.now(UTC).date()
 WROTE = {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
          "prompt_tokens_details": {"cached_tokens": 300, "cache_write_tokens": 200}}
 READ = {"prompt_tokens": 1000, "completion_tokens": 50, "total_tokens": 1050,
         "prompt_tokens_details": {"cached_tokens": 300, "cache_write_tokens": 0}}
 
 
-def noon(days_ago: int) -> datetime:
-    return datetime.combine(TODAY - timedelta(days=days_ago), time(12), UTC)
-
-
 def day(days_ago: int) -> date:
-    return TODAY - timedelta(days=days_ago)
+    """Read when it is asked for: a run that collects its tests before a UTC midnight and runs
+    them after it would count from yesterday."""
+    return datetime.now(UTC).date() - timedelta(days=days_ago)
+
+
+def noon(days_ago: int) -> datetime:
+    return datetime.combine(day(days_ago), time(12), UTC)
 
 
 def outcome(at: datetime, usage: dict[str, Any] | None = READ, **fields: Any) -> UsageEvent:

@@ -264,6 +264,17 @@ def test_the_admin_app_says_the_same_of_the_same_events(
     assert own["requests"] == row["requests"] - 1 == len(events) - 1
 
 
+def test_totals_of_days_that_no_integer_holds_stop_at_the_largest(client: TestClient, add) -> None:
+    huge = READ | {"total_tokens": TOTAL_TOKENS_MAX}
+    add(outcome(noon(2), huge), outcome(noon(1), huge))
+    sign_in(client)
+
+    body = usage(client)
+
+    assert [row["total_tokens"] for row in body["rows"]] == [TOTAL_TOKENS_MAX]
+    assert body["total"]["total_tokens"] == TOTAL_TOKENS_MAX
+
+
 def test_a_usage_read_that_meets_a_failover_is_a_503(client: TestClient) -> None:
     sign_in(client)
     client.app.state.daily_usage = RaisingStore(ReadOnlyError)

@@ -39,7 +39,6 @@ from tests.conftest import (
 from tests.integration.test_console_no_store import _demoted
 from tests.integration.usage_stream_harness import (
     READ,
-    TODAY,
     add_events,
     day,
     entry_id,
@@ -105,7 +104,7 @@ def used(run) -> Callable[..., tuple[date | None, dict[tuple[int, str], int]]]:
         )
         requests: Counter[tuple[int, str]] = Counter()
         for use in days:
-            requests[(TODAY - use.day).days, use.kid] += use.counts["requests"]
+            requests[(day(0) - use.day).days, use.kid] += use.counts["requests"]
         return begun, dict(requests)
 
     return _used
@@ -211,6 +210,8 @@ def test_a_day_keeps_each_key_and_model_apart_until_31_days_later(
     add(
         outcome(noon(4), model="demo|small|1", owner="a:b/c", team="팀 1"),
         outcome(noon(4), model="demo|small|1", owner="a:b/c", team="팀 1", kid="kid-2"),
+        # Of before events named the provider: that it answered says that it was asked.
+        outcome(noon(4), model="older", owner="a:b/c", team="팀 1", provider=None),
         # Asked for by the caller, and by nobody of a provider.
         outcome(noon(4), None, model="made-up", owner="a:b/c", team="팀 1", provider=None,
                 provider_status_code=None, result="model_not_found"),
@@ -226,6 +227,7 @@ def test_a_day_keeps_each_key_and_model_apart_until_31_days_later(
     assert sorted((use.day, use.kid, use.model, dict(use.counts)) for use in days) == [
         (day(4), "kid-1", "", {"requests": 1}),
         (day(4), "kid-1", "demo|small|1", measured),
+        (day(4), "kid-1", "older", measured),
         (day(4), "kid-2", "demo|small|1", measured),
     ]
     (key,) = raw_redis.keys(f"{redis_key_prefix}:usage:daily:*{day(4)}")
@@ -241,7 +243,7 @@ def test_totals_no_integer_holds_stop_at_the_largest(count, run, add) -> None:
         count()
 
     _begun, (use,) = run(
-        lambda counter: counter.between(team="wm-team", owner="alice", first=TODAY, last=TODAY)
+        lambda counter: counter.between(team="wm-team", owner="alice", first=day(0), last=day(0))
     )
 
     assert (use.counts["requests"], use.counts["total_tokens"]) == (4, TOTAL_TOKENS_MAX)
@@ -362,7 +364,7 @@ def test_events_trimmed_before_they_were_counted_move_the_start(
 
 
 def test_a_stream_trimmed_before_the_first_count_begins_where_it_does(
-    count, used, add, raw_redis: Redis, stream: str
+    count, run, used, add, raw_redis: Redis, stream: str
 ) -> None:
     add(*(outcome(noon(ago)) for ago in (9, 8, 7)))
     _trim(raw_redis, stream, 8)
@@ -370,11 +372,19 @@ def test_a_stream_trimmed_before_the_first_count_begins_where_it_does(
     count()
 
     assert used() == (day(8), {(8, "kid-1"): 1, (7, "kid-1"): 1})
+    # Of that day only a part was counted, so a period that starts with it says so as well.
+    for first, begun in ((day(9), day(8)), (day(8), day(8)), (day(7), None)):
+        assert run(
+            lambda counter, first=first: counter.between(
+                team="wm-team", owner="alice", first=first, last=day(0)
+            )
+        )[0] == begun
 
 
+@pytest.mark.parametrize("lost", [False, True], ids=["nothing lost", "one lost"])
 @pytest.mark.parametrize("first", [True, False], ids=["the first count", "a later count"])
 def test_a_trim_in_the_middle_of_a_count_is_told_from_a_loss(
-    first: bool, run, count, used, add, raw_redis: Redis, stream: str,
+    first: bool, lost: bool, run, count, used, add, raw_redis: Redis, stream: str,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(daily_usage, "QUERY_BATCH_SIZE", 2)
@@ -391,14 +401,11 @@ def test_a_trim_in_the_middle_of_a_count_is_told_from_a_loss(
     run(interrupted)  # 6 and 5
     every = {(ago, "kid-1"): 1 for ago in ((8, 7, 6, 5, 4) if first else (9, 8, 7, 6, 5, 4))}
     add(outcome(noon(3)), outcome(noon(2)))
-    if first:
-        count()
-        assert used() == (None, every | {(3, "kid-1"): 1, (2, "kid-1"): 1})
-    else:
-        _trim(raw_redis, stream, 3)
-        count()
-        # 4 was never read.
-        assert used() == (day(3), {(3, "kid-1"): 1, (2, "kid-1"): 1})
+    if lost:
+        _trim(raw_redis, stream, 3)  # 4 was never read.
+    count()
+    rest = {(3, "kid-1"): 1, (2, "kid-1"): 1}
+    assert used() == ((day(3), rest) if lost else (None, every | rest))
 
 
 # --- while the gateway runs -------------------------------------------------------------------

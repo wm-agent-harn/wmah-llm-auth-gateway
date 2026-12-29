@@ -95,11 +95,14 @@ class RedisDailyUsage:
             end, added = stream["last-generated-id"], stream["entries-added"]
             if not state:
                 start = datetime.now(UTC) - KEPT
-                trimmed = added > stream["length"]
+                first_left = await self._first_left(pipe)
+                gone = added - stream["length"]
                 state = {
                     "last": f"{int(start.timestamp() * 1000)}-0",
-                    "since": (await self._first_left(pipe) if trimmed else start).isoformat(),
+                    "since": (first_left if gone else start).isoformat(),
                 }
+                if first_left > start:
+                    state["read"] = gone
             entries = await pipe.xrange(
                 self._stream_key, min=f"({state['last']}", max=end, count=QUERY_BATCH_SIZE
             )
@@ -107,9 +110,9 @@ class RedisDailyUsage:
             state["last"] = entries[-1][0] if more else end
             # How many entries the stream had been given by `last`. Redis goes on counting them
             # (`entries-added`) when they are trimmed, so a difference at the end means that some
-            # were gone before they were read, or that the stream is another one. There is no
-            # `read` until the first count is through: it skips the entries older than KEPT, and
-            # nothing says how many those are.
+            # were gone before they were read, or that the stream is another one. While a first
+            # count skips entries older than KEPT there is no `read`: nothing says how many
+            # those are.
             read = int(state["read"]) + len(entries) if "read" in state else None
             gap = not more and read not in (None, added)
             if gap:
@@ -161,10 +164,10 @@ class RedisDailyUsage:
         self, *, team: str, owner: str, first: date, last: date
     ) -> tuple[date | None, list[DayUse]]:
         """What the keys of one person used on the days from `first` to `last`, and the day the
-        sums begin on when that is a later one. They begin during that day, not at its start."""
+        sums begin on when that is one of them. They begin during that day, not at its start."""
         since = await self._redis.hget(self.state_key, "since")
         counted_from = None
-        if since is not None and (begun := datetime.fromisoformat(since).date()) > first:
+        if since is not None and (begun := datetime.fromisoformat(since).date()) >= first:
             first = counted_from = begun
         days = [first + timedelta(days=n) for n in range((last - first).days + 1)]
         pipe = self._redis.pipeline(transaction=False)
