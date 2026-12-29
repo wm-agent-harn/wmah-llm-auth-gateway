@@ -9,6 +9,7 @@ import {
   formOf,
   modelStatus,
   priceOf,
+  priceOn,
   pricePeriods,
   refusedFields,
   withModel,
@@ -104,6 +105,20 @@ describe("pricePeriods", () => {
     expect(
       periods(days, new Date(`${TODAY}T00:00:00Z`)).map(([, , when]) => when)
     ).toEqual(["past", "current"])
+  })
+})
+
+describe("priceOn", () => {
+  const prices = [price("2030-03-01"), price(LATER)]
+  it.each([
+    ["2030-02-28", undefined],
+    ["2030-03-01", "2030-03-01"],
+    ["2030-06-30", "2030-03-01"],
+    [LATER, LATER],
+    // No day is chosen.
+    ["", undefined],
+  ])("on %o it is the one from %s", (day, from) => {
+    expect(priceOn(prices, day)?.effective_from).toBe(from)
   })
 })
 

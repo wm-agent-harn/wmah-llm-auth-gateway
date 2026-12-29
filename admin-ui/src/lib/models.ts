@@ -67,6 +67,14 @@ export function pricePeriods(
   })
 }
 
+/** The price that applies on `day`, or none when none has started by then. */
+export function priceOn(
+  prices: readonly ModelPrice[],
+  day: string
+): ModelPrice | undefined {
+  return prices.findLast(({ effective_from }) => effective_from <= day)
+}
+
 // --- the form -------------------------------------------------------------------------------
 
 // Every field as it is typed. Of the price only the parts that were: `priceOf` lays them over the
@@ -125,7 +133,7 @@ function untypedPrice(
   const row = !form.correct_price
     ? undefined
     : day === undefined
-      ? prices.findLast(({ effective_from }) => effective_from <= today)
+      ? priceOn(prices, today)
       : prices.find(({ effective_from }) => effective_from === day)
   // Part by part: one that a newer version added is not this form's to send back.
   return {

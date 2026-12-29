@@ -559,6 +559,17 @@ test("a price typed on the models screen makes amounts of past use; what has non
   await expect(page.locator(`tr[data-model="${priced}"]`)).toContainText(
     "입력 1.00 · 캐시 0.10 · 캐시 쓰기 1.25 · 출력 4.00 USD"
   )
+
+  // A new price starts out blank, and says what it would go without.
+  await page.getByRole("button", { name: `${priced} 모델 동작` }).click()
+  await page.getByRole("menuitem", { name: "수정" }).click()
+  const cacheWrite = edit.getByLabel("캐시 쓰기 (선택)")
+  await expect(cacheWrite).toHaveValue("")
+  await expect(cacheWrite).toHaveAccessibleDescription(/지금 단가 1\.25/)
+  await cacheWrite.fill("1.50")
+  await expect(cacheWrite).not.toHaveAccessibleDescription(/지금 단가/)
+  await edit.getByRole("button", { name: "취소" }).click()
+  await expect(edit).toBeHidden()
   await byModel()
   // (500,000 * 1.00 + 300,000 * 0.10 + 200,000 * 1.25 + 50,000 * 4.00) / 1,000,000 = 0.98
   await expect(amountOf(priced)).toHaveText("USD 0.98 1건 제외", asDrawn)
