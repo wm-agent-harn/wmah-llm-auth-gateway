@@ -7,6 +7,7 @@ import {
   apiSignIn,
   expect,
   expectAdminEvent,
+  hold,
   settle,
   signIn,
   test,
@@ -447,6 +448,46 @@ test("the new key revoked and the list not read again: the old key's revoke dial
     "같은 범위에 동작하는 다른 키가 없습니다."
   )
   await expect(confirm).not.toContainText("계속 동작합니다")
+})
+
+test("a key issued in the new one's place and the list not read again: the old key's revoke dialog names it", async ({
+  page,
+  lane,
+}) => {
+  const api = await apiSignIn(lane, "bob")
+  const scope = { owner: uniqueName("grace"), team: "e2e-team" }
+  const old = await apiPost<IssuedKey>(api, KEYS_PATH, scope)
+  const fresh = await apiPost<ReissuedKey>(
+    api,
+    `${KEYS_PATH}/${old.kid}/reissue`,
+    { keep_old_key: true }
+  )
+  await apiPost<Key>(api, `${KEYS_PATH}/${fresh.kid}/revoke`)
+  await signIn(page, lane, "alice", "#/keys")
+  const badge = page.locator(`tr[data-kid="${old.kid}"] [data-status-badge]`)
+  await expect(badge).toHaveText("만료 임박")
+
+  await page.getByRole("button", { name: "키 발급" }).click()
+  const dialog = page.getByRole("dialog", { name: "키 발급" })
+  await dialog.getByLabel("owner").fill(scope.owner)
+  await dialog.getByLabel("team").fill(scope.team)
+  const reread = await hold(page, "GET", KEYS_PATH)
+  const answer = page.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === KEYS_PATH &&
+      response.request().method() === "POST"
+  )
+  await dialog.getByRole("button", { name: "발급", exact: true }).click()
+  const third = (await (await answer).json()) as IssuedKey
+  await dialog.getByRole("button", { name: "닫기", exact: true }).click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(reread.count).toBeGreaterThan(0)
+
+  await expect(badge).toHaveText("교체 유예")
+  expect(await revokeWarning(page, old.kid)).toContain(
+    `같은 범위의 키 ${third.kid}는`
+  )
+  reread.release()
 })
 
 test("a raw key on screen is gone after a reload, and the backend cannot show it again", async ({

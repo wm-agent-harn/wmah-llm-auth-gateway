@@ -1,6 +1,12 @@
 // What the key screen derives from the list it loaded. Pure: the list (and the time) in.
 
-import type { Key, KeyList, ListedKey, ReissuedKey } from "@/lib/api-types"
+import type {
+  IssuedKey,
+  Key,
+  KeyList,
+  ListedKey,
+  ReissuedKey,
+} from "@/lib/api-types"
 import { RECENT_REVOKED_DAYS } from "@/lib/constants"
 import {
   formatRemaining,
@@ -131,17 +137,31 @@ export function withKey(list: KeyList, changed: Key): KeyList {
   }
 }
 
-/** A loaded list as a reissue leaves it, before it is read again: the old key as the answer
- * gives it, and the new key without its raw value, which the lists never hold. A list that does
- * not hold the old key is left as it is. */
-export function withReissued(list: KeyList, reissued: ReissuedKey): KeyList {
+/** A key just issued as the lists hold it: not used yet, and never with its raw value. */
+function newlyListed(issued: IssuedKey): ListedKey {
   // eslint-disable-next-line @typescript-eslint/no-unused-vars -- taken out of what is kept
-  const { secret, replaced_key: replaced, ...issued } = reissued
+  const { secret, ...key } = issued
+  return { ...key, last_used_at: null }
+}
+
+/** A loaded list as a reissue leaves it, before it is read again: the old key as the answer
+ * gives it, and the new key first, where the backend puts it. A list that does not hold the old
+ * key is left as it is. */
+export function withReissued(list: KeyList, reissued: ReissuedKey): KeyList {
+  const { replaced_key: replaced, ...issued } = reissued
   if (!list.keys.some((key) => key.kid === replaced.kid)) return list
   return {
     ...list,
-    keys: [...withKey(list, replaced).keys, { ...issued, last_used_at: null }],
+    keys: [newlyListed(issued), ...withKey(list, replaced).keys],
   }
+}
+
+/** A loaded list as an issue leaves it, before it is read again: a replaced key that still works
+ * has another key beside it now. Whether the new key belongs in any other list is for the
+ * backend to say, by that list's filters. */
+export function withIssued(list: KeyList, issued: IssuedKey): KeyList {
+  if (otherWorkingKey(issued, list.keys) === undefined) return list
+  return { ...list, keys: [newlyListed(issued), ...list.keys] }
 }
 
 /** A neighbour in a key's lineage, and whether the loaded list holds it (so the drawer can

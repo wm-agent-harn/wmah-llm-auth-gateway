@@ -13,6 +13,7 @@ import {
   type ApiSession,
   consoleName,
   expect,
+  hold,
   signIn,
   test,
   traces,
@@ -20,25 +21,6 @@ import {
 } from "./fixtures.ts"
 
 const TEAM = "e2e-team"
-
-/** Holds every request of this method and path from now on, until it is released. */
-async function hold(page: Page, method: string, path: string) {
-  let release = () => {}
-  const released = new Promise<void>((resolve) => {
-    release = resolve
-  })
-  let held = 0
-  await page.route(
-    (url) => url.pathname === path,
-    async (route) => {
-      if (route.request().method() !== method) return route.fallback()
-      held += 1
-      await released
-      await route.continue()
-    }
-  )
-  return { count: () => held, release }
-}
 
 /** Issues a key and opens the reissue dialog from its drawer; returns the path a reissue of it
  * is sent to. */

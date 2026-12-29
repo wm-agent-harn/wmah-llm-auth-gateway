@@ -282,6 +282,25 @@ export async function traces(page: Page): Promise<string> {
   return [await page.content(), page.url(), JSON.stringify(stores)].join("\n")
 }
 
+/** Holds every request of this method and path from now on, until it is released. */
+export async function hold(page: Page, method: string, path: string) {
+  let release = () => {}
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let held = 0
+  await page.route(
+    (url) => url.pathname === path,
+    async (route) => {
+      if (route.request().method() !== method) return route.fallback()
+      held += 1
+      await released
+      await route.continue()
+    }
+  )
+  return { count: () => held, release }
+}
+
 /** Lets a request that should NOT have happened have the time to happen. */
 export async function settle(page: Page) {
   await page.waitForTimeout(SETTLE_MS)

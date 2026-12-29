@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import type { Key, KeyList, ReissuedKey } from "@/lib/api-types"
+import type { IssuedKey, Key, KeyList, ReissuedKey } from "@/lib/api-types"
 import { EXPIRING_SOON_DAYS, RECENT_REVOKED_DAYS } from "@/lib/constants"
 import { formatTimestamp } from "@/lib/format"
 import {
@@ -10,6 +10,7 @@ import {
   keyLastUsed,
   keyLineage,
   revokeNote,
+  withIssued,
   withKey,
   withReissued,
 } from "@/lib/keys"
@@ -361,17 +362,17 @@ describe("withReissued", () => {
     }
   })
 
-  it("the list holds the old key as the answer gives it, and the new key, not used yet", () => {
+  it("the list holds the new key first, not used yet, and the old key as the answer gives it", () => {
     const bystander = key({ kid: "bystander" })
     const before = list(old, bystander)
     const result = withReissued(before, kept)
     expect(result.keys).toEqual([
-      { ...kept.replaced_key, last_used_at: daysAgo(1) },
-      { ...bystander, last_used_at: daysAgo(1) },
       {
         ...key({ kid: "new", label: "batch", supersedes_kid: "old" }),
         last_used_at: null,
       },
+      { ...kept.replaced_key, last_used_at: daysAgo(1) },
+      { ...bystander, last_used_at: daysAgo(1) },
     ])
     // The list it was is left as it was.
     expect(before).toEqual(list(old, bystander))
@@ -379,21 +380,73 @@ describe("withReissued", () => {
 
   it("right after it, the two keys name each other", () => {
     const { keys } = withReissued(list(old), kept)
-    expect(keyDisplayStatus(keys[0], keys)).toBe("grace")
-    expect(revokeNote(keys[0], keys)).toContain("같은 범위의 키 new는")
-    expect(revokeNote(keys[1], keys)).toContain("같은 범위의 키 old는")
+    const [fresh, replaced] = keys
+    expect(keyDisplayStatus(replaced, keys)).toBe("grace")
+    expect(revokeNote(replaced, keys)).toContain("같은 범위의 키 new는")
+    expect(revokeNote(fresh, keys)).toContain("같은 범위의 키 old는")
   })
 
   it("an old key blocked at once is superseded, and its lineage leads to the new one", () => {
     const { keys } = withReissued(list(old), blocked)
-    expect(keyDisplayStatus(keys[0], keys)).toBe("superseded")
-    expect(keyLineage(keys[0], keys).next).toEqual({ kid: "new", listed: true })
-    expect(revokeNote(keys[1], keys)).toBeNull()
+    const [fresh, replaced] = keys
+    expect(keyDisplayStatus(replaced, keys)).toBe("superseded")
+    expect(keyLineage(replaced, keys).next).toEqual({
+      kid: "new",
+      listed: true,
+    })
+    expect(revokeNote(fresh, keys)).toBeNull()
   })
 
   it("a list that does not hold the old key is left as it is", () => {
     const other = list(key({ kid: "other", status: "expired" }))
     expect(withReissued(other, kept)).toBe(other)
+  })
+})
+
+describe("withIssued", () => {
+  const SECRET = "raw-value-shown-once"
+  const issued: IssuedKey = { ...key({ kid: "third" }), secret: SECRET }
+  const list = (...keys: Key[]): KeyList => ({
+    keys: keys.map((item) => ({ ...item, last_used_at: daysAgo(1) })),
+    last_used_available: true,
+  })
+  const old = key({
+    kid: "old",
+    grace_until: daysAgo(-1),
+    expires_at: daysAgo(-1),
+    remaining_days: 1,
+    superseded_by_kid: "new",
+  })
+  const revoked = key({
+    kid: "new",
+    status: "revoked",
+    revoked_at: daysAgo(0),
+    remaining_days: null,
+    supersedes_kid: "old",
+  })
+
+  it("issued where only the replaced key works: first in the list, without its raw value, and the two name each other", () => {
+    const before = list(revoked, old)
+    expect(keyDisplayStatus(before.keys[1], before.keys)).toBe("expiring")
+
+    const result = withIssued(before, issued)
+    expect(result.keys).toEqual([
+      { ...key({ kid: "third" }), last_used_at: null },
+      ...before.keys,
+    ])
+    expect(JSON.stringify(result)).not.toContain(SECRET)
+    expect(result.keys[0]).not.toHaveProperty("secret")
+    const [third, , replaced] = result.keys
+    expect(keyDisplayStatus(replaced, result.keys)).toBe("grace")
+    expect(revokeNote(replaced, result.keys)).toContain(
+      "같은 범위의 키 third는"
+    )
+    expect(revokeNote(third, result.keys)).toContain("같은 범위의 키 old는")
+  })
+
+  it("a list where no key of its owner, team and project works is left as it is", () => {
+    const other = list(revoked, key({ kid: "other", project: "batch" }))
+    expect(withIssued(other, issued)).toBe(other)
   })
 })
 
