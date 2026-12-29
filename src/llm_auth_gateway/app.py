@@ -18,6 +18,7 @@ from llm_auth_gateway.claude_provider import AnthropicProvider
 from llm_auth_gateway.config import Settings, load_settings
 from llm_auth_gateway.console_accounts import HashSlots, RedisConsoleAccountStore
 from llm_auth_gateway.console_sessions import RedisConsoleSessionStore, RedisLoginLockout
+from llm_auth_gateway.daily_usage import RedisDailyUsage
 from llm_auth_gateway.failover import failover_response
 from llm_auth_gateway.logging import configure_logging
 from llm_auth_gateway.model_table import (
@@ -160,6 +161,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 window_seconds=resolved_settings.console_lockout_window_seconds,
             )
             app.state.usage_store = RedisUsageStore(
+                store_redis,
+                resolved_settings.redis_key_prefix,
+            )
+            app.state.daily_usage = RedisDailyUsage(
                 store_redis,
                 resolved_settings.redis_key_prefix,
             )

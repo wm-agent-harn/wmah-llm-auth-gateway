@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from importlib.resources import files
 from json import JSONDecodeError
 from typing import Annotated, Any, Final, TypeVar
@@ -26,15 +28,20 @@ from llm_auth_gateway.console_sessions import (
     RedisLoginLockout,
     hash_client_ip,
 )
+from llm_auth_gateway.cost import TOTAL_TOKENS_MAX, Cost, price_on
+from llm_auth_gateway.daily_usage import RedisDailyUsage
 from llm_auth_gateway.dependencies import (
     get_console_accounts,
     get_console_sessions,
+    get_daily_usage,
     get_hash_slots,
     get_login_lockout,
+    get_model_store,
     get_settings,
     get_usage_store,
     get_vault,
 )
+from llm_auth_gateway.model_table import Price, RedisModelStore
 from llm_auth_gateway.page import (
     CONSOLE_FONT_BASE_PATH,
     CONSOLE_FONT_PATHS,
@@ -50,6 +57,8 @@ from llm_auth_gateway.schemas import (
     ConsoleLoginRequest,
     ConsolePasswordChangeRequest,
     ConsoleSessionResponse,
+    ConsoleUsageDays,
+    ConsoleUsageResponse,
 )
 from llm_auth_gateway.secrets import generate_gateway_secret
 from llm_auth_gateway.security_headers import HeaderRule, SecurityHeaders, under
@@ -502,6 +511,90 @@ async def revoke_my_key(
         record=record,
     )
     return _key_payload(record, datetime.now(UTC))
+
+
+@dataclass
+class _Used:
+    """What a row, or the total, counts."""
+
+    requests: int = 0
+    total_tokens: int = 0
+    cost: Cost = field(default_factory=Cost)
+
+    def add(self, counts: Mapping[str, int], price: Price | None) -> None:
+        self.requests += counts["requests"]
+        self.total_tokens = min(self.total_tokens + counts["total_tokens"], TOTAL_TOKENS_MAX)
+        self.cost.unmeasured_requests += counts["unmeasured"]
+        self.cost.add(
+            price,
+            requests=counts["measured"],
+            input=counts["input"],
+            cached_input=counts["cached_input"],
+            cache_write=counts["cache_write"],
+            output=counts["output"],
+        )
+
+    def counts(self) -> dict[str, Any]:
+        return {
+            "requests": self.requests,
+            "total_tokens": self.total_tokens,
+            **self.cost.as_json(),
+        }
+
+
+@router.get("/usage", response_model=ConsoleUsageResponse)
+async def my_usage(
+    context: Annotated[
+        tuple[ConsoleSession, ConsoleAccount], Depends(require_console_session)
+    ],
+    vault: Annotated[RedisVault, Depends(get_vault)],
+    daily_usage: Annotated[RedisDailyUsage, Depends(get_daily_usage)],
+    model_store: Annotated[RedisModelStore, Depends(get_model_store)],
+    days: ConsoleUsageDays = ConsoleUsageDays.MONTH,
+) -> dict[str, Any]:
+    """What this person's keys used and what it cost, by key and model (#129). Whose keys is the
+    session's to say, as in the key list: the request has no place for it."""
+    _session, account = context
+    # So that a call just made is there, and a failure to count is not shown as no use.
+    await daily_usage.count_new()
+
+    last_day = datetime.now(UTC).date()
+    first_day = last_day - timedelta(days=days - 1)
+    counted_from, used = await daily_usage.between(
+        team=account.team, owner=account.username, first=first_day, last=last_day
+    )
+    prices = {entry.name: entry.prices for entry in (await model_store.table()).models}
+    rows: dict[tuple[str, str], _Used] = {}
+    total = _Used()
+    for use in used:
+        price = price_on(prices.get(use.model, []), use.day)
+        for counted in (rows.setdefault((use.kid, use.model), _Used()), total):
+            counted.add(use.counts, price)
+
+    keys = {
+        record.kid: record
+        for record in await vault.list_secret_records_for_subject(
+            team=account.team, owner=account.username
+        )
+    }
+    return {
+        "first_day": first_day,
+        "last_day": last_day,
+        "counted_from": counted_from,
+        "rows": [
+            {
+                "kid": kid,
+                "project": keys[kid].project if kid in keys else None,
+                "label": keys[kid].label if kid in keys else None,
+                "model": model or None,
+                **row.counts(),
+            }
+            for (kid, model), row in sorted(
+                rows.items(), key=lambda item: (-item[1].requests, item[0])
+            )
+        ],
+        "total": total.counts(),
+    }
 
 
 @router.post("/password", status_code=status.HTTP_204_NO_CONTENT)
