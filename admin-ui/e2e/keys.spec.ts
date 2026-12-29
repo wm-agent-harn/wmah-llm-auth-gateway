@@ -292,7 +292,7 @@ for (const kept of [false, true]) {
     await signIn(page, lane, "alice", "#/keys")
 
     // Off to begin with, and off again once a dialog it was set in is closed.
-    let { dialog, keep } = await openReissue(page, old.kid)
+    const { dialog, keep } = await openReissue(page, old.kid)
     await expect(keep).not.toBeChecked()
     await expect(dialog).toContainText("기존 키는 즉시 차단됩니다.")
     await expect(dialog).toContainText("키가 유출됐다면 고르지 마세요.")
@@ -302,7 +302,12 @@ for (const kept of [false, true]) {
     )
     await dialog.getByRole("button", { name: "취소" }).click()
     await expect(dialog).toBeHidden()
-    ;({ dialog, keep } = await openReissue(page, old.kid))
+    // From the same drawer: closing that as well would take the choice with it.
+    await page
+      .getByTestId("key-drawer")
+      .getByRole("button", { name: `${old.kid} 재발급` })
+      .click()
+    await expect(dialog).toBeVisible()
     await expect(keep).not.toBeChecked()
 
     if (kept) await keep.check()
@@ -338,8 +343,8 @@ for (const kept of [false, true]) {
     }
 
     // The choice made for one key is not made for the next.
-    ;({ keep } = await openReissue(page, fresh.kid))
-    await expect(keep).not.toBeChecked()
+    const next = await openReissue(page, fresh.kid)
+    await expect(next.keep).not.toBeChecked()
   })
 }
 
