@@ -607,7 +607,7 @@ test("a price typed on the models screen makes amounts of past use; what has non
   expect(lines).toContain(`${priced},2,1,1050000,0,1,,0.98`)
   expect(lines).toContain(`${euro},1,1,2500000,0,0,4,`)
 
-  // With the widest cell of every column.
+  // With an amount, what it leaves out and a response time in one row.
   await expect(
     table(page).locator(`tr[data-usage-key="${priced}"]`)
   ).toContainText("95%는 65초 이내")
