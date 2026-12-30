@@ -189,7 +189,8 @@ async def offboard_console_user(
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
 ) -> dict[str, Any]:
-    """Revoke every active key this person holds, then remove the account, then check again.
+    """Revoke every active key this person holds, then remove the account, then the keys that
+    were made meanwhile.
 
     Removing the account alone already ends their sign-ins -- the guard re-reads the account
     on every request -- but leaves the `lag_sk_*` keys they already hold valid until their
@@ -201,8 +202,8 @@ async def offboard_console_user(
     account renamed by delete-and-recreate lose its holder's working keys, and the two
     intentions are indistinguishable at the endpoint. Here the intention is the call.
 
-    The order of the work -- sweep, remove the account, sweep again -- and why the second
-    sweep exists are in `admin_ops.offboard_console_account`, which every admin surface shares.
+    The order of the work, and why the list of keys is read again once the account is gone,
+    are in `admin_ops.offboard_console_account`, which every admin surface shares.
     """
     try:
         result = await admin_ops.offboard_console_account(

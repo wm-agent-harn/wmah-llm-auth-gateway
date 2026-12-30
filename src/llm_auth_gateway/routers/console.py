@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from importlib.resources import files
 from json import JSONDecodeError
 from typing import Annotated, Any, Final, TypeVar
@@ -16,6 +17,7 @@ from llm_auth_gateway.audit import append_lifecycle_event
 from llm_auth_gateway.config import Settings
 from llm_auth_gateway.console_accounts import (
     ConsoleAccount,
+    ConsoleAccountNotFoundError,
     HashSlots,
     RedisConsoleAccountStore,
     check_password,
@@ -430,6 +432,7 @@ async def issue_my_key(
     context: Annotated[
         tuple[ConsoleSession, ConsoleAccount], Depends(require_console_session)
     ],
+    accounts: Annotated[RedisConsoleAccountStore, Depends(get_console_accounts)],
     vault: Annotated[RedisVault, Depends(get_vault)],
     usage_store: Annotated[RedisUsageStore, Depends(get_usage_store)],
     settings: Annotated[Settings, Depends(get_settings)],
@@ -449,7 +452,14 @@ async def issue_my_key(
             project=payload.project,
             label=payload.label,
             ttl_seconds=DEFAULT_SECRET_TTL_SECONDS,
+            # An offboarding or a password change may have ended the session since it was
+            # checked.
+            check=partial(accounts.check_current, account),
         )
+    except ConsoleAccountNotFoundError as exc:
+        raise _error_response(
+            status.HTTP_401_UNAUTHORIZED, {"error": "unauthenticated"}
+        ) from exc
     except DuplicateActiveSecretError as exc:
         # The record holding the scope is already in hand, and it is necessarily this
         # caller's own: the scope key is (owner, team, project) and owner comes from the

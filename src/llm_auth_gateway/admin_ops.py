@@ -292,6 +292,7 @@ class OffboardResult:
 
 async def _revoke_active_keys_of(
     username: str,
+    records: list[SecretRecord],
     *,
     vault: RedisVault,
     usage_store: RedisUsageStore,
@@ -299,20 +300,17 @@ async def _revoke_active_keys_of(
     route: str,
     correlation_id: str,
 ) -> tuple[list[str], list[str]]:
-    """Revoke this owner's active keys once. Returns (revoked kids, kids still live).
+    """Revoke this owner's active keys among `records`. Returns (revoked kids, kids still live).
 
-    Read owner-wide rather than through the per-subject (team, owner) index. A key issued
+    `records` is the whole list rather than the per-subject (team, owner) index. A key issued
     while this person sat in another team is still theirs, and the index would not return it
     -- "every active key" has to mean every one.
     """
     revoked: list[str] = []
     remaining: list[str] = []
-    records = [
-        record
-        for record in await vault.list_secret_records()
-        if record.owner == username and record.effective_status() is SecretStatus.ACTIVE
-    ]
     for record in records:
+        if record.owner != username or record.effective_status() is not SecretStatus.ACTIVE:
+            continue
         try:
             result = await vault.revoke_secret(record.kid)
         except Exception:
@@ -347,19 +345,26 @@ async def offboard_console_account(
     route: str,
     username: str,
 ) -> OffboardResult:
-    """Revoke every active key this person holds, then remove the account, then check again.
+    """Revoke every active key this person holds, then remove the account, then the keys that
+    were made meanwhile.
 
     Raises `ConsoleAccountNotFoundError` when there is no account to offboard, including one
     that a concurrent delete removed mid-call, and `OffboardIncompleteError` when a key could
     not be revoked.
 
-    The second sweep is the part that is easy to leave out, and leaving it out is a defect
-    rather than an omission. The first sweep runs while the account is still alive, and every
-    `await` in it is a real yield point -- so its holder, who is the one person with a motive
-    to act during an offboarding, can sign in and issue another key. The scope key is
-    (owner, team, project), so a different project does not even collide. The account is
-    removed first so that no further key can be created, and only then is the list read a
-    second time; that pass is bounded because nothing can add to it.
+    The first sweep runs while the account is still alive, and every `await` in it is a real
+    yield point -- so its holder, who is the one person with a motive to act during an
+    offboarding, can sign in and issue another key. The scope key is (owner, team, project),
+    so a different project does not even collide. The account is removed first so that its
+    holder can make no further key (`RedisConsoleAccountStore.check_current`), and only then
+    is the list read again.
+
+    An admin can still issue a key for this owner, or reissue one of theirs, so it is read
+    until it holds no key this call has not seen. Seen once is enough: a kid never changes
+    owner, a key that has stopped never starts again, and a reissue needs an active key. What
+    is left is a key an admin issues after that last read, which is one issued to someone
+    already offboarded, and the reissue of a key that expires during the few milliseconds the
+    reissue takes: it was active for the reissue and stopped for this call.
 
     Failing loudly is preferred to both. A key that cannot be revoked leaves the account in
     place on the first pass, and on the second pass says so with the account already gone --
@@ -371,8 +376,10 @@ async def offboard_console_account(
 
     correlation_id = new_correlation_id()
 
+    records = await vault.list_secret_records()
     revoked, remaining = await _revoke_active_keys_of(
         username,
+        records,
         vault=vault,
         usage_store=usage_store,
         actor=actor,
@@ -388,15 +395,22 @@ async def offboard_console_account(
     if not await accounts.delete(username):
         raise ConsoleAccountNotFoundError(username)
 
-    late_revoked, late_remaining = await _revoke_active_keys_of(
-        username,
-        vault=vault,
-        usage_store=usage_store,
-        actor=actor,
-        route=route,
-        correlation_id=correlation_id,
-    )
-    revoked.extend(late_revoked)
+    late_remaining: list[str] = []
+    seen = {record.kid for record in records}
+    # A key that could not be revoked ends it: another read may fail the same way, and its
+    # error would replace the one that names the kid.
+    while not late_remaining and (records := await vault.list_secret_records(exclude=seen)):
+        seen.update(record.kid for record in records)
+        late_revoked, late_remaining = await _revoke_active_keys_of(
+            username,
+            records,
+            vault=vault,
+            usage_store=usage_store,
+            actor=actor,
+            route=route,
+            correlation_id=correlation_id,
+        )
+        revoked.extend(late_revoked)
     if late_remaining:
         # This is the one shape that cannot be made safe by ordering: the account is already
         # gone and a key of theirs is still live. It is reported rather than hidden, and
