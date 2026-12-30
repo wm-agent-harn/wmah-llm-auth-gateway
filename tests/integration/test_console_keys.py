@@ -2,7 +2,10 @@ from __future__ import annotations
 
 import pytest
 
+from llm_auth_gateway import admin_ops
 from llm_auth_gateway.console_sessions import SESSION_COOKIE_NAME
+from llm_auth_gateway.dependencies import get_console_accounts
+from llm_auth_gateway.routers.admin import BOOTSTRAP_ADMIN_ACTOR
 
 from tests.conftest import admin_headers
 from tests.integration.test_console_session import create_account, login
@@ -255,3 +258,64 @@ def test_a_retired_session_refuses_its_key_route_with_the_same_code(app_client, 
 
     assert response.status_code == 401, response.text
     assert response.json()["detail"] == {"error": "unauthenticated"}, response.text
+
+
+class SessionEndsAroundTheCheck:
+    """An account store through which the caller's session ends while their key is being
+    stored: right before the store checks the account, or right after."""
+
+    def __init__(self, inner, end, *, before: bool) -> None:
+        self._inner = inner
+        self._end = end
+        self._before = before
+        self.ended = False
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def _end_once(self) -> None:
+        if not self.ended:
+            self.ended = True
+            await self._end()
+
+    async def check_current(self, account, pipe) -> None:
+        if self._before:
+            await self._end_once()
+        await self._inner.check_current(account, pipe)
+        await self._end_once()
+
+
+@pytest.mark.parametrize("before", [True, False], ids=["before-the-check", "after-the-check"])
+@pytest.mark.parametrize("how", ["offboard", "password-change"])
+def test_no_key_is_stored_once_the_session_has_ended(app_client, how, before) -> None:
+    client, _upstream, _settings = app_client
+    state = client.app.state
+    sign_in(client)
+
+    async def end() -> None:
+        if how == "offboard":
+            await admin_ops.offboard_console_account(
+                accounts=state.console_accounts,
+                vault=state.vault,
+                usage_store=state.usage_store,
+                actor=BOOTSTRAP_ADMIN_ACTOR,
+                route="/admin/console/users/alice/offboard",
+                username="alice",
+            )
+        else:
+            await state.console_accounts.set_password(
+                "alice", password_hash="00" * 64, password_salt="00" * 16
+            )
+
+    ending = SessionEndsAroundTheCheck(state.console_accounts, end, before=before)
+    client.app.dependency_overrides[get_console_accounts] = lambda: ending
+    try:
+        refused = issue(client, project="late")
+    finally:
+        client.app.dependency_overrides.pop(get_console_accounts)
+
+    assert ending.ended, "the session never ended"
+    assert refused.status_code == 401, "a key was issued for a session that had ended"
+    assert refused.json()["detail"] == {"error": "unauthenticated"}
+    listed = client.get("/admin/secrets", headers=admin_headers(), params={"owner": "alice"})
+    assert listed.json()["secrets"] == []

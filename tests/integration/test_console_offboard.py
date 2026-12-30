@@ -10,6 +10,7 @@ intentions are indistinguishable.
 
 from __future__ import annotations
 
+import pytest
 from fastapi.testclient import TestClient
 
 from llm_auth_gateway.dependencies import get_vault
@@ -438,6 +439,113 @@ def test_a_reissue_during_the_sweep_leaves_no_key_working(app_client) -> None:
     keys = (old, new, racing.issued_secret)
     assert [_status_at_the_proxy(client, secret) for secret in keys] == [401, 401, 401]
     assert set(response.json()["revoked_kids"]) == {parse_gateway_secret(s).kid for s in keys}
+
+
+class ActsAfterEachOfTwoListings:
+    """A vault through which an admin acts right after the list has been read, twice: in the
+    first sweep, and again once the account is gone. The second is the one no list read so far
+    can show."""
+
+    def __init__(self, inner, act) -> None:
+        self._inner = inner
+        self._act = act
+        self._left = 2
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def list_secret_records(self, **kwargs):
+        records = await self._inner.list_secret_records(**kwargs)
+        if self._left:
+            self._left -= 1
+            await self._act()
+        return records
+
+
+@pytest.mark.parametrize("how", ["issue", "reissue", "reissue-keeping"])
+def test_a_key_an_admin_makes_after_the_account_is_gone_is_revoked_too(app_client, how) -> None:
+    client, _upstream, settings = app_client
+    app = client.app
+    create_account(client)
+    secrets = [issue_key(client, "alice", "wm-team", "p0")]
+
+    async def act() -> None:
+        parts = generate_gateway_secret()
+        if how == "issue":
+            await app.state.vault.create_secret_record(
+                parts=parts,
+                pepper=settings.secret_pepper,
+                owner="alice",
+                team="wm-team",
+                project=f"p{len(secrets)}",
+                label=None,
+            )
+        else:
+            await app.state.vault.reissue_secret_record(
+                kid=parse_gateway_secret(secrets[-1]).kid,
+                parts=parts,
+                pepper=settings.secret_pepper,
+                keep_old_key=how == "reissue-keeping",
+            )
+        secrets.append(parts.raw_secret)
+
+    app.dependency_overrides[get_vault] = lambda: ActsAfterEachOfTwoListings(app.state.vault, act)
+    try:
+        response = client.post("/admin/console/users/alice/offboard", headers=admin_headers())
+    finally:
+        app.dependency_overrides.pop(get_vault)
+
+    assert len(secrets) == 3, "the admin did not act twice"
+    assert response.status_code == 200, response.text
+    assert [_status_at_the_proxy(client, secret) for secret in secrets] == [401, 401, 401]
+    assert parse_gateway_secret(secrets[-1]).kid in response.json()["revoked_kids"]
+
+
+def test_a_late_key_that_cannot_be_revoked_is_named(app_client) -> None:
+    """The account is gone by then, so the kid in the answer is all the operator has left. What
+    refused the revoke refuses the next read too, as a Redis that went away does."""
+    client, _upstream, settings = app_client
+    app = client.app
+    create_account(client)
+    issue_key(client, "alice", "wm-team", "p0")
+    late = generate_gateway_secret()
+
+    class IssuesOneThatCannotBeRevoked(OneKeyRefuses):
+        issued = False
+        refused = False
+
+        async def revoke_secret(self, kid: str):
+            self.refused = self.refused or kid == late.kid
+            return await super().revoke_secret(kid)
+
+        async def list_secret_records(self, **kwargs):
+            if self.refused:
+                raise RuntimeError("redis refused the read")
+            records = await self._inner.list_secret_records(**kwargs)
+            if not self.issued:
+                self.issued = True
+                await self._inner.create_secret_record(
+                    parts=late,
+                    pepper=settings.secret_pepper,
+                    owner="alice",
+                    team="wm-team",
+                    project="p1",
+                    label=None,
+                )
+            return records
+
+    racing = IssuesOneThatCannotBeRevoked(app.state.vault, late.kid)
+    app.dependency_overrides[get_vault] = lambda: racing
+    try:
+        response = client.post("/admin/console/users/alice/offboard", headers=admin_headers())
+    finally:
+        app.dependency_overrides.pop(get_vault)
+
+    assert response.status_code == 500, response.text
+    detail = response.json()["detail"]
+    assert detail["remaining_kids"] == [late.kid]
+    assert detail["account_deleted"] is True
+    assert client.get("/admin/console/users/alice", headers=admin_headers()).status_code == 404
 
 
 class AccountVanishesBeforeDelete:

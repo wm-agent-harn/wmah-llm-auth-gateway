@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Awaitable, Callable, Collection
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from urllib.parse import quote
 
 from redis.asyncio import Redis
+from redis.asyncio.client import Pipeline
 from redis.exceptions import WatchError
 
 from llm_auth_gateway.secrets import SecretParts, secret_hmac
@@ -215,7 +217,13 @@ class RedisVault:
         subject_type: str | None = None,
         label: str | None,
         ttl_seconds: int = DEFAULT_SECRET_TTL_SECONDS,
+        check: Callable[[Pipeline], Awaitable[None]] | None = None,
     ) -> SecretRecord:
+        """Store a new key, unless its scope already holds an active one.
+
+        `check` reads what the key depends on through the pipeline it is given, watching it,
+        and raises to refuse the key. A change to that before the key is stored runs it again.
+        """
         owner_value, team_value, project_key = self._resolve_scope(
             owner=owner,
             team=team,
@@ -237,6 +245,8 @@ class RedisVault:
         while True:
             async with self._redis.pipeline(transaction=True) as pipe:
                 try:
+                    if check is not None:
+                        await check(pipe)
                     await pipe.watch(scope_key)
                     active_kid = await pipe.get(scope_key)
                     if active_kid:
@@ -380,8 +390,9 @@ class RedisVault:
                 except WatchError:
                     continue
 
-    async def list_secret_records(self) -> list[SecretRecord]:
-        kids = sorted(await self._redis.smembers(self.all_secrets_key))
+    async def list_secret_records(self, *, exclude: Collection[str] = ()) -> list[SecretRecord]:
+        """Every record, except those of the kids in `exclude`, which are not read."""
+        kids = sorted((await self._redis.smembers(self.all_secrets_key)).difference(exclude))
         records: list[SecretRecord] = []
         for kid in kids:
             record = await self.get_secret_record(kid)

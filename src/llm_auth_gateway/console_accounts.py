@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from urllib.parse import quote
 
 from redis.asyncio import Redis
+from redis.asyncio.client import Pipeline
 from redis.exceptions import WatchError
 
 
@@ -284,6 +285,17 @@ class RedisConsoleAccountStore:
         if not data:
             return None
         return ConsoleAccount.from_redis(data)
+
+    async def check_current(self, account: ConsoleAccount, pipe: Pipeline) -> None:
+        """Refuse, inside another store's transaction, what a session of `account` asked for
+        once that session is no longer good: the account gone, or its auth_epoch replaced.
+
+        Raises `ConsoleAccountNotFoundError`.
+        """
+        user_key = self.user_key(account.username)
+        await pipe.watch(user_key)
+        if await pipe.hget(user_key, "auth_epoch") != account.auth_epoch:
+            raise ConsoleAccountNotFoundError(account.username)
 
     async def list(self) -> list[ConsoleAccount]:
         usernames = await self._redis.smembers(self.all_users_key)
