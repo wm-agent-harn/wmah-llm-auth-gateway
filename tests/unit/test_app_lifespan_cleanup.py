@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
@@ -36,7 +37,7 @@ def test_lifespan_closes_initialized_clients_when_startup_fails(monkeypatch: pyt
         return http_clients[-1]
 
     monkeypatch.setattr(app_module, "default_redis_client_factory", lambda *_args, **_kwargs: redis_client)
-    monkeypatch.setattr(app_module.httpx, "AsyncClient", new_http_client)
+    monkeypatch.setattr(httpx, "AsyncClient", new_http_client)
     monkeypatch.setattr(app_module, "RedisVault", lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("boom")))
 
     settings = Settings(

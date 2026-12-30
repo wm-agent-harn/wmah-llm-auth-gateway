@@ -158,6 +158,8 @@ export LAG_PROVIDERS__ANTHROPIC__API_KEY="<provider-api-key>"
   출력이 없을 때의 상한인 21,333 토큰을 다 쓰는 데 600초쯤 걸리고(초당 약 35 토큰으로 본 값), OpenAI SDK도 기본으로 600초를
   기다립니다. 게이트웨이가 더 오래 기다리면 호출자가 먼저 포기하고 같은 요청을 다시 보냅니다. 게이트웨이 앞의 프록시는
   게이트웨이보다 길게 기다려야 합니다. 이 값은 모든 Provider에 적용됩니다.
+  답을 기다리는 동안 중간 네트워크가 조용한 연결을 끊지 않도록 모든 Provider에 60초마다 TCP keep-alive를 보냅니다.
+  `HTTPS_PROXY` 같은 프록시 변수가 있으면 보내지 않습니다.
 - **모델**: [모델 표](#모델-관리)에 더할 때 `max_output_tokens`를 적습니다. 요청에 최대 출력이 없으면 이 값(21,333까지)을
   보냅니다. 이미지 입력은 받지 않으므로 `features`에 `vision`은 적지 않습니다.
 - **되돌릴 때**: Claude를 모르는 이전 버전은 `KIND`가 있으면 기동하지 않습니다. 이 변수 셋을 먼저 지웁니다.
@@ -322,7 +324,7 @@ for message, _metadata in graph.stream({"messages": [("user", "hello")]}, stream
 | `reasoning_details_rejected` | 400 | 대화에 든 `reasoning_details`가 그 앞의 메시지, system, 도구 정의와 맞지 않습니다. 앞의 내용을 받은 그대로 보내거나, 저장해 둔 기록까지 모든 assistant 메시지에서 `reasoning_details`를 빼고 보내세요 |
 | `responses_unsupported` | 400 | 그 모델은 `POST /v1/responses`로 부를 수 없습니다. `POST /v1/chat/completions`로 부르세요 |
 | `upstream_timeout` | 504 | Provider가 `LAG_UPSTREAM_TIMEOUT_SECONDS` 안에 답하지 않았습니다. 잠시 뒤 재시도 |
-| `upstream_network_error` | 502 | Provider에 닿지 못했습니다. 연결의 한 단계(TCP, TLS)가 5초(`LAG_UPSTREAM_TIMEOUT_SECONDS`가 더 짧으면 그 값) 안에 끝나지 않은 경우도 여기에 듭니다. 잠시 뒤 재시도 |
+| `upstream_network_error` | 502 | Provider에 닿지 못했거나, 답을 기다리는 동안 연결이 끊겼습니다. 연결의 한 단계(TCP, TLS)가 5초(`LAG_UPSTREAM_TIMEOUT_SECONDS`가 더 짧으면 그 값) 안에 끝나지 않은 경우도 여기에 듭니다. 잠시 뒤 재시도 |
 | `upstream_auth_error` | 502 | Provider가 **게이트웨이의** 자격 증명, 결제, 접근을 거부했습니다(Provider의 401·402·403). 호출자의 key 문제가 아니므로 key를 다시 발급하지 말고 `x-request-id`를 운영자에게 알려 주세요 |
 | `invalid_provider_json` | Provider의 상태 코드(Claude 모델은 200 대신 502) | Provider 응답이 게이트웨이가 읽을 수 있는 JSON 객체가 아닙니다. 반복되면 `x-request-id`를 운영자에게 알려 주세요 |
 | `not_found` | 404 | 게이트웨이에 없는 경로입니다(`/v1/embeddings` 등). 서비스하는 것은 `POST /v1/chat/completions`, `POST /v1/responses`, `GET /v1/models`뿐입니다 |

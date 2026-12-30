@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 
-from llm_auth_gateway.provider import CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE
+import llm_auth_gateway.provider as provider_module
+from llm_auth_gateway.config import ProviderSettings
+from llm_auth_gateway.provider import CHAT_COMPLETIONS_ROUTE, RESPONSES_ROUTE, provider_client
 from tests.conftest import (
     PROVIDER_NAME,
     SECOND_PROVIDER_NAME,
@@ -100,3 +102,29 @@ def test_a_provider_that_redirects_to_another_is_not_followed(
 
     assert two_provider_client.portal.call(call).status_code == 307
     assert second_upstream.state.request_count == 0
+
+
+def test_every_provider_of_the_app_has_the_client_that_keeps_its_connections_alive(
+    monkeypatch, make_client, capture_upstream
+) -> None:
+    made = []
+
+    def counted():
+        made.append(provider_client())
+        return made[-1]
+
+    monkeypatch.setattr(provider_module, "provider_client", counted)
+    client, _settings = make_client(
+        provider_base_url=capture_upstream.base_url,
+        more_providers={
+            "claude": ProviderSettings(
+                kind="anthropic",
+                base_url=capture_upstream.base_url,
+                api_key=SENTINEL_SECOND_PROVIDER_KEY,
+            )
+        },
+    )
+
+    used = [provider._client for provider in client.app.state.providers.values()]
+    assert len(used) == 2
+    assert used == made

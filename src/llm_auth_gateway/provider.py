@@ -2,9 +2,11 @@ from __future__ import annotations
 
 import email.utils
 import re
+import socket
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.request import getproxies
 
 import httpx
 
@@ -26,6 +28,21 @@ RESPONSES_ROUTE = "/v1/responses"
 # An answer may take minutes, a connection may not; openai-python waits as long for its own. httpx
 # applies it to the TCP connection and to the TLS handshake, each by itself.
 CONNECT_TIMEOUT_SECONDS = 5.0
+
+# Nothing is sent while a provider works on an answer, which may take minutes, and a network on the
+# way may drop a connection that is silent for long. These probes, the ones Anthropic's own client
+# sends, begin after a minute of silence; five without an answer end the connection. macOS has
+# another name for the first.
+KEEP_ALIVE = (
+    (socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1),
+    (
+        socket.IPPROTO_TCP,
+        socket.TCP_KEEPIDLE if hasattr(socket, "TCP_KEEPIDLE") else socket.TCP_KEEPALIVE,
+        60,
+    ),
+    (socket.IPPROTO_TCP, socket.TCP_KEEPINTVL, 60),
+    (socket.IPPROTO_TCP, socket.TCP_KEEPCNT, 5),
+)
 
 # The only upstream response headers the client receives (#106): the two delays an OpenAI SDK
 # waits before retrying a 408/409/429/5xx. Nothing else is passed on -- not x-ratelimit-*,
@@ -147,6 +164,15 @@ def build_provider_headers(*, provider_api_key: str, correlation_id: str) -> dic
     }
 
 
+def provider_client() -> httpx.AsyncClient:
+    if getproxies().keys() & {"http", "https", "all"}:
+        # Given a transport, httpx no longer reads HTTPS_PROXY and the like.
+        return httpx.AsyncClient(headers={})
+    return httpx.AsyncClient(
+        headers={}, transport=httpx.AsyncHTTPTransport(socket_options=KEEP_ALIVE)
+    )
+
+
 class Provider(ABC):
     """A connected provider: its URL, its key and the client it is called with."""
 
@@ -158,7 +184,7 @@ class Provider(ABC):
     ) -> None:
         self._settings = settings
         self._provider_settings = provider_settings
-        self._client = client or httpx.AsyncClient(headers={})
+        self._client = client or provider_client()
         self._client.headers.clear()
 
     async def aclose(self) -> None:
