@@ -637,9 +637,19 @@ async def change_password(
         raise _invalid_credentials()
 
     password_hash, password_salt = await _hash_under_slot(slots, payload.new_password)
-    await accounts.set_password(
-        account.username, password_hash=password_hash, password_salt=password_salt
-    )
+    try:
+        await accounts.set_password(
+            account.username,
+            password_hash=password_hash,
+            password_salt=password_salt,
+            # An admin's reset, a deletion or another change may have ended the session since
+            # it was checked.
+            auth_epoch=account.auth_epoch,
+        )
+    except ConsoleAccountNotFoundError as exc:
+        raise _error_response(
+            status.HTTP_401_UNAUTHORIZED, {"error": "unauthenticated"}
+        ) from exc
 
     # set_password re-mints auth_epoch, so every session issued under the old password —
     # including this one and any hijacked copy — stops resolving on its next request.
