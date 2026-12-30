@@ -325,16 +325,28 @@ class RedisConsoleAccountStore:
                     continue
 
     async def set_password(
-        self, username: str, *, password_hash: str, password_salt: str
+        self,
+        username: str,
+        *,
+        password_hash: str,
+        password_salt: str,
+        auth_epoch: str | None = None,
     ) -> ConsoleAccount:
         """Replace the password and re-mint auth_epoch.
 
         Re-minting the epoch is what lets a password change invalidate sessions that were
         issued under the old one, without keeping a per-user session index. As with create(),
         the caller hashes off the event loop and passes the result in.
+
+        `auth_epoch` is for a change that a session asked for: the one that session was opened
+        under. Once the account no longer has it, the session has ended, and the change is
+        refused like one of an account that is gone. An admin's reset passes none.
+
+        Raises `ConsoleAccountNotFoundError`.
         """
         user_key = self.user_key(username)
         changed_at = _now()
+        new_epoch = secure_random.token_urlsafe(AUTH_EPOCH_BYTES)
 
         while True:
             async with self._redis.pipeline(transaction=True) as pipe:
@@ -344,6 +356,12 @@ class RedisConsoleAccountStore:
                     if not data:
                         raise ConsoleAccountNotFoundError(username)
                     account = ConsoleAccount.from_redis(data)
+                    if account.auth_epoch == new_epoch:
+                        # Stored by the try before: its connection went away before the answer,
+                        # which redis-py also reports as a WatchError.
+                        return account
+                    if auth_epoch is not None and account.auth_epoch != auth_epoch:
+                        raise ConsoleAccountNotFoundError(username)
                     updated = ConsoleAccount(
                         username=account.username,
                         team=account.team,
@@ -353,7 +371,7 @@ class RedisConsoleAccountStore:
                         scrypt_r=SCRYPT_R,
                         scrypt_p=SCRYPT_P,
                         scrypt_dklen=SCRYPT_DKLEN,
-                        auth_epoch=secure_random.token_urlsafe(AUTH_EPOCH_BYTES),
+                        auth_epoch=new_epoch,
                         created_at=account.created_at,
                         password_changed_at=changed_at,
                     )

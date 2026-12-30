@@ -2,9 +2,15 @@ from __future__ import annotations
 
 import time
 
+import pytest
 from fastapi.testclient import TestClient
+from redis import Redis
+from redis.asyncio.client import Pipeline
+from redis.exceptions import WatchError
 
+from llm_auth_gateway.console_accounts import hash_password
 from llm_auth_gateway.console_sessions import SESSION_COOKIE_NAME
+from llm_auth_gateway.dependencies import get_console_accounts
 
 from tests.conftest import admin_headers
 
@@ -152,6 +158,134 @@ def test_password_change_requires_the_current_password(app_client) -> None:
 
     assert response.status_code == 401, response.text
     assert login(client, "alice", password).status_code == 200
+
+
+class SessionEndsBeforeTheWrite:
+    """An account store through which the caller's session ends once their password change has
+    passed every check of the route, and before the new password is stored."""
+
+    def __init__(self, inner, end) -> None:
+        self._inner = inner
+        self._end = end
+
+    def __getattr__(self, name: str):
+        return getattr(self._inner, name)
+
+    async def set_password(self, username: str, **new):
+        await self._end()
+        return await self._inner.set_password(username, **new)
+
+
+def _assert_the_change_was_refused(refused, client: TestClient, set_by_admin: str | None) -> None:
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"] == {"error": "unauthenticated"}
+    assert login(client, "alice", "a-much-longer-password").status_code == 401
+    if set_by_admin is not None:
+        assert login(client, "alice", set_by_admin).status_code == 200
+
+
+@pytest.mark.parametrize("how", ["reset", "deleted", "recreated"])
+def test_a_password_change_is_refused_once_the_account_was_reset_or_deleted(app_client, how) -> None:
+    client, _upstream, _settings = app_client
+    accounts = client.app.state.console_accounts
+    original = create_account(client)
+    assert login(client, "alice", original).status_code == 200
+    set_by_admin = "the-one-the-admin-set"
+    password_hash, password_salt = hash_password(set_by_admin)
+
+    async def end() -> None:
+        new = {"password_hash": password_hash, "password_salt": password_salt}
+        if how == "reset":
+            await accounts.set_password("alice", **new)
+            return
+        await accounts.delete("alice")
+        if how == "recreated":
+            await accounts.create(username="alice", team="wm-team", **new)
+
+    client.app.dependency_overrides[get_console_accounts] = lambda: SessionEndsBeforeTheWrite(
+        accounts, end
+    )
+    try:
+        refused = client.post(
+            "/console/password",
+            json={"current_password": original, "new_password": "a-much-longer-password"},
+        )
+    finally:
+        client.app.dependency_overrides.pop(get_console_accounts)
+
+    _assert_the_change_was_refused(
+        refused, client, None if how == "deleted" else set_by_admin
+    )
+
+
+def test_a_reset_during_the_write_of_a_password_change_wins(
+    app_client, redis_url, monkeypatch
+) -> None:
+    """The reset lands after the change has read the account and before it stores: the
+    transaction fails, and the second try has to look at the session again."""
+    client, _upstream, _settings = app_client
+    accounts = client.app.state.console_accounts
+    original = create_account(client)
+    assert login(client, "alice", original).status_code == 200
+    set_by_admin = "the-one-the-admin-set"
+    password_hash, password_salt = hash_password(set_by_admin)
+    mapping = accounts._mapping
+    resets = 0
+
+    def reset_once(account):
+        nonlocal resets
+        if not resets:
+            resets += 1
+            with Redis.from_url(redis_url) as other:
+                other.hset(
+                    accounts.user_key("alice"),
+                    mapping={
+                        "password_hash": password_hash,
+                        "password_salt": password_salt,
+                        "auth_epoch": "after-the-reset",
+                    },
+                )
+        return mapping(account)
+
+    monkeypatch.setattr(accounts, "_mapping", reset_once)
+    refused = client.post(
+        "/console/password",
+        json={"current_password": original, "new_password": "a-much-longer-password"},
+    )
+
+    assert resets == 1, "the reset never happened"
+    _assert_the_change_was_refused(refused, client, set_by_admin)
+
+
+def test_a_password_change_that_was_stored_but_not_answered_succeeds(
+    app_client, monkeypatch
+) -> None:
+    """The second try finds the auth_epoch the first one wrote. That is this change's own, not
+    the end of its session."""
+    client, _upstream, _settings = app_client
+    original = create_account(client)
+    assert login(client, "alice", original).status_code == 200
+    execute = Pipeline.execute
+    lost: list[object] = []
+
+    async def stored_but_unanswered(self, *args, **options):
+        answer = await execute(self, *args, **options)
+        if not lost:
+            lost.append(answer)
+            # What redis-py makes of a connection that goes away in a watched transaction.
+            raise WatchError("A ConnectionError occurred while watching one or more keys")
+        return answer
+
+    monkeypatch.setattr(Pipeline, "execute", stored_but_unanswered)
+    changed = client.post(
+        "/console/password",
+        json={"current_password": original, "new_password": "a-much-longer-password"},
+    )
+
+    assert len(lost) == 1, "no answer was lost"
+    assert changed.status_code == 204, changed.text
+    assert login(client, "alice", "a-much-longer-password").status_code == 200
+    assert login(client, "alice", original).status_code == 401
 
 
 def test_deleting_an_account_kills_its_live_sessions(app_client) -> None:
