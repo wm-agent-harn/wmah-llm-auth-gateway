@@ -65,8 +65,10 @@ export function publishedPort(container: string, port: number): string {
 
 // --- containers -----------------------------------------------------------------------------
 
+// -v: the images keep their data in a volume without a name, which `rm -f` leaves behind even for
+// a container started with --rm.
 export function removeContainer(container: string): void {
-  docker(["rm", "-f", container])
+  docker(["rm", "-f", "-v", container])
 }
 
 /** Removes every container carrying `label` (key=value), whether or not its id ever reached
@@ -75,7 +77,7 @@ export function removeLabelled(label: string): void {
   const containers = docker(["ps", "-aq", "--filter", `label=${label}`])
     .split("\n")
     .filter(Boolean)
-  if (containers.length > 0) docker(["rm", "-f", ...containers])
+  if (containers.length > 0) docker(["rm", "-f", "-v", ...containers])
 }
 
 // --- Redis --------------------------------------------------------------------------------
