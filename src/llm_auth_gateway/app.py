@@ -7,7 +7,6 @@ from contextlib import asynccontextmanager
 from inspect import isawaitable
 from typing import cast
 
-import httpx
 import redis.asyncio as redis
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import http_exception_handler
@@ -150,9 +149,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                     if provider_settings.kind == "anthropic"
                     else OpenAICompatibleProvider
                 )
-                providers[name] = provider_class(
-                    resolved_settings, provider_settings, httpx.AsyncClient(headers={})
-                )
+                providers[name] = provider_class(resolved_settings, provider_settings)
             app.state.settings = resolved_settings
             app.state.redis = redis_client
             # The stores are typed to redis.asyncio.Redis; MasterAwareRedis is a duck-typed
