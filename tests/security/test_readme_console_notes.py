@@ -15,10 +15,10 @@ def _read(name: str) -> str:
 def test_readme_records_console_user_actor_attribution() -> None:
     # AC-29. The audit-limits section must distinguish the two actor kinds, otherwise a
     # reader concludes /admin/usage only ever carries the shared bootstrap principal.
-    readme = _read("README.md")
-    section = readme.split("## Admin audit 한계", 1)
+    document = _read("docs/admin-app.md")
+    section = document.split("## Admin audit 한계", 1)
 
-    assert len(section) == 2, "README lost its 'Admin audit 한계' section"
+    assert len(section) == 2, "docs/admin-app.md lost its 'Admin audit 한계' section"
     limits = section[1]
 
     assert "console_user" in limits
@@ -29,11 +29,11 @@ def test_readme_pins_the_log_redaction_contract() -> None:
     # A naive reading of "every new secret-shaped value goes into
     # configure_logging(secrets=[...])" is impossible to satisfy for a per-request random, so
     # a future contributor could "fix" the deliberate omission and break the pattern rules
-    # instead. The contract is pinned in README because this repo's CLAUDE.md is untracked
+    # instead. The contract is pinned in docs/ because this repo's CLAUDE.md is untracked
     # (.git/info/exclude) and therefore cannot carry a test-enforced guarantee.
-    security = _read("README.md").split("## 보안 경계", 1)
+    security = _read("docs/security-boundary.md").split("## 보안 경계", 1)
 
-    assert len(security) == 2, "README lost its '보안 경계' section"
+    assert len(security) == 2, "docs/security-boundary.md lost its '보안 경계' section"
     boundary = security[1]
 
     assert "lag_cs_" in boundary
@@ -45,9 +45,9 @@ def test_readme_records_what_the_show_password_switches_rely_on() -> None:
     # #83 item 7. The switches' autocomplete="off" works by measured Chromium behaviour, not by
     # the standard, which lists autocomplete as not applying to a checkbox. A reader deciding
     # whether another browser is covered has to find that, and the section it cites.
-    readme = _read("README.md")
-    section = readme.split("### 개발자 콘솔 페이지 전달", 1)
-    assert len(section) == 2, "README lost its '개발자 콘솔 페이지 전달' section"
+    document = _read("docs/security-boundary.md")
+    section = document.split("### 개발자 콘솔 페이지 전달", 1)
+    assert len(section) == 2, "docs/security-boundary.md lost its '개발자 콘솔 페이지 전달' section"
     delivery = section[1].split("\n### ", 1)[0]
 
     assert "4.10.5.1.15" in delivery
@@ -61,8 +61,8 @@ def test_a_prefix_deployment_is_unsupported_and_a_root_path_cannot_drop_no_store
     # the root_path in front of scope["path"], and ConsoleNoStore strips it the way routing
     # does, so a stray --root-path cannot quietly take no-store off every console answer.
     # Both places say both halves; tests/unit/test_console_no_store_app.py holds the behaviour.
-    section = _read("README.md").split("### 개발자 콘솔 페이지 전달", 1)
-    assert len(section) == 2, "README lost its '개발자 콘솔 페이지 전달' section"
+    section = _read("docs/security-boundary.md").split("### 개발자 콘솔 페이지 전달", 1)
+    assert len(section) == 2, "docs/security-boundary.md lost its '개발자 콘솔 페이지 전달' section"
     delivery = section[1].split("\n### ", 1)[0]
     unsupported = "**경로 접두사 아래 서빙은 지원하지 않습니다**: 페이지가 콘솔을 `/console` 절대 경로로"
     assert unsupported in delivery

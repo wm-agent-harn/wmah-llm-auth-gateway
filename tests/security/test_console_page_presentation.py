@@ -2,7 +2,7 @@
 
 The page is one inline document, so these read the delivered HTML and its stylesheet rather
 than a rendered result -- there is no browser in this suite. The rendered values (contrast,
-target size, reflow) are measured separately and recorded in the README; what a static test
+target size, reflow) are measured separately and recorded in docs/console-accessibility.md; what a static test
 can hold is the markup and CSS that produced them, so a later edit cannot quietly undo it.
 """
 

@@ -85,14 +85,15 @@ def test_readme_separates_the_admin_ui_from_the_developer_console() -> None:
     # AC-23, revised by #62: the admin web UI left the out-of-scope list and became the
     # separate admin app. A reader of that list has to find, on the very next line, where
     # the admin screen went and that the developer console is a different screen again.
-    lines = (REPO_ROOT / "README.md").read_text(encoding="utf-8").splitlines()
+    docs = REPO_ROOT / "docs"
+    lines = (docs / "security-boundary.md").read_text(encoding="utf-8").splitlines()
 
     at = next(index for index, line in enumerate(lines) if "MVP 비범위" in line)
     assert "admin web UI" not in lines[at]
-    assert "[관리 앱](#관리-앱)" in lines[at + 1]
+    assert "[관리 앱](admin-app.md#관리-앱)" in lines[at + 1]
     assert "개발자 셀프서비스 콘솔" in lines[at + 1]
     # The link has somewhere to land.
-    assert "## 관리 앱" in lines
+    assert "## 관리 앱" in (docs / "admin-app.md").read_text(encoding="utf-8").splitlines()
 
 
 # --- WCAG 2.2 A+AA conformance (#36) --------------------------------------------------
