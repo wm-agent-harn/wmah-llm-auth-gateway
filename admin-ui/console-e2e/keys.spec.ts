@@ -259,7 +259,7 @@ const BASE_URL_PATH = "/v1"
 // WCAG 2.2 1.4.3 (AA) for text under 18.66px bold or 24px.
 const MIN_CONTRAST = 4.5
 // The theme and the motion setting the page is judged in: the default, and the dark theme with
-// reduced motion -- the page's other rendering (README, 개발자 콘솔 접근성).
+// reduced motion -- the page's other rendering (docs/console-accessibility.md).
 const MODES = [
   { colorScheme: "light", reducedMotion: "no-preference" },
   { colorScheme: "dark", reducedMotion: "reduce" },

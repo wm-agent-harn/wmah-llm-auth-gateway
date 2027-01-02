@@ -91,17 +91,17 @@ def test_the_client_address_comes_from_the_connection_not_a_header() -> None:
 
 def test_readme_records_the_console_trade_offs() -> None:
     # AC-15 plus the two residuals the reviewers required be documented rather than hidden.
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    document = (REPO_ROOT / "docs" / "security-boundary.md").read_text(encoding="utf-8")
 
-    assert "CSRF" in readme
-    assert "SameSite=Strict" in readme
-    assert "console_busy" in readme
+    assert "CSRF" in document
+    assert "SameSite=Strict" in document
+    assert "console_busy" in document
     # The per-IP residual, with its measured cause (#66): the front host's SNAT, not the ssh
     # tunnel this used to pin -- that cause was wrong, and pinning it kept the error in place.
     # The trade-off table's own row: other sections link to it by the same words.
     per_ip = next(
         line
-        for line in readme.splitlines()
+        for line in document.splitlines()
         if line.startswith("| **per-IP 락아웃 미성립** |")
     )
     assert "SNAT" in per_ip

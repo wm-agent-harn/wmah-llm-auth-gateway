@@ -1,4 +1,4 @@
-"""README's client quick start is the only API description a caller gets (#106).
+"""docs/client-guide.md's quick start is the only API description a caller gets (#106).
 
 /docs and /openapi.json are closed on purpose (#103), so what a developer in another project
 reads is this section. It must keep the two environment variables, the LangGraph streaming
@@ -18,10 +18,10 @@ SECTION_HEADING = "## 클라이언트 빠른 시작"
 
 
 def _section() -> str:
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    parts = readme.split(SECTION_HEADING, 1)
+    guide = (REPO_ROOT / "docs" / "client-guide.md").read_text(encoding="utf-8")
+    parts = guide.split(SECTION_HEADING, 1)
 
-    assert len(parts) == 2, f"README lost its '{SECTION_HEADING}' section"
+    assert len(parts) == 2, f"docs/client-guide.md lost its '{SECTION_HEADING}' section"
     return parts[1].split("\n## ", 1)[0]
 
 

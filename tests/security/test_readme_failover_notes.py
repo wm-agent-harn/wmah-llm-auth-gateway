@@ -1,9 +1,9 @@
-"""README pins the failover contract, because the obvious "fix" is the wrong one (issue #35).
+"""docs/client-guide.md pins the failover contract, because the obvious "fix" is the wrong one (issue #35).
 
 A contributor who reads only the code sees a request being thrown away and a retry loop
 missing. Both are deliberate: the request is failed whole so an in-flight WATCH/MULTI/EXEC
 cannot half-apply, and RFC 9110 9.2.2 says the caller - not the gateway - decides whether a
-non-idempotent request may be repeated. That reasoning lives in README, so this asserts it is
+non-idempotent request may be repeated. That reasoning lives there, so this asserts it is
 still there alongside the client-visible half of the contract.
 """
 from __future__ import annotations
@@ -18,10 +18,10 @@ SECTION_HEADING = "## Redis failover 시 클라이언트 동작"
 
 
 def _failover_section() -> str:
-    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-    parts = readme.split(SECTION_HEADING, 1)
+    guide = (REPO_ROOT / "docs" / "client-guide.md").read_text(encoding="utf-8")
+    parts = guide.split(SECTION_HEADING, 1)
 
-    assert len(parts) == 2, f"README lost its '{SECTION_HEADING}' section"
+    assert len(parts) == 2, f"docs/client-guide.md lost its '{SECTION_HEADING}' section"
     return parts[1].split("\n## ", 1)[0]
 
 

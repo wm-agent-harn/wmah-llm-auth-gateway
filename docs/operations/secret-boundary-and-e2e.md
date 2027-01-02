@@ -95,7 +95,7 @@ export LAG_E2E_MODEL="<provider-supported-model>"
 uv run pytest tests/e2e -q -rs
 ```
 
-OpenAI 외 Provider를 쓰는 경우 `LAG_E2E_PROVIDER_BASE_URL`과 `LAG_E2E_MODEL`은 해당 Provider의 OpenAI-compatible API 문서에 맞춥니다. `LAG_E2E_MODEL`은 그 Provider가 아는 이름입니다(Azure면 deployment 이름). key에는 [같은 규칙](../../README.md#provider-연결)이 적용됩니다.
+OpenAI 외 Provider를 쓰는 경우 `LAG_E2E_PROVIDER_BASE_URL`과 `LAG_E2E_MODEL`은 해당 Provider의 OpenAI-compatible API 문서에 맞춥니다. `LAG_E2E_MODEL`은 그 Provider가 아는 이름입니다(Azure면 deployment 이름). key에는 [같은 규칙](../configuration.md#provider-연결)이 적용됩니다.
 
 ## Claude API 실제 호출
 

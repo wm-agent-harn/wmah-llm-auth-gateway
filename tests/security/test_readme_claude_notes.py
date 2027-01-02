@@ -1,4 +1,4 @@
-"""README is where a caller learns what differs with a Claude model (#128).
+"""docs/client-guide.md is where a caller learns what differs with a Claude model (#128).
 
 Nothing in the API's shape says it: the address, the key and the format are the same, and a
 conversation that loses its `reasoning_details` gets worse answers without an error.
@@ -14,21 +14,22 @@ from llm_auth_gateway.claude_request import _FIELDS, DEFAULT_MAX_TOKENS
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-README = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+GUIDE = "client-guide.md"
+CONFIGURATION = "configuration.md"
 
 
-def _section(heading: str) -> str:
+def _section(heading: str, document: str = GUIDE) -> str:
     level = heading.split(" ", 1)[0]
-    parts = README.split(f"\n{heading}\n", 1)
+    parts = (REPO_ROOT / "docs" / document).read_text(encoding="utf-8").split(f"\n{heading}\n", 1)
 
-    assert len(parts) == 2, f"README lost its '{heading}' section"
+    assert len(parts) == 2, f"docs/{document} lost its '{heading}' section"
     # Up to the next heading of the same level or a higher one.
     return re.split(rf"\n#{{1,{len(level)}}} ", parts[1], maxsplit=1)[0]
 
 
-def _text(heading: str) -> str:
+def _text(heading: str, document: str = GUIDE) -> str:
     """The section as it is read: where its lines are broken says nothing."""
-    return " ".join(_section(heading).split())
+    return " ".join(_section(heading, document).split())
 
 
 CALLING = "### Claude 모델을 부를 때"
@@ -106,11 +107,11 @@ def test_every_field_the_gateway_knows_for_claude_is_in_the_readme(name: str) ->
     ],
 )
 def test_the_readme_tells_an_operator_how_to_connect_claude(said: str) -> None:
-    assert said in _text(CONNECTING)
+    assert said in _text(CONNECTING, CONFIGURATION)
 
 
 def test_the_readme_says_how_many_calls_go_to_a_provider_at_once() -> None:
-    assert "100건" in _section("### Provider 연결")
+    assert "100건" in _section("### Provider 연결", CONFIGURATION)
 
 
 def test_the_readme_says_whose_words_a_provider_error_has() -> None:
@@ -123,4 +124,4 @@ def test_the_readme_says_whose_words_a_provider_error_has() -> None:
 def test_the_tool_example_is_python() -> None:
     [example] = re.findall(r"```python\n(.*?)```", _section(CALLING), re.DOTALL)
 
-    compile(example, "README.md", "exec")
+    compile(example, GUIDE, "exec")

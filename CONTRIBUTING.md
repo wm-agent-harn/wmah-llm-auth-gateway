@@ -110,7 +110,7 @@ PR 작성 원칙:
 - 위험이 있으면 영향 범위와 롤백 방법을 함께 적습니다.
 - Python runtime/test 검증은 3.12+ 인터프리터 기준으로 실행합니다.
 
-예(명령은 README의 [테스트 매트릭스](README.md#테스트-매트릭스)와 같습니다):
+예(명령은 [테스트 매트릭스](docs/testing.md#테스트-매트릭스)와 같습니다):
 
 - `uv run python -m compileall src tests` - pass
 - `uv run pytest tests/unit -q` - pass
